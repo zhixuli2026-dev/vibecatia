@@ -8,6 +8,8 @@ VibeCATIA 复用 VibeFlow 的 PostgreSQL、SeaweedFS S3 和 Redis 服务，在�
 
 2026-11-27 使用该共享服务完成导出联调。测试使用独立 PostgreSQL 库及角色、Redis 逻辑库内的独立队列和独立 SeaweedFS 桶。S3 测试使用现有服务身份，VibeCATIA 专属身份的桶级权限及联合恢复仍待验证。测试结束后已回收专用联调资源。 [实现与验收记录](../quality/implementation-status.md)
 
+2026-11-28 的 E27 已在隔离 Linux 部署上恢复 PostgreSQL 和 S3 联合快照，经 HTTPS 从 Chromium、Firefox 分别复查两版模型、草稿、查看者权限和不可变 STEP 文件的 SHA-256。专用桶级身份在正式环境中的授权范围仍需单独验证。 [恢复工件](../../web/e2e/release.spec.ts) · [备份与恢复](linux.md)
+
 | 资源 | 复用方式 | VibeFlow 参考 |
 | --- | --- | --- |
 | PostgreSQL | 共用实例。为 VibeCATIA 分配数据库和应用角色，使用独立 Alembic 迁移。项目、文档修订、访问关系、任务状态和对象引用以该库为准。开发、联调和生产分别配置 | `platform/docs/database.md`、`platform/docs/FF-J13-postgres-adoption.md` |
@@ -32,6 +34,8 @@ SSO、账号体系及 VibeFlow 的算例工作流各有自己的数据约定。V
 C 盘可用空间低于 25 GiB 且没有进行中的 Docker 构建时，脚本回收超过 24 小时的可再生构建缓存和超过 72 小时的悬空镜像。运行容器、持久卷、恢复备份和保留标签的回退镜像继续保留。构建和部署前后记录 `docker system df` 及宿主盘可用空间，分别报告 Docker 回收量与宿主盘实际释放量。 [Docker 回收说明](https://docs.docker.com/engine/manage-resources/pruning/)
 
 2026-11-26 21:00 任务正常完成，因磁盘空间满足阈值而跳过回收。本轮检查时 C 盘可用约 35.52 GiB，Docker 报告 9.62 GB 构建缓存。相应的既有维护记录在 `vibeflow_reverse/platform/docs/docker-space-maintenance.md`。
+
+2026-11-28 复核时，主机任务 `VibeFlow-Docker-Space-Maintenance` 状态为 Ready，21:00 运行退出码为 0，下次计划时间为 11 月 29 日 03:00。VibeCATIA 沿用这一项主机任务。
 
 正式 Linux 主机可用 [systemd 计时器](../../deploy/systemd/vibecatia-docker-space.timer) 承接同样的主机级维护。已有相同策略的主机沿用现有任务。新主机将脚本安装为 `/usr/local/sbin/vibecatia-docker-space`，将 `.service` 和 `.timer` 安装到 `/etc/systemd/system/`，用 `systemctl enable --now vibecatia-docker-space.timer` 启用。计时器按主机时间在 03:00、09:00、15:00 和 21:00 检查。脚本验证当前 Docker 连接属于本机，并按 Docker 数据目录实际可用空间决定是否回收，默认仍为 25 GiB。
 
