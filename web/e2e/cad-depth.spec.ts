@@ -707,6 +707,19 @@ test("E78A forms a rolled wall, verifies the revision-pinned cutting files and r
   expect(closed.measurements.volume).toBeCloseTo(Math.PI*(22**2-20**2)*30,5);
   expect(closed.measurements.sheet_metal[name].roll.seam_line_mm[0][0]).toBeCloseTo(-22,7);
   await cutting(4,2*Math.PI*21,180);
+  await button(page,"工程图").click();await label(page,"新图纸名称").fill("整圈卷壁下料");
+  await button(page,"新建图纸").click();await label(page,"图纸源模型").selectOption("part:"+id);
+  const views=page.getByRole("region",{name:"选用图纸视图"});
+  await views.getByRole("checkbox",{name:"等轴测",exact:true}).uncheck();
+  await views.getByRole("checkbox",{name:"钣金展开",exact:true}).check();
+  await expect(label(page,"展开特征")).toHaveValue(name);
+  const saving=page.waitForResponse(r=>/\/drawings\/[a-f0-9-]+\/revisions$/.test(r.url()) && r.request().method()==="POST");
+  await button(page,"保存图纸修订").click();const drawing=await saving;expect(drawing.status()).toBe(201);
+  expect((await drawing.json()).document.source).toMatchObject({project_id:id,revision:4});
+  const geometry=await data(request,drawing.url()+"/1/sheet");
+  const flatView=geometry.views.find((v:{flat_feature?:string})=>v.flat_feature===name);
+  expect(flatView.size[0]).toBeCloseTo(2*Math.PI*21,5);expect(flatView.size[1]).toBeCloseTo(30,6);
+  await button(page,"零件").click();
   const headers={Authorization:"Bearer "+requireTestDeployment()},root="/api/projects/"+id+"/revisions/1";
   await checkRollBlank(await (await request.get(root+"/sheet-metal/"+name+"/flat.dxf",{headers})).body(),1.5*Math.PI*20.8,30,0);
   const step=await request.get(root+"/export/step",{headers});expect(step.ok()).toBe(true);
@@ -741,6 +754,14 @@ test("E78B real conversation keeps a rolled wall associative when changing only 
     const bytes=await readFile((await (await out).path())!,"utf8");
     expect(bytes.match(/= MANIFOLD_SOLID_BREP/g)).toHaveLength(1);expect(bytes.match(/= CYLINDRICAL_SURFACE/g)).toHaveLength(2);
   }
+  await label(page,"设计要求").fill("保持零件原样，只下载当前修订 sleeve 的钣金下料 DXF。");
+  await button(page,"发送").click();
+  const repeat=designTurns(page).nth(2).getByRole("button",{name:"下载 sleeve 展开 DXF",exact:true});
+  await expect(repeat).toBeEnabled({timeout:105_000});
+  const d=page.waitForEvent("download");await repeat.click();
+  const pinned=await d;expect(pinned.suggestedFilename()).toBe("sleeve-r2.dxf");
+  await checkRollBlank(await readFile((await pinned.path())!),1.5*Math.PI*21,30,0);
+  expect((await data(request,"/api/projects/"+id)).current_revision).toBe(2);
 });
 
 test("E78 recognizes a neutral three-wall sheet, opens one bend, drills a wall and refolds it", async ({ page }) => {
