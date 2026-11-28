@@ -66,6 +66,18 @@ def test_change_and_recheck_resolves_path_in_candidate():
     with pytest.raises(agent.InvalidPlan, match="找不到指定的拆装轨迹"):
         assembly_agent.apply(draft, plan.model_copy(update={"service_path": "missing"}))
 
+    # Repeating an unchanged path while requesting its report must not propose a revision.
+    assert assembly_agent.saved_path_inspection(draft, plan) is plan
+    repeat = plan.model_copy(update={"commands":[assembly_agent.SetServicePath(kind="set_service_path", path=removal())]})
+    for action in ("change", "inspect"):
+        inspection = assembly_agent.saved_path_inspection(draft, repeat.model_copy(update={"action":action}))
+        assert inspection.action == "inspect" and inspection.service_path == "withdraw"
+        assert not inspection.commands and assembly_agent.apply(draft, inspection) is None
+    pure_edit = repeat.model_copy(update={"service_path":None})
+    assert assembly_agent.saved_path_inspection(draft, pure_edit) is pure_edit
+    with pytest.raises(agent.InvalidPlan, match="inspect"):
+        assembly_agent.apply(draft, pure_edit)
+
 
 @pytest.mark.parametrize("blank", ["block","cylinder","sphere"])
 def test_continuous_removal_sweep_step_and_between_pose_collision(tmp_path, blank):

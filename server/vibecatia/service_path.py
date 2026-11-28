@@ -28,6 +28,27 @@ def leading_faces(face, linear, direction, pivot):
         return forward_portion(face, pivot, normal.cross(direction))
 
     point = face.position_at(.37,.43)
+    if face.geom_type == bd.GeomType.CONE:
+        cone = surface.Cone()
+        apex = bd.Vector(cone.Apex().Coord())
+        shaft = bd.Vector(cone.Axis().Direction().Coord())
+        arm = point - apex
+        height = arm.dot(shaft)
+        radial = arm - shaft * height
+        if abs(height) < 1e-10 or radial.length < 1e-10:
+            raise ValueError("不能在锥顶处确定拆装扫掠的外侧。")
+        slope = radial.length / height
+        outward = radial.normalized() - shaft * slope
+        sign = 1 if face.normal_at(point).dot(outward) > 0 else -1
+        # On the cone, radius times (unit radial - slope * axis) dot velocity
+        # is linear in the position relative to the apex for these motions.
+        if not linear and direction.cross(shaft).length > 1e-10:
+            raise ValueError("锥面侧向转出需要与锥轴平行的转轴。")
+        velocity = direction if linear else direction.cross(apex - pivot)
+        axial = velocity.dot(shaft)
+        separator = velocity - shaft * ((1 + slope**2) * axial)
+        return forward_portion(face, apex, separator * sign)
+
     if face.geom_type == bd.GeomType.CYLINDER:
         cylinder = surface.Cylinder()
         center = bd.Vector(cylinder.Location().Coord())

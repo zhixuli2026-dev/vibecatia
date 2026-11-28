@@ -584,6 +584,7 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
             try:
                 plan = (assembly_agent.Plan(action="inspect", message="基于当前已保存位姿检查指定行程。", motion=saved_motion)
                         if saved_motion is not None else service.complete(assembly_agent.INSTRUCTIONS, assembly_agent.Plan, planning))
+                plan = assembly_agent.saved_path_inspection(draft, plan)
                 candidate = assembly_agent.apply(draft, plan)
                 resolved = None
                 if candidate:

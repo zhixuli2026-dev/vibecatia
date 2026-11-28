@@ -127,6 +127,20 @@ class Request(model.Record):
     reply_to: UUID | None = None
 
 
+def saved_path_inspection(draft, plan):
+    """An inspection can echo the saved path as a redundant edit."""
+    if plan.action not in ("inspect", "change") or len(plan.commands) != 1:
+        return plan
+    command = plan.commands[0]
+    if not isinstance(command, SetServicePath) or plan.service_path != command.path.id:
+        return plan
+    if (plan.format or plan.delivery_formats or plan.pair or plan.motion or plan.mechanism or plan.contact
+            or command.path not in draft.service_paths):
+        return plan
+    return plan.model_copy(update={"action": "inspect", "commands": [],
+                                   "message": "按已保存的拆装轨迹检查全程干涉与间隙。"})
+
+
 def apply(draft, plan):
     if plan.service_path is not None:
         if plan.action not in ("inspect", "change") or plan.pair or plan.motion or plan.mechanism or plan.contact:
@@ -214,6 +228,8 @@ def apply(draft, plan):
     if (document.instances, document.mates, document.mechanisms, document.tolerance_stacks,
             document.routes, document.harness_circuits, document.schematics, document.manufacturing_marks, document.drilling, document.service_paths,
             document.render_scenes, document.reach_studies, document.supplier_releases) == original:
+        if any(isinstance(command, SetServicePath) for command in plan.commands):
+            raise agent.InvalidPlan("轨迹与已保存版本相同。若需检查原轨迹，用 inspect、已有 service_path ID 和空 commands；若需改型，请写入实际变更。")
         raise agent.InvalidPlan("The commands leave the assembly unchanged.")
     return document
 
@@ -278,7 +294,8 @@ For explicitly saving, changing or deleting a mechanism, use set_mechanism or re
 Use mechanism.transmissions to couple gear rotations or drive a rack or screw from an existing rotating component.
 For fixed-axis gears the module and tooth counts determine shaft separation and signed ratio. For sequential removal
 motions use set_service_path with the moving component, obstacles and ordered translate/rotate steps in assembly
-coordinates. Preserve the path id when editing. Inspect an existing path by its service_path id. For an edit
+coordinates. Preserve the path id when editing. For a question about collision along an existing path,
+return action inspect, service_path equal to its saved id and an empty commands list. For an edit
 followed by a check, use action change, set_service_path and the same service_path id; the candidate is measured.
 For synchronized removal actions, add a step {"kind":"coordinated","moves":[{"component":"the_instance_id",
 "motion":{"kind":"translate","by":[0,10,0]}}]}. Each listed component moves during the same normalized stage.

@@ -1158,6 +1158,88 @@ test("E81D real conversation inspects synchronized motion then reverses only the
   await expect(designTurns(page)).toHaveCount(2);
 });
 
+async function valveAssembly(request: APIRequestContext) {
+  const valve = {features: [
+    {id:"profile", kind:"sketch", plane:"XZ", profiles:[
+      {kind:"polygon", points:[[0,0],[4,0],[2,6],[0,6]]}]},
+    {id:"valve", kind:"revolve", sketch:"profile", axis:"Z"}], outputs:["valve"]};
+  const {project,root} = await seed(request,"锥阀维修",valve);
+  const guard = await data(request,root+"/parts",{id:randomUUID(),name:"挡块"});
+  await data(request,"/api/projects/"+guard.id+"/revisions",{
+    base_revision:0,command_id:randomUUID(),document:plate(1,1,1)});
+  const assembly = await data(request,root+"/assemblies",{name:"偏心阀芯摆臂"});
+  const url = root+"/assemblies/"+assembly.id;
+  const service = {id:"swing",name:"阀芯检修转出",moving:"valve",obstacles:["guard"],
+    steps:[{kind:"rotate",origin:[0,0,0],axis:[0,0,1],degrees:90}]};
+  const instances = [
+    {id:"valve",name:"锥阀芯",part:project.id,translation:[12,0,0]},
+    {id:"guard",name:"挡块",part:guard.id,translation:[12/Math.sqrt(2),12/Math.sqrt(2),2.5]},
+  ].map(({part,...item})=>({...item,fixed:true,source:{kind:"part",project_id:part,revision:1}}));
+  await data(request,url+"/revisions",{
+    base_revision:0,command_id:randomUUID(),document:{instances,service_paths:[service]}});
+  return {project,assembly,url,service};
+}
+
+test("E81E repairs the conical valve withdrawal axis and delivers the reverse sweep",async({page,request})=>{
+  test.setTimeout(180_000);
+  const {project,assembly,url}=await valveAssembly(request);
+  const initial=await data(request,url+"/revisions/1");
+  const original=initial.measurements.service_paths.swing;
+  expect(original.swept_volume_mm3).toBeCloseTo(272*Math.PI,3);
+  expect(original.segments[0].checks[0].overlap_mm3).toBeCloseTo(1,4);
+  await open(page,project.id,"装配");
+  await label(page,"打开装配").selectOption(assembly.id);
+  await page.getByText("拆装轨迹与扫掠体",{exact:true}).click();
+  await label(page,"已保存拆装轨迹").selectOption("swing");
+  await label(page,"第 1 段转轴 X").fill("1");
+  await button(page,"检查整条拆装轨迹").click();
+  await expect(page.getByRole("alert").filter({hasText:"平行"})).toContainText("第 1 段");
+  expect((await data(request,url)).current_revision).toBe(1);
+  await label(page,"第 1 段转轴 X").fill("0");
+  await label(page,"第 1 段转角 °").fill("-90");
+  await button(page,"检查整条拆装轨迹").click();
+  await expect(label(page,"拆装轨迹检查结果")).toContainText("全程可通行");
+  await button(page,"将拆装轨迹写入修订草稿").click();
+  await button(page,"保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 2",{exact:true})).toBeVisible();
+  const fixed=await data(request,url+"/revisions/2");
+  expect(fixed.measurements.service_paths.swing.minimum_gap_mm).toBeGreaterThan(4);
+  expect(fixed.measurements.service_paths.swing.swept_volume_mm3).toBeCloseTo(272*Math.PI,3);
+  await page.getByText("拆装轨迹与扫掠体",{exact:true}).click();
+  const viewing=page.waitForResponse(r=>r.url().endsWith("/service-paths/swing/export/glb"));
+  await button(page,"查看三维扫掠体").click();
+  expect((await (await viewing).body()).subarray(0,4).toString()).toBe("glTF");
+  const download=page.waitForEvent("download");
+  await button(page,"下载扫掠体 STEP").click();
+  expect((await readFile((await (await download).path())!)).toString()).toContain("MANIFOLD_SOLID_BREP");
+  expect((await data(request,url+"/revisions/1")).measurements.service_paths.swing).toEqual(original);
+});
+
+test("E81F real conversation inspects the selected conical valve and reverses its service swing",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const {project,assembly,url,service}=await valveAssembly(request);
+  await open(page,project.id,"装配");
+  await label(page,"打开装配").selectOption(assembly.id);
+  await page.locator(".feature-list").getByRole("button",{name:/valve/}).click();
+  await button(page,"设计对话").click();
+  await expect(button(page,"移除 组件 valve")).toBeVisible();
+  await label(page,"设计要求").fill("检查这个阀芯已经保存的检修转出轨迹，转出途中是否会撞到挡块？先保留当前修订。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last().getByRole("region",{name:"拆装轨迹检查结果"})).toContainText("存在干涉",{timeout:110_000});
+  expect((await data(request,url)).current_revision).toBe(1);
+  await label(page,"校验通过后直接保存").check();
+  await label(page,"设计要求").fill("继续用刚才的阀芯和挡块，把同一段检修转出改为沿原轴转负 90 度，复查整条轨迹并保存。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 2",{timeout:140_000});
+  await expect(designTurns(page).last().getByRole("region",{name:"拆装轨迹检查结果"})).toContainText("全程可通行");
+  const fixed=await data(request,url+"/revisions/2");
+  expect(fixed.document.service_paths).toEqual([{...service,steps:[{...service.steps[0],degrees:-90}]}]);
+  expect(fixed.measurements.service_paths.swing.minimum_gap_mm).toBeGreaterThan(4);
+  expect(fixed.measurements.service_paths.swing.swept_volume_mm3).toBeCloseTo(272*Math.PI,3);
+  await expect(designTurns(page)).toHaveCount(2);
+});
+
 function experimentBracket() {
   const mm = (value:number)=>({value,unit:"mm"});
   return {parameters:{breadth:mm(12),wall:mm(2)},configurations:{narrow:{},wide:{breadth:mm(24)}},
