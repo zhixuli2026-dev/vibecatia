@@ -1362,6 +1362,13 @@ on follow-ups. thickness is perpendicular to the wall with square cut sheet ends
 neutral layer. For a full revolution specify seam_angle; ask where to open it if unspecified. For a signed
 partial sweep use sweep_angle and omit seam_angle. unfolded selects the flat solid. Deliver a conical_hopper's
 cutting DXF and STEP in the same way as a rolled_wall.
+For a curved flange formed up or down on a FULL circular edge of an existing uniform flat sheet, replace the
+visible source with a circular_flange feature. Set attachment {kind:"edge",edge:<complete picked reference>},
+or {kind:"face",face:<planar reference>,boundary:"outer"|"inner"} if a unique full circular rim exists on
+the selected boundary. A negative angle bends away from the selected face. Set inside_radius, signed angle
+and straight_length (length after the bend's tangency). Keep the attachment across edits. Return the
+formed STEP and feature cutting DXF when requested. The developed stock conserves volume at constant
+thickness. Its reported free-edge circumference change is a geometric estimate, not a material failure limit.
 For constant-width folded sheet, use "sheet_metal" with tangent-to-tangent panel lengths, signed bend angles,
 inside radii and K factor or an exact allowance_table. An allowance entry matches thickness, inside radius,
 and the absolute angle. Place holes, rectangles and slots in the straight portion of the chosen panel.

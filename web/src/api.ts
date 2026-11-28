@@ -303,7 +303,10 @@ export type ScanPatchReport = Pick<ScanSurfaceReport, "within_tolerance" | "fit_
 export type RecognizedSheetReport = { width_mm: number; thickness_mm: number; difference_mm3: number;
   panels: { id: string; length: number; bend?: { angle: number; radius: number } }[]; open_bends: string[] };
 export type FlatPattern = {
-  length: number; width: number; thickness: number; k_factor: number;
+  length: number; width: number; thickness: number; k_factor?: number;
+  circular_flange?: {side:"inner"|"outer"; stock_method:"constant_thickness_volume";stock_radius_mm:number;blank_area_mm2:number;
+    edge_circumference_change:number;tip_mm:Point3};
+  inner_contour_bulges?: number[][];
   outline_bulges?: number[];
   hopper?: {start_radius_mm:number;end_radius_mm:number;height_mm:number;slant_mm:number;blank_area_mm2:number;
     sector_inner_radius_mm:number;sector_outer_radius_mm:number;sector_angle_deg:number;seam_line_mm:[Point3,Point3]};

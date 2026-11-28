@@ -374,18 +374,23 @@ def export_flat(profile: dict, path):
     canvas = drawing.modelspace()
     length, width = profile["length"], profile["width"]
     outline = profile.get("outline", [(0, 0), (length, 0), (length, width), (0, width)])
-    if bulges := profile.get("outline_bulges"):
-        perimeter = canvas.add_lwpolyline([(*p,b) for p,b in zip(outline,bulges,strict=True)], format="xyb",
-                                          close=True, dxfattribs={"layer":"CUT"})
-    else:
-        perimeter = canvas.add_lwpolyline(outline, close=True, dxfattribs={"layer": "CUT"})
+    def cut_loop(points, bulges=None):
+        vertices = [(*p,b) for p,b in zip(points,bulges,strict=True)] if bulges else points
+        return canvas.add_lwpolyline(vertices,format="xyb" if bulges else "xy",close=True,dxfattribs={"layer":"CUT"})
+
+    perimeter = cut_loop(outline, profile.get("outline_bulges"))
+    if flange := profile.get("circular_flange"):
+        drawing.appids.new("VIBECATIA")
+        perimeter.set_xdata("VIBECATIA", [(1000,"circular_flange"),(1000,flange["stock_method"]),(1000,flange["side"]),
+                            (1040,flange["stock_radius_mm"]),(1040,flange["edge_circumference_change"])])
     if hopper := profile.get("hopper"):
         drawing.appids.new("VIBECATIA")
         perimeter.set_xdata("VIBECATIA", [(1000,"conical_hopper"), (1040,hopper["sector_inner_radius_mm"]),
                               (1040,hopper["sector_outer_radius_mm"]), (1040,hopper["sector_angle_deg"]),
                               (1040,hopper["seam_deg"]), *((1010,p) for p in hopper["seam_line_mm"])])
-    for loop in profile.get("inner_contours", ()):
-        canvas.add_lwpolyline(loop, close=True, dxfattribs={"layer": "CUT"})
+    inner_bulges = profile.get("inner_contour_bulges")
+    for i,loop in enumerate(profile.get("inner_contours", ())):
+        cut_loop(loop, inner_bulges[i] if inner_bulges else None)
     if rulings := profile.get("rulings"):
         drawing.layers.new("RULINGS", dxfattribs={"linetype": "DASHED"})
         for start, end in rulings:

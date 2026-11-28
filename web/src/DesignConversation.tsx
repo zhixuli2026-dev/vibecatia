@@ -713,6 +713,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
                 const revision = result.commit?.revision ?? (result.action === "inspect" || result.action === "deliver" ? result.base_revision : undefined);
                 return <section key={id} aria-label={id + " 展开下料"}>
                   {developed ? <p>{id} · 下料面积 {formatNumber.format(profile.cut_area_mm2)} mm² · 轮廓公差 {profile.tolerance_mm} mm{"inner_contours" in profile && ` · ${profile.inner_contours.length} 个内轮廓`}</p> :
+                    profile.circular_flange ? <p>{id} · 等厚体积估算的毛坯半径 {formatNumber.format(profile.circular_flange.stock_radius_mm)} mm · 自由边周长变化 {formatNumber.format(profile.circular_flange.edge_circumference_change*100)}%</p> :
                     profile.hopper ? <p>{id} · 扇形下料 {formatNumber.format(profile.hopper.sector_angle_deg)}° · 内半径 {formatNumber.format(profile.hopper.sector_inner_radius_mm)} mm · 外半径 {formatNumber.format(profile.hopper.sector_outer_radius_mm)} mm</p> :
                     <p>{id} · 下料外形 {formatNumber.format(profile.length)} × {formatNumber.format(profile.width)} mm{profile.roll && ` · 卷壁中性层半径 ${formatNumber.format(profile.roll.neutral_radius_mm)} mm`}{profile.roll?.blank_area_mm2!=null && ` · 毛坯净面积 ${formatNumber.format(profile.roll.blank_area_mm2)} mm²`}</p>}
                   {revision && <button type="button" disabled={busy} onClick={() => void run(() =>

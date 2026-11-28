@@ -54,14 +54,16 @@ def _developed(profile):
     length, width = profile["length"], profile["width"]
     boundary = profile.get("outline", [(0, 0), (length, 0), (length, width), (0, width)])
     if bulges := profile.get("outline_bulges"):
-        from .conical_hopper import sector_wire
-        outline = sector_wire(boundary, bulges)
+        outline = sheet_cutouts.bulge_wire(boundary, bulges)
     else:
         outline = bd.Wire.make_polygon([(x, y, 0) for x, y in boundary])
     holes = [bd.Edge.make_circle(hole["diameter"] / 2, bd.Plane(origin=(hole["x"], hole["y"], 0))) for hole in profile["holes"]]
     cutouts = [edge for cut in profile.get("cutouts", ()) for edge in sheet_cutouts.opening_face(cut).edges()]
-    trim_edges = [edge for loop in profile.get("inner_contours", ())
-                  for edge in bd.Wire.make_polygon([(*p, 0) for p in loop], close=True).edges()]
+    trim_edges = []
+    for index, loop in enumerate(profile.get("inner_contours", ())):
+        bulges = profile.get("inner_contour_bulges")
+        wire = sheet_cutouts.bulge_wire(loop, bulges[index]) if bulges else bd.Wire.make_polygon([(*p,0) for p in loop], close=True)
+        trim_edges.extend(wire.edges())
     return [*outline.edges(), *holes, *cutouts, *trim_edges], [], outline.bounding_box()
 
 

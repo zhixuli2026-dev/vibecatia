@@ -9,6 +9,7 @@ import type { DatumAxisReference, DatumPlaneReference, Dimension, Document, Edge
 import { DatumAxisSelect, DatumPlaneSelect, datumPlanes } from "./DatumSelection";
 import type { Axis } from "./DatumSelection";
 import { canSupplySolid, faceLabel, isSketch, kinds, nextFeatureId, sheetSurfaceKinds, supportLabel } from "./model";
+import { CircularFlangeEditor } from "./CircularFlangeEditor";
 import { HopperEditor, hopperDimensions } from "./HopperEditor";
 import { RolledWallEditor, rollDimensions } from "./RolledWallEditor";
 import { SheetMetalDetails } from "./SheetMetalDetails";
@@ -22,7 +23,7 @@ const axes = ["X", "Y", "Z"];
 const planes = ["XY", "XZ", "YZ"];
 const sides = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
 const types = ["extrude", "revolve", "loft", "sweep", "holes", "boolean", "transform", "mirror",
-  "fillet", "chamfer", "shell", "pocket", "groove", "rib", "draft", "rectangular_pattern", "circular_pattern", "sheet_metal", "sheet_tray", "rolled_wall", "conical_hopper",
+  "fillet", "chamfer", "shell", "pocket", "groove", "rib", "draft", "rectangular_pattern", "circular_pattern", "sheet_metal", "sheet_tray", "rolled_wall", "conical_hopper", "circular_flange",
   "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet", "scan_cylinder", "scan_freeform", "subdivision_cage", "branched_cage"] as const;
 type Kind = typeof types[number];
 type Vector = [Dimension, Dimension, Dimension];
@@ -106,6 +107,7 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
     case "branched_cage": return {...common,...threePortHandle,crease_edges:[],semi_sharp_edges:[]};
     case "rectangular_pattern": return { ...common, source: body, directions: [{ axis: "X", count: 2, spacing: 100 }], merge: false };
     case "circular_pattern": return { ...common, source: body, axis: "Z", origin: [0, 0, 0], count: 4, angle: 360, merge: false };
+    case "circular_flange": return {...common,attachment:edge?{kind:"edge",edge}:{kind:"face",face:face??{source:body,side:"+Z"},boundary:"outer"},inside_radius:3,straight_length:10,angle:90};
     case "conical_hopper": return {...common,profile:hopperDimensions(),thickness:2,k_factor:.4,sweep_angle:360,seam_angle:0};
     case "rolled_wall": return {...common, profile:edge ? {kind:"edge",source:edge,position:"inner"} : rollDimensions(), width:30,thickness:2,k_factor:.4};
     case "sheet_metal": return { ...common, width: 40, thickness: 2, k_factor: 0.4,
@@ -119,6 +121,10 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
 
 function replaceOutputs(document: Document, feature: Feature) {
   const consumed = new Set([feature.source, feature.body, feature.base, feature.tool, feature.sketch, feature.skeleton]);
+  if (feature.kind === "circular_flange") {
+    const support=feature.attachment as {edge?:EdgeReference;face?:PlanarFaceReference};
+    consumed.add(support.edge?.source??support.face?.source);
+  }
   if (feature.kind === "conical_hopper") {
     const profile=feature.profile as {kind:string;start:string|EdgeReference;end:string|EdgeReference};
     if(profile.kind==="rims") for(const source of [profile.start,profile.end]){
@@ -173,7 +179,7 @@ type Props = {
   recognized?: RecognizedSheetReport;
   scanReport?: ScanSurfaceReport;
   cageEdge?:[number,number];
-  renderRimPicker?:(accept:(edge:EdgeReference)=>void)=>ReactNode;
+  renderRimPicker?:(accept:(edge:EdgeReference)=>void,title?:string)=>ReactNode;
   extrudeCage:(feature:Feature, quad:number, distance:number, port?:string)=>Promise<Feature>;
   measurements?: Measurements;
   face?: PlanarFaceReference;
@@ -708,6 +714,7 @@ export function FeatureEditor({ document, selection, recognized, scanReport, cag
             <p>应用并预览识别结果，再编辑此特征可选择局部展开的折弯和加工板段。</p>}
         </>;
       }
+      case "circular_flange": return <CircularFlangeEditor feature={feature} bodies={allBodies} picked={edge} update={setFeature} quantity={qty} renderPicker={renderRimPicker}/>;
       case "conical_hopper": return <HopperEditor renderPicker={renderRimPicker} feature={feature} prior={prior} picked={edge} update={setFeature} quantity={qty}/>;
       case "rolled_wall": return <RolledWallEditor feature={feature} prior={prior} picked={edge} update={setFeature} quantity={qty}/>;
       case "sheet_metal": {

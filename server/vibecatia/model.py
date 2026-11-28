@@ -1047,6 +1047,27 @@ class ConicalHopper(Record):
     unfolded: bool = False
 
 
+class FlangePickedRim(Record):
+    kind: Literal["edge"]
+    edge: EdgeReference
+
+
+class FlangeFaceRim(Record):
+    kind: Literal["face"]
+    face: PlanarFaceReference
+    boundary: Literal["outer", "inner"] = "outer"
+
+
+class CircularFlange(Record):
+    kind: Literal["circular_flange"]
+    id: Identifier
+    attachment: Annotated[FlangePickedRim | FlangeFaceRim, Field(discriminator="kind")]
+    inside_radius: Dimension
+    angle: Dimension = 90
+    straight_length: Dimension
+    unfolded: bool = False
+
+
 class RollWindow(Record):
     id: Identifier
     start_angle: Dimension
@@ -2071,7 +2092,7 @@ SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, S
 
 Feature = Annotated[
     LayoutView | Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
-    | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray | RolledWall | ConicalHopper
+    | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray | RolledWall | ConicalHopper | CircularFlange
     | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | ScanFreeform | SubdivisionCage | BranchedCage | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
     | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
@@ -2115,6 +2136,9 @@ def references(feature: Feature) -> tuple[str, ...]:
         return (feature.body, feature.parting_surface) if feature.parting_surface else (feature.body,)
     if isinstance(feature, StructuralFrame):
         return (feature.skeleton,)
+    if isinstance(feature, CircularFlange):
+        ref = feature.attachment
+        return (ref.edge.source if isinstance(ref, FlangePickedRim) else ref.face.source,)
     if isinstance(feature, ConicalHopper) and isinstance(feature.profile, HopperRims):
         return tuple(ref if isinstance(ref, str) else ref.source for ref in (feature.profile.start, feature.profile.end))
     if isinstance(feature, RolledWall) and isinstance(feature.profile, RollEdge):

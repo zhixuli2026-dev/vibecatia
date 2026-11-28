@@ -7,6 +7,7 @@ import build123d as bd
 from . import model
 from .parameters import ANGLE, SCALAR
 from .rolled_wall import circular_profile
+from .sheet_cutouts import bulge_wire
 from .sheet_metal import TOLERANCE, _positive
 
 
@@ -37,20 +38,6 @@ def _ends(profile, shapes, dim):
     return base, axis, radial, start, end, height
 
 
-def sector_wire(points, bulges):
-    """Build the DXF bulge wire exactly for the STEP blank and drawing views."""
-    edges = []
-    for p, q, bulge in zip(points, [*points[1:], points[0]], bulges, strict=True):
-        a, b = bd.Vector(*p, 0), bd.Vector(*q, 0)
-        if bulge:
-            chord = b - a
-            mid = (a + b) * 0.5 + bd.Vector(chord.Y, -chord.X, 0) * (bulge / 2)
-            edges.append(bd.Edge.make_three_point_arc(a, mid, b))
-        else:
-            edges.append(bd.Edge.make_line(a, b))
-    return bd.Wire(edges)
-
-
 def _sector(small, large, theta):
     # Keep the start of the inner arc at zero even for shallow tapers.
     dx = -2 * sin(theta / 2) ** 2
@@ -63,7 +50,7 @@ def _sector(small, large, theta):
     ]
     bulge = tan(theta / 4)
     bulges = [0, bulge, 0, -bulge]
-    face = bd.Face(sector_wire(points, bulges))
+    face = bd.Face(bulge_wire(points, bulges))
     bounds = face.bounding_box()
     shift = bounds.min
     outline = [(x - shift.X, y - shift.Y) for x, y in points]

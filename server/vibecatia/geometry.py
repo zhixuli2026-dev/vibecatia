@@ -576,6 +576,9 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
             elif isinstance(feature, model.BranchedCage):
                 from . import branched_cage
                 shape, branched_cages[feature.id] = branched_cage.rebuild(feature)
+            elif isinstance(feature, model.CircularFlange):
+                from . import circular_flange
+                shape, flat_profiles[feature.id] = circular_flange.build(feature, shapes, dim)
             elif isinstance(feature, model.ConicalHopper):
                 from . import conical_hopper
                 shape, flat_profiles[feature.id] = conical_hopper.build(feature, shapes, dim)

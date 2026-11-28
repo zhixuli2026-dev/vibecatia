@@ -30,6 +30,20 @@ def _rectangle(left, near, right, far):
     return bd.Face.make_rect(right - left, far - near, plane)
 
 
+def bulge_wire(points, bulges):
+    """Build the DXF bulge wire exactly for the STEP blank and drawing views."""
+    edges = []
+    for p, q, bulge in zip(points, [*points[1:], points[0]], bulges, strict=True):
+        a, b = bd.Vector(*p, 0), bd.Vector(*q, 0)
+        if bulge:
+            chord = b - a
+            mid = (a + b) * 0.5 + bd.Vector(chord.Y, -chord.X, 0) * (bulge / 2)
+            edges.append(bd.Edge.make_three_point_arc(a, mid, b))
+        else:
+            edges.append(bd.Edge.make_line(a, b))
+    return bd.Wire(edges)
+
+
 def opening_contour(item):
     """Vertices with the following arc's DXF bulge for each segment."""
     radius = item["width"] / 2
