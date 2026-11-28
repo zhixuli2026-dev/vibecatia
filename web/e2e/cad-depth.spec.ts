@@ -296,7 +296,7 @@ test("E69A picks a face, edits a metric tapped hole and restores both the hole a
   const view = label(page, "CAD 三维视口");
   await expect(view).toHaveAttribute("aria-busy", "false");
   await button(page, "俯视").click();
-  await button(page, "拾取平面").click();
+  await button(page, "拾取面").click();
   const pick = page.waitForResponse(response => response.url().endsWith("/selection/face"));
   const { width, height } = (await view.boundingBox())!;
   await view.click({ position: { x: width / 2, y: height / 2 } });
@@ -2244,7 +2244,7 @@ test("E49 has browser-selected manufacturing marks and exports STEP AP242 semant
   const { project } = await seed(request, "E49 制造标注板", plate());
   await open(page, project.id, "零件");
   await button(page, "俯视").click();
-  await button(page, "拾取平面").click();
+  await button(page, "拾取面").click();
   const view = label(page, "CAD 三维视口");
   const { width, height } = (await view.boundingBox())!;
   await view.click({ position: { x: width / 2, y: height / 2 } });
@@ -2279,7 +2279,7 @@ test("E60A selects datum faces and a hole, saves MMC position and publishes sema
   await label(page, "制造标注类型").selectOption("datum");
   for (const [orientation, letter] of [["俯视", "A"], ["前视", "B"], ["右视", "C"]]) {
     await button(page, orientation).click();
-    await button(page, "拾取平面").click();
+    await button(page, "拾取面").click();
     const response = page.waitForResponse(item => item.url().endsWith("/selection/face"), { timeout: 12_000 });
     await view.click({ position: { x: width / 2 + (letter === "A" ? offset : 0), y: height / 2 } });
     expect((await response).ok()).toBe(true);
@@ -4997,7 +4997,7 @@ test("E66C machines a curved pocket with an island, verifies XYZAC motion and ga
 
 async function pickPocketFloor(page: Page) {
   await button(page, "俯视").click();
-  await button(page, "拾取平面").click();
+  await button(page, "拾取面").click();
   const view = label(page, "CAD 三维视口");
   await expect(view).toHaveAttribute("aria-busy", "false");
   const { width, height } = (await view.boundingBox())!;

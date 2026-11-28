@@ -84,7 +84,7 @@ def _reference_for_face(identifier, body, face, picked_point=None):
     raise ValueError("所选的共面区域无法唯一绑定，请选择其他基准。")
 
 
-def select_face(shapes: Iterable[tuple[str, bd.Shape]], point, normal, contextual=False) -> dict:
+def select_face(shapes: Iterable[tuple[str, bd.Shape]], point, normal, contextual=False, *, highlight=False) -> dict:
     hit, direction = bd.Vector(point), bd.Vector(normal)
     if direction.length < 0.5:
         raise ValueError("拾取方向无效。")
@@ -105,10 +105,14 @@ def select_face(shapes: Iterable[tuple[str, bd.Shape]], point, normal, contextua
         raise ValueError(message)
     identifier, body, index, face, contact = hits[0]
     if face.geom_type != bd.GeomType.PLANE:
-        return {"source": identifier, "point_mm": tuple(contact), "surface": {
+        result = {"source": identifier, "point_mm": tuple(contact), "surface": {
             "type": face.geom_type.name.lower(), "face_index": index, "normal": tuple(face.normal_at(contact)),
             "area_mm2": face.area,
         }}
+        if highlight:
+            vertices, triangles = face.tessellate(0.02)
+            result.update(vertices=[tuple(vertex) for vertex in vertices], triangles=triangles)
+        return result
     reference = _reference_for_face(identifier, body, face, hit)
     plane = support_plane(body, reference)
     center = face.center()

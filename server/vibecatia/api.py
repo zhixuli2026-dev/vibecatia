@@ -5,6 +5,7 @@ import logging
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager, nullcontext
 from datetime import date
+from functools import partial
 from hashlib import sha256
 from hmac import compare_digest
 from math import isclose
@@ -111,6 +112,7 @@ class EditSketch(SolveSketch):
 
 
 class PickFace(model.Record):
+    include_curved: bool = False
     point: tuple[FiniteFloat, FiniteFloat, FiniteFloat]
     normal: tuple[FiniteFloat, FiniteFloat, FiniteFloat]
     source: model.Identifier | None = None
@@ -410,7 +412,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     owner: str = Depends(authenticate)):
         source = repository().revision(owner, project_id, revision)
         document = resolve_draft_links(owner, project_id, model.Document.model_validate(source["document"]))
-        return geometry_request(project_id, document, pick_face, request.point, request.normal, request.source)
+        operation = partial(pick_face, contextual=True, highlight=True) if request.include_curved else pick_face
+        return geometry_request(project_id, document, operation, request.point, request.normal, request.source)
 
     @app.post("/api/projects/{project_id}/revisions/{revision}/selection/edge")
     def select_edge(project_id: UUID, revision: RevisionNumber, request: PickEdge,
@@ -1097,7 +1100,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 any(word in prompt for word in ("面积", "面型", "面类型"))):
             return None
         surface = selected[0]["surface"]
-        kind = {"cylinder": "圆柱面", "cone": "圆锥面", "sphere": "球面", "torus": "环面"}.get(surface["type"], "曲面")
+        kind = {"cylinder": "圆柱面", "cone": "圆锥面", "sphere": "球面", "torus": "环面", "bspline": "B 样条曲面",
+                "bezier": "Bézier 曲面", "revolution": "旋转面", "extrusion": "拉伸面", "offset": "偏置面",
+                "other": "其他曲面"}.get(surface["type"], surface["type"])
         return {"action": "inspect", "base_revision": snapshot["revision"],
                 "message": f"选中的是{kind}，内核实测面积为 {surface['area_mm2']:,.4f} mm²。"}
 
@@ -1127,7 +1132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             result = item["result"] or {}
             verified = result.get("measurements") or {}
             motion = verified.get("motion") or {}
-            entry = {"prompt": item["prompt"], "selection": item["context"], "state": item["state"],
+            entry = {"prompt": item["prompt"], "selection": item["context"], "state": item["state"], "action": result.get("action"),
                      "assistant": result.get("message"), "document": result.get("destination"),
                      "confirmed_revision": (result.get("commit") or {}).get("revision")}
             if entry["confirmed_revision"] and result.get("geometry_moves"):

@@ -93,7 +93,7 @@
 | `POST /api/projects/{id}/sketch/edit` | 在同一输入上附加 `operation`。在临时草稿中拖动、修剪、偏移、镜像、投影或重绑，并返回草图和重求解结果 |
 | `POST /api/projects/{id}/revisions` | 在候选输入上增加 UUID `command_id`。几何验证及修订比对通过后保存 |
 | `GET /api/projects/{id}/revisions/{revision}` | 读取指定修订的文档与测量 |
-| `POST /api/projects/{id}/revisions/{revision}/selection/face` | 用毫米坐标 `point` 和方向 `normal` 匹配原生平面，返回引用和高亮网格 |
+| `POST /api/projects/{id}/revisions/{revision}/selection/face` | 用毫米坐标 `point` 和方向 `normal` 匹配原生平面，返回引用和高亮网格。传入 `include_curved: true` 可命中曲面，返回所属特征、曲面类型、精确投影点、法向、面积及该面的高亮网格 |
 | `POST /api/projects/{id}/revisions/{revision}/selection/edge` | 用毫米坐标 `point` 和 `tolerance` 匹配原生边，返回引用和高亮线 |
 | `POST /api/projects/{id}/revisions/{revision}/selection/vertex` | 用毫米坐标 `point` 和 `tolerance` 匹配原生顶点，返回输出名和世界坐标 |
 | `POST /api/projects/{id}/revisions/{revision}/section` | 用 `plane`、`offset` 及可选 `component`（特征 ID）计算精确截面积和二维轮廓 |

@@ -36,6 +36,15 @@ export const sheetSurfaceKinds = ["surface_extrude", "surface_revolve", "surface
   "surface_remove_faces", "surface_reparameterize", "surface_match", "surface_corner", "surface_corner_patch", "surface_region_deform", "scan_cylinder", "scan_freeform"];
 export const sourceExtensions: Record<SourceFormat, string> = { step: ".step,.stp", iges: ".iges,.igs", dxf: ".dxf", xyz: ".xyz" };
 
+const surfaceTypes: Record<string, string> = {
+  cylinder: "圆柱面", cone: "圆锥面", sphere: "球面", torus: "环面", bspline: "B 样条曲面",
+  bezier: "Bézier 曲面", revolution: "旋转面", extrusion: "拉伸面", offset: "偏置面", other: "其他曲面",
+};
+
+export function surfaceTypeName(type: string) {
+  return surfaceTypes[type] ?? type;
+}
+
 export function faceLabel(reference: PlanarFaceReference) {
   return reference.side ?? "法向 " + reference.normal.map(coordinate => Number(coordinate.toFixed(3))).join(" / ");
 }

@@ -35,6 +35,8 @@ export type DatumAxisReference = { kind: "datum_axis"; source: string; axis?: "X
 export type DatumPointReference = { kind: "datum_point"; source: string };
 export type PlaneSupport = PlanarFaceReference | LinkedPlane | FixedPlane | DatumPlaneReference;
 export type FaceSelection = { reference: PlanarFaceReference; vertices: Point3[]; triangles: Point3[] };
+export type PickedSurface = { source: string; point_mm: Point3; surface: { type: string; face_index: number; normal: Point3; area_mm2: number };
+  vertices: Point3[]; triangles: Point3[] };
 export type EdgeReference = { source: string } & (
   { adjacent: [PlanarFaceReference, PlanarFaceReference] } | { samples: Point3[] } |
   { rim: { plane: PlanarFaceReference; center: Point3; concentric?: [number,number] } }

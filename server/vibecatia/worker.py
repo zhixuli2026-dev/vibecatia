@@ -70,13 +70,13 @@ def export_part_occurrence(document, assets, pose, key, name, color, path):
         return {"error": error.as_detail() if isinstance(error, GeometryError) else str(error)}
 
 
-def pick_face(document: model.Document, point, normal, source=None, contextual=False, assets=None):
+def pick_face(document: model.Document, point, normal, source=None, contextual=False, assets=None, *, highlight=False):
     from .geometry import GeometryError, rebuild
     from .topology import select_face
 
     try:
         result = rebuild(document, assets)
-        return select_face(result.pickable_outputs(source), point, normal, contextual)
+        return select_face(result.pickable_outputs(source), point, normal, contextual, highlight=highlight)
     except (GeometryError, ValueError) as error:
         return {"error": {"feature": getattr(error, "feature", "selection"), "message": str(error)}}
 

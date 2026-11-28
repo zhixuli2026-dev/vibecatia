@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import type { DatumFrame, EdgeSelection, FacePick, FaceSelection, Point3 } from "./api";
+import type { DatumFrame, EdgeSelection, FacePick, FaceSelection, PickedSurface, Point3 } from "./api";
 import type { FieldDisplay } from "./analysis";
 import { boxedItems, isVisible, itemBounds, nearestItems, sceneItemId, sceneItems } from "./sceneItems";
 
@@ -28,7 +28,7 @@ type ViewportProps = {
   mesh: ArrayBuffer | null;
   pick?: (event: FacePick) => void;
   pickLines?: boolean;
-  selection?: FaceSelection | EdgeSelection | null;
+  selection?: FaceSelection | PickedSurface | EdgeSelection | null;
   pickHint?: string;
   twoSided?: boolean;
   field?: FieldDisplay | null;

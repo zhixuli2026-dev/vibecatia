@@ -982,6 +982,39 @@ test("E74U real conversation delivers two independently downloadable cutting pat
   expect((await request.get(`/api/projects/${id}/revisions/5`,{headers:{Authorization:"Bearer "+requireTestDeployment()}})).status()).toBe(404);
 });
 
+test("E76C hands a curved face from the part workbench to a continuing dialogue and produces the selected sheet's cutting DXF",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(245_000);
+  const id=await openSampleBlank(page);
+  await button(page,"俯视").click();await button(page,"拾取面").click();
+  const viewport=label(page,"CAD 三维视口");
+  await expect(viewport).toHaveAttribute("aria-busy","false");
+  const box=(await viewport.boundingBox())!;
+  const picked=page.waitForResponse(r=>r.url().endsWith("/revisions/2/selection/face"));
+  await viewport.click({position:{x:box.width/2,y:box.height/2}});
+  const reply=await picked;
+  expect(reply.status(),await reply.text()).toBe(200);
+  const hit=await reply.json();
+  expect(hit.source).toBe("blank");expect(hit.triangles.length).toBeGreaterThan(1);
+  expect(hit.surface.area_mm2).toBeCloseTo(167.3035315,3);
+  await expect(label(page,"已拾取的面")).toContainText("B 样条曲面");
+  await expect(page.getByRole("button",{name:/面绘制草图$/})).toHaveCount(0);
+  await button(page,"将此面带入对话").click();
+  await expect(label(page,"本轮参考几何")).toContainText("面 blank");
+  await label(page,"设计要求").fill("这个面的面积是多少？本轮只回答。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last()).toContainText("B 样条曲面，内核实测面积为 167.3035 mm²",{timeout:55_000});
+  await expect(label(page,"随消息发送的选区")).toContainText("面 blank");
+  await label(page,"校验通过后直接保存").check();
+  await label(page,"设计要求").fill("把上一轮选中并量过面积的面生成可下载的下料展开 DXF，公差 0.005 mm。保留其余特征。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 3",{timeout:130_000});
+  const {measurements}=await revision(request,id,3);
+  const flat=measurements.coupled_blends.blank.flat_pattern;
+  expect(flat.tolerance_mm).toBe(.005);
+  await checkCutFile(page,designTurns(page).last().getByRole("button",{name:"下载 blank 展开 DXF"}),3,flat.outline);
+});
+
 async function panelRails(page:Page) {
   await enter(page);
   const id=await part(page,"E74 分段面板");
@@ -1199,11 +1232,11 @@ test("E42 locates an open shell, restores the missing face, closes a solid and r
   expect(solid.measurements.solid_count).toBe(1);
   close(solid.measurements.volume, 3000);
   await button(page, "俯视").click();
-  await button(page, "拾取平面").click();
+  await button(page, "拾取面").click();
   const view = label(page, "CAD 三维视口");
   const { width, height } = (await view.boundingBox())!;
   await view.click({ position: { x: width / 2, y: height / 2 } });
-  await expect(button(page, "拾取平面")).toHaveAttribute("aria-pressed", "false");
+  await expect(button(page, "拾取面")).toHaveAttribute("aria-pressed", "false");
   await button(page, "更多特征").click();
   await option(page, "特征类型", "holes");
   await fill(page, "孔径 mm", 6);

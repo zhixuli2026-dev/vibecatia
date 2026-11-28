@@ -77,7 +77,7 @@ test("E23 exchanges nested colored STEP, mixed IGES and an inch DXF through the 
   const blank = await json("/api/projects/" + leaf + "/revisions/1");
   await page.getByLabel("打开项目", { exact: true }).selectOption(leaf);
   await button(page, "俯视").click();
-  await button(page, "拾取平面").click();
+  await button(page, "拾取面").click();
   const view = page.getByLabel("CAD 三维视口", { exact: true }).filter({ visible: true });
   const { width, height } = (await view.boundingBox())!;
   await view.click({ position: { x: width / 2, y: height / 2 } });

@@ -48,7 +48,7 @@ test("E17 binds independent template instances to two real faces and evaluates c
 
   async function pick(x: number, z: number, expected: string) {
     await button(page, "俯视").click();
-    await button(page, "拾取平面").click();
+    await button(page, "拾取面").click();
     const { width, height } = (await viewport.boundingBox())!;
     const tangent = Math.tan(19 * Math.PI / 180);
     const radius = Math.hypot(...layout.measurements.size) / 2;

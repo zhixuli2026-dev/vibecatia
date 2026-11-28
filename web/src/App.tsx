@@ -38,9 +38,9 @@ import { ProjectTeam } from "./ProjectTeam";
 import { ReadOnlyPart } from "./ReadOnlyPart";
 import { SceneSelectionTools, useSceneSelection } from "./SceneSelectionTools";
 import { StandardParts } from "./StandardParts";
-import type { AgentProposal, ConstrainedSketch, Document, EdgeSelection, ExportFormat, ExportJob, FacePick, FaceSelection, Feature,
+import type { AgentProposal, ConstrainedSketch, Document, EdgeSelection, ExportFormat, ExportJob, FacePick, FaceSelection, PickedSurface, Feature,
   Measurements, Point3, Project, Revision, RevisionSummary, SketchSolution, SourceFormat } from "./api";
-import { addFeature, addGeometrySource, canSupplySolid, emptyDocument, faceLabel, isDatum, isSketch, isSurfaceTool, kinds, mountingPlate,
+import { addFeature, addGeometrySource, canSupplySolid, emptyDocument, faceLabel, surfaceTypeName, isDatum, isSketch, isSurfaceTool, kinds, mountingPlate,
   newConstrainedSketch, sourceExtensions } from "./model";
 import { SketchEditor } from "./SketchEditor";
 import { Viewport } from "./Viewport";
@@ -122,7 +122,9 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const [surfaceCapture, setSurfaceCapture] = useState<SurfaceCapture | "idle" | null>(null);
   const [picking, setPicking] = useState<"face" | "edge" | "machining" | null>(null);
   const machiningCapture = useRef<((point: Point3, source?: string) => void) | null>(null);
-  const [faceSelection, setFaceSelection] = useState<FaceSelection | null>(null);
+  const [pickedFace, setPickedFace] = useState<FaceSelection | PickedSurface | null>(null);
+  const faceSelection = pickedFace && "reference" in pickedFace ? pickedFace : null;
+  const curvedFace = pickedFace && "surface" in pickedFace ? pickedFace : null;
   const [edgeSelection, setEdgeSelection] = useState<EdgeSelection | null>(null);
   const [manualSelection, setManualSelection] = useState<PartHandoff["selections"]>([]);
   const [handoff, setHandoff] = useState<PartHandoff>();
@@ -212,7 +214,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   }
 
   function clearSelection() {
-    setFaceSelection(null);
+    setPickedFace(null);
     setEdgeSelection(null);
     setPicking(null);
     setManualSelection([]);
@@ -574,22 +576,27 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
 
   async function selectFace(pick: FacePick) {
     await run(async () => {
-      setFaceSelection(null);
+      setPickedFace(null);
       setEdgeSelection(null);
-      const selection = await api.json<FaceSelection>(basePath() + "/revisions/" + revision + "/selection/face", {
-        point: pick.point, normal: pick.normal, source: pick.source,
+      setManualSelection([]);
+      const selection = await api.json<FaceSelection | PickedSurface>(basePath() + "/revisions/" + revision + "/selection/face", {
+        point: pick.point, normal: pick.normal, source: pick.source, include_curved: true,
       });
-      setFaceSelection(selection);
-      setManualSelection([{ kind: "face", ...pick, source: selection.reference.source }]);
-      setSelected(selection.reference.source);
+      const hit = "surface" in selection
+        ? { ...pick, point: selection.point_mm, normal: selection.surface.normal, source: selection.source }
+        : { ...pick, source: selection.reference.source };
+      setPickedFace(selection);
+      setManualSelection([{ kind: "face", ...hit }]);
+      setSelected(hit.source);
       setPicking(null);
     });
   }
 
   async function selectEdge(pick: FacePick) {
     await run(async () => {
-      setFaceSelection(null);
+      setPickedFace(null);
       setEdgeSelection(null);
+      setManualSelection([]);
       setSketchEdge(undefined);
       const selection = await api.json<EdgeSelection>(basePath() + "/revisions/" + revision + "/selection/edge", {
         point: pick.point, tolerance: pick.tolerance, source: pick.source,
@@ -916,7 +923,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
         <button disabled={isLoading} onClick={() => append("circle")}>圆形草图</button>
         <button disabled={isLoading} onClick={() => setSketchEditing(newConstrainedSketch(draft))}>约束草图</button>
         <button disabled={isLoading || !revision || !!branchMode || isPreview || !mesh || showFlat} aria-pressed={picking === "face"}
-          onClick={() => setPicking(picking === "face" ? null : "face")}>拾取平面</button>
+          onClick={() => setPicking(picking === "face" ? null : "face")}>拾取面</button>
         <button disabled={isLoading || !revision || !!branchMode || isPreview || !mesh || showFlat} aria-pressed={picking === "edge"}
           onClick={() => setPicking(picking === "edge" ? null : "edge")}>拾取边</button>
         <button disabled={isLoading || !hasSketch} onClick={() => append("extrude")}>拉伸</button>
@@ -984,7 +991,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
             guideLines={selectingCage ? branchCage?.cage_lines : diagnosticEdges.length ? diagnosticEdges :
               activeMarker?.paths ?? (showCage ? cage?.cage_lines : undefined)}
             pickGuide={selectingCage ? selectCageEdge : undefined} highlightedGuide={selectingCage ? selectedGuide : undefined}
-            selection={faceSelection ?? edgeSelection} pickHint={picking === "edge" ? "在目标几何边的中段点击。" :
+            selection={pickedFace ?? edgeSelection} pickHint={picking === "face" ? "点击要用于建模或带入对话的面。" : picking === "edge" ? "在目标几何边的中段点击。" :
               picking === "machining" ? "在曲面型腔底部点击。" : selectingCage ? "点击控制棱，可在设计对话中引用。" : undefined}
             twoSided={(measurements?.surface_area ?? 0) > 0} datum={activeDatum}
             marks={marks}
@@ -1058,6 +1065,10 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
             <button disabled={isLoading || selectedIndex === draft.features.length - 1} onClick={() => moveFeature(1)}>下移特征</button>
             <button disabled={isLoading} onClick={toggleSuppression}>{suppressed.has(selected) ? "恢复特征" : "抑制特征"}</button>
           </div>}
+          {pickedFace && !branchMode && !dirty && !isPreview && <section aria-label="已拾取的面">
+            {curvedFace && <p>{curvedFace.source} · {surfaceTypeName(curvedFace.surface.type)} · 面积 {number.format(curvedFace.surface.area_mm2)} mm²</p>}
+            <button disabled={isLoading} onClick={() => navigateTo("conversation")}>将此面带入对话</button>
+          </section>}
           {faceSelection && <button disabled={isLoading} onClick={() => setSketchEditing({
             ...newConstrainedSketch(draft), support: faceSelection.reference,
           })}>在 {faceLabel(faceSelection.reference)} 面绘制草图</button>}

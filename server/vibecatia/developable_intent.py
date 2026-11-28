@@ -66,16 +66,29 @@ def pattern_plan(service, draft, request, selection, context, feedback):
             else []
         )
     )
-    history = [
-        {
-            "request": turn["prompt"],
-            "revision": turn["confirmed_revision"],
-            "picked_geometry": prior_picks(turn),
-        }
-        for turn in context.get("history", [])
-        if turn.get("confirmed_revision")
-        and (turn.get("document") or {}).get("id") == part["id"]
-    ]
+    history = []
+    for turn in context.get("history", []):
+        revision = turn.get("confirmed_revision")
+        previous = prior_picks(turn)
+        if not (revision and (turn.get("document") or {}).get("id") == part["id"]):
+            source_revision = ((turn.get("selection") or {}).get("part") or {}).get(
+                "revision"
+            )
+            if (
+                turn.get("action") != "inspect"
+                or turn.get("state") != "ready"
+                or not previous
+                or source_revision != part.get("revision")
+            ):
+                continue
+            revision = source_revision
+        history.append(
+            {
+                "request": turn["prompt"],
+                "revision": revision,
+                "picked_geometry": previous,
+            }
+        )
     choice = service.complete(
         "Classify a manufacturing request concerning existing developable sheets in the focused CAD part. "
         "A cutting-pattern DXF is available directly on the part. Creating the flat boundary, changing its "

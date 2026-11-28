@@ -203,6 +203,28 @@ def test_cut_pattern_planner_preserves_unrequested_inputs_and_reads_saved_patter
             "surface_type": "bspline",
         }
     ]
+    ctx["focused_part"]["revision"] = 3
+    witness = {"project_id": "part", "revision": 3, "selections": ctx["selected"]}
+    seen = {
+        "prompt": "这个面的面积是多少",
+        "action": "inspect",
+        "state": "ready",
+        "selection": {"part": witness},
+    }
+    ctx["history"] = [
+        seen,
+        {**seen, "action": "change"},
+        {**seen, "state": "cancelled"},
+        {**seen, "selection": {"part": {**witness, "revision": 2}}},
+    ]
+    assert ask("download").action == "clarify"
+    assert calls[-1]["history"] == [
+        {
+            "request": seen["prompt"],
+            "revision": 3,
+            "picked_geometry": calls[-1]["picked_geometry"],
+        }
+    ]
     ctx["selected_part_id"] = "other-part"
     assert ask("download").action == "clarify" and calls[-1]["picked_geometry"] == []
     new = (

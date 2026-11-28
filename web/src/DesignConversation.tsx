@@ -6,6 +6,7 @@ import { Formboard, type BoardReport } from "./HarnessFormboard";
 import type { FormEvent } from "react";
 import type { ExportJob, FacePick, Measurements, Point3, Project, Revision } from "./api";
 import { Api } from "./api";
+import { surfaceTypeName } from "./model";
 import { ContactResult } from "./ContactStudy";
 import type { ContactSummary } from "./ContactStudy";
 import { SheetPreview } from "./DrawingWorkbench";
@@ -675,7 +676,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
               <span>修订 {context.revision}</span>
               {context.selections.map((item, index) => <span key={index}>
                 {selectionLabels[item.kind]} {item.names?.join(" / ") ?? item.name ?? item.reference?.source ?? item.source} {item.vertices?.join("–") ?? item.reference?.side}
-                {item.surface?.type === "cylinder" ? " · 圆柱面" : item.surface ? " · 曲面" : ""}
+                {item.surface && " · " + surfaceTypeName(item.surface.type)}
               </span>)}
               {!!context.selections.length && <button type="button" disabled={viewBusy} onClick={() => showReference(turn)}>回看本轮选区</button>}
             </div>}

@@ -10,6 +10,29 @@ from vibecatia.model import Document, EdgeReference, PlanarFaceReference
 from vibecatia.topology import resolve_edge, select_edge, select_face, support_plane
 
 
+def test_curved_workbench_pick_highlights_only_the_hit_face_and_supplies_context_without_a_mesh():
+    solids = bd.Cylinder(6, 8, align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN)) + bd.Cylinder(
+        3, 4, align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN)).translate((0, 0, 8))
+    shapes = [("shaft", solids)]
+    for r, z, height in ((6, 4, 8), (3, 10, 4)):
+        point, normal = (r, 0, z), (1, 0, 0)
+        with pytest.raises(ValueError, match="没有可引用的平面"):
+            select_face(shapes, point, normal)
+        hit = select_face(shapes, point, normal, contextual=True, highlight=True)
+        assert hit["source"] == "shaft" and hit["surface"]["type"] == "cylinder"
+        assert hit["point_mm"] == pytest.approx(point) and hit["surface"]["normal"] == pytest.approx(normal)
+        assert hit["surface"]["area_mm2"] == pytest.approx(2*pi*r*height)
+        vertices = hit["vertices"]
+        assert all(x*x + y*y == pytest.approx(r*r) for x,y,_ in vertices)
+        assert max(v[2] for v in vertices) - min(v[2] for v in vertices) == pytest.approx(height)
+        assert all(0 <= index < len(vertices) for triangle in hit["triangles"] for index in triangle)
+        followup = select_face(shapes, hit["point_mm"], hit["surface"]["normal"], contextual=True)
+        assert followup == {k:v for k,v in hit.items() if k not in ("vertices","triangles")}
+    plane = select_face(shapes, (0,0,12), (0,0,1), contextual=True, highlight=True)
+    assert plane["reference"] == {"source":"shaft","side":"+Z"}
+    assert plane["triangles"] and "surface" not in plane
+
+
 def test_pick_and_rebuild_attached_sketch_after_thickness_change():
     spec = {
         "parameters": {"thickness": 6},

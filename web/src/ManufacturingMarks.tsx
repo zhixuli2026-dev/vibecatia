@@ -127,7 +127,7 @@ export function ManufacturingMarks({ marks, measured, face, edge, outputs, disab
         {kind === "position" && <label>材料条件<select aria-label="材料条件" value={material} onChange={event => setMaterial(event.target.value as typeof material)}>
           <option value="">无修饰</option><option value="MMC">最大实体 MMC</option><option value="LMC">最小实体 LMC</option>
         </select></label>}
-        <p>{available ? `目标 ${selection.source}` : edgeRequired ? "用「拾取边」选择成品的完整圆边。" : "用「拾取平面」选择成品上的目标面。"}</p>
+        <p>{available ? `目标 ${selection.source}` : edgeRequired ? "用「拾取边」选择成品的完整圆边。" : "用「拾取面」选择成品上的目标平面。"}</p>
         <button type="button" disabled={!available || marks.length >= 48 || hasValue && (value <= 0 || value > 100)
           || kind === "datum" && !datumLetter || datumCount > 0 && !selectedDatums.length}
           onClick={add}>添加三维标注</button>
