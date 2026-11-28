@@ -104,6 +104,24 @@ _SAVED_SHEET_EXPORT = re.compile(
 )
 
 
+def unchanged_measurement(prompt):
+    """Read the current drawing when the user explicitly asks to measure it unchanged."""
+    clauses = [clause.strip() for clause in re.split(r"[，,。.!！；;\n]+", prompt) if clause.strip()]
+    if len(clauses) != 2:
+        return None
+    measure, preserve = clauses
+    if not re.fullmatch(r"(?:保持(?:当前|这张)?图纸原样|(?:不要|不必|无需)(?:修改|改动)(?:当前|这张)?图纸|"
+                        r"(?:keep|leave) (?:the |this )?(?:drawing|sheet) unchanged|"
+                        r"(?:do not|don't) (?:modify|edit|change) (?:the |this )?(?:drawing|sheet))", preserve, re.I):
+        return None
+    if not re.match(r"^(?:请)?(?:测量|量取|查看|核对|检查)|^(?:please )?(?:measure|inspect|check)\b", measure, re.I):
+        return None
+    if re.search(r"添加|改成|改为|改到|创建|标上|更新|删除|去掉|设置|随后|然后|再(?:把|将|改|加|导出)|"
+                 r"\b(?:add|create|change|set|update|remove|export|then)\b", measure, re.I):
+        return None
+    return Plan(action="inspect", message="已量取当前图纸，本轮保留原修订。")
+
+
 def after_save_delivery(plan, prompt):
     """Preserve a single explicitly requested drawing format on a modeling change."""
     if plan.action != "change":

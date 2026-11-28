@@ -76,6 +76,15 @@ def test_explicit_first_page_bill_of_materials_is_preserved_in_the_saved_plan():
     assert drawing_agent.first_page_bom(plan, "On the first page, include a bill of materials.").changes.settings.include_bom is True
 
 
+def test_explicit_read_only_measurement_uses_the_pinned_sheet():
+    for prompt in ("测量当前图纸俯视图实际外形尺寸和孔径，保持图纸原样。", "Measure the hole diameters, leave the drawing unchanged."):
+        plan = drawing_agent.unchanged_measurement(prompt)
+        assert plan.action == "inspect" and plan.changes is None
+    for prompt in ("测量孔径然后添加标注，保持图纸原样。", "添加文字「测量孔径，保持图纸原样」。",
+                   "修改图纸标题，其余保持原样。", "Check the diameter and add a note, leave the drawing unchanged."):
+        assert drawing_agent.unchanged_measurement(prompt) is None
+
+
 def test_requested_after_save_file_is_retained_in_the_persisted_drawing_change():
     plan = drawing_agent.Plan(action="change", message="绘制图纸", changes=drawing_agent.Changes())
     for text, expected in (

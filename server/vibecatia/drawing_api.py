@@ -195,7 +195,8 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
                     raise
         for _ in range(2):
             try:
-                plan = service.complete(drawing_agent.INSTRUCTIONS, drawing_agent.Plan, context)
+                plan = drawing_agent.unchanged_measurement(drawing_request) or service.complete(
+                    drawing_agent.INSTRUCTIONS, drawing_agent.Plan, context)
                 plan = drawing_agent.first_page_bom(plan, drawing_request)
                 plan = drawing_agent.after_save_delivery(plan, drawing_request)
                 candidate = drawing_agent.apply(draft, plan)
