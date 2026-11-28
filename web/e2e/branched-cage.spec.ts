@@ -79,12 +79,13 @@ test("E80C selects one control edge in 3D, sculpts a three-ended handle and rest
   expect(cage.interfaces.rear.center_mm[1]).toBeCloseTo(21,5);
   expect(cage.interfaces.rear.area_mm2).toBeCloseTo(60,5);
   expect(fourth.document.features.at(-1).vertices.slice(0,20)).toEqual(first.document.features.at(-1).vertices);
-  async function reference(number:number) {
+  async function reference(number:number,vertices=[21,20]) {
     return request.post("/api/design/threads/references/preview",{headers:{Authorization:"Bearer "+requireTestDeployment()},
       data:{project_id:id,references:[{kind:"part",project_id:id,revision:number,
-        selections:[{kind:"cage_edge",source:key,vertices:[21,20]}]}]}});
+        selections:[{kind:"cage_edge",source:key,vertices}]}]}});
   }
-  expect((await reference(1)).status()).toBe(422);
+  expect((await reference(1)).status()).toBe(409);
+  expect((await reference(5,[0,19])).status()).toBe(422);
   const resolved=await reference(5);
   expect(resolved.ok()).toBe(true);
   expect((await resolved.json())[0].selections[0]).toMatchObject({kind:"cage_edge",source:key,vertices:[20,21],point_mm:[-5,21,0]});
