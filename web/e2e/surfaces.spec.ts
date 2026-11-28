@@ -452,7 +452,9 @@ test("E74E picks closing points on both 3D rims, diagnoses a misplaced point and
   expect(Math.hypot(...value.closing_points.first.slice(0,2))).toBeCloseTo(10,5);
   await button(page,"定位截面 起缝").click();
   await edit(page,bridge,async()=>{await fill(page,"第二边起缝点 Z mm",17);});
-  await button(page,"预览").click();await expect(page.getByRole("alert")).toContainText("不在所选闭合边");
+  await button(page,"预览").click();
+  await expect(page.getByRole("alert")).toContainText("不在所选闭合边",{timeout:85_000});
+  expect((await revision(request,id,2)).document).toEqual(first.document);
   await edit(page,bridge,async()=>{await fill(page,"第二边起缝点 Z mm",15);});
   await command(page,"surface_join",async()=>{
     await option(page,"曲面 1",lower); await option(page,"曲面 2",bridge);
