@@ -545,6 +545,89 @@ async function spineRails(page:Page) {
   return id;
 }
 
+async function openSegmentedSpinePart(page:Page) {
+  await enter(page);
+  const id=await part(page,"脊线驱动的分段侧板");
+  const rails:Record<string,number[][]>={
+    left1:[[0,0,0],[0,7,5]], left2:[[0,20,5],[0,7,5]],
+    right1:[[10,12,3],[10,0,3]], right2:[[10,12,3],[10,20,9]],
+    straight:[[4,0,2],[4,20,2]], bowed:[[4,0,2],[4,5,2],[7,10,2],[4,15,2],[4,20,2]]
+  };
+  const features=Object.entries(rails).map(([name,points])=>({
+    id:name,kind:"curve",curve_type:points.length===2?"polyline":"bezier",points
+  }));
+  const response=await page.request.post(`/api/projects/${id}/revisions`,{
+    headers:{Authorization:"Bearer "+requireTestDeployment()},
+    data:{base_revision:0,command_id:randomUUID(),document:{features,outputs:Object.keys(rails)}}
+  });
+  expect(response.ok(),await response.text()).toBe(true);
+  await reopen(page,id);
+  return id;
+}
+
+function checkPanelSpine(data:{patch_ranges:number[][];stations:{spine_ratio:number;section_mm:number[][];plane_error_mm:number}[]},straight:boolean) {
+  expect(data.patch_ranges).toHaveLength(3);
+  for(const s of data.stations) {
+    expect(s.plane_error_mm).toBeLessThan(.001);
+    const [left,right]=[s.section_mm[0],s.section_mm.at(-1)!];
+    expect(left[0]).toBeCloseTo(0,4);expect(right[0]).toBeCloseTo(10,4);
+    expect(left[2]).toBeCloseTo(Math.min(left[1]*5/7,5),3);
+    expect(right[2]).toBeCloseTo(3+Math.max(0,right[1]-12)*.75,3);
+    if(straight) for(const p of s.section_mm) expect(p[1]).toBeCloseTo(20*s.spine_ratio,4);
+  }
+  if(straight) {
+    expect(data.patch_ranges[0][1]).toBeCloseTo(.35,6);
+    expect(data.patch_ranges[1][1]).toBeCloseTo(.6,6);
+  } else {
+    expect(Math.abs(data.patch_ranges[0][1]-.35)).toBeGreaterThan(.001);
+  }
+}
+
+test("E74Z builds a ruled bridge on two segmented rails, locates a junction and replaces the external spine",async({page,request})=>{
+  test.setTimeout(245_000);
+  const id=await openSegmentedSpinePart(page);
+  const strip=await command(page,"surface_blend",async()=>{
+    for(const [title,side] of [["第一边","left"],["第二边","right"]]) {
+      await option(page,title+"来源",side+"1");await option(page,title+"定位","all");await option(page,title+"连续性","g0");
+      await button(page,"添加"+title+"续段").click();
+      await option(page,title+"续段 1来源",side+"2");await option(page,title+"续段 1定位","all");
+      await option(page,title+"续段 1连续性","g0");
+    }
+    await option(page,"截面配对","spine");await option(page,"脊线取自","curve");await option(page,"脊线曲线","straight");
+  },true);
+  const first=await save(page,id,2);
+  checkPanelSpine(first.measurements.coupled_blends[strip],true);
+  await button(page,"定位截面 脊线 35%").click();
+  await edit(page,strip,async()=>{await option(page,"脊线取自","first")});
+  await button(page,"预览").click();
+  await expect(page.getByRole("alert")).toContainText("同一切向",{timeout:75_000});
+  await edit(page,strip,async()=>{await option(page,"脊线取自","curve");await option(page,"脊线曲线","bowed")});
+  const second=await save(page,id,3);
+  checkPanelSpine(second.measurements.coupled_blends[strip],false);
+  const file=await request.get(`/api/projects/${id}/revisions/3/export/step`,{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(file.ok(),await file.text()).toBe(true);expect(await file.text()).toContain("ADVANCED_FACE");
+});
+
+test("E74AA real dialogue keeps both segmented rails when changing the common guide",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(270_000);
+  const id=await openSegmentedSpinePart(page);
+  await button(page,"设计对话").click();
+  async function ask(prompt:string,rev:number) {
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+rev,{timeout:125_000});
+    return revision(request,id,rev);
+  }
+  const first=await ask("新建名为 skin 的直纹桥接面。第一侧按 left1、left2 组成边链，第二侧按 right1、right2 组成边链，各段 G0。用独立曲线 straight 作共同脊线，在脊线法平面内配对，保留并显示原有曲线和生成的曲面。",2);
+  const feature=first.document.features.at(-1);
+  expect(feature).toMatchObject({id:"skin",first:{source:"left1"},first_chain:[{source:"left2"}],second:{source:"right1"},second_chain:[{source:"right2"}],spine:{use:"curve",source:"straight"}});
+  checkPanelSpine(first.measurements.coupled_blends.skin,true);
+  const next=await ask("沿用刚才的分段桥接，只把共同脊线改成 bowed。保留每段边、连续性和已有输出。",3);
+  expect(next.document.features.at(-1)).toEqual({...feature,spine:{use:"curve",source:"bowed"}});
+  expect(next.document.outputs).toEqual(first.document.outputs);
+  checkPanelSpine(next.measurements.coupled_blends.skin,false);
+});
+
 async function addSpineStrip(page:Page) {
   return command(page,"surface_blend",async()=>{
     await option(page,"第一边来源","left"); await option(page,"第一边定位","all");

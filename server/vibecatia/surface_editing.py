@@ -564,6 +564,9 @@ def _patch_from_rows(rows, fractions, closed=False):
 
 def blend(shapes, feature):
     if feature.first_chain or feature.second_chain:
+        if feature.spine:
+            from . import spine_chain
+            return spine_chain.build(shapes, feature)
         from . import blend_chain
         return blend_chain.build(shapes,feature)
     first, second = (one_edge(shapes, boundary) for boundary in (feature.first, feature.second))
@@ -581,6 +584,9 @@ def coupling_report(face, feature, shapes=None):
         from . import developable_blend
         return developable_blend.report(shapes,feature,face)
     if feature.first_chain or feature.second_chain:
+        if feature.spine:
+            from . import spine_chain
+            return spine_chain.report(shapes, feature, face)
         from . import blend_chain
         return blend_chain.report(face,feature)
     if feature.spine:

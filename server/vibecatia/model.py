@@ -1599,8 +1599,8 @@ class SurfaceBlend(Record):
                 or self.closing_points or self.coupling_points or self.first_law or self.second_law
                 or self.tension_first != 1 or self.tension_second != 1):
             raise ValueError("可展桥接使用两条开放单边和单位张力，请单独使用可展配对。")
-        if (self.first_chain or self.second_chain) and (self.kind != "surface_blend" or self.spine):
-            raise ValueError("复合边链使用弧长配对进行曲面桥接，请选择相应的配对方式。")
+        if (self.first_chain or self.second_chain) and self.kind != "surface_blend":
+            raise ValueError("复合边链仅适用于曲面桥接。")
         if self.spine and (self.coupling_points or self.first_law or self.second_law or
                            self.tension_first != 1 or self.tension_second != 1):
             raise ValueError("脊线法平面决定直纹截面。请选择单一配对方式并使用单位张力。")

@@ -53,20 +53,22 @@ def _intersect(rail, plane, origin, normal, tol):
     return distinct[0]
 
 
-def continuity_request(feature):
+def continuity_request(feature, levels=None):
+    if levels is None:
+        levels = (feature.first.continuity, feature.second.continuity)
     return inspection_model.SurfaceContinuity(
         first=feature.id,
         position_tolerance=feature.position_tolerance,
         angle_tolerance=feature.angle_tolerance,
         curvature_tolerance=feature.curvature_tolerance,
         curvature_gradient_tolerance=feature.curvature_gradient_tolerance
-        if any(b.continuity == "g3" for b in (feature.first, feature.second))
+        if "g3" in levels
         else None,
     )
 
 
 def build(shapes, feature, boundaries):
-    from .surface_editing import _meets, _profile_report, _rail_sampler
+    from .surface_editing import _rail_sampler
 
     guide = spine_edge(shapes, feature, boundaries)
     edges = [edge for edge, _ in boundaries]
@@ -111,9 +113,16 @@ def build(shapes, feature, boundaries):
         orientations[0] != orientations[1]
     ):
         raise ValueError("第二边方向与脊线法平面确定的配对方向冲突。")
-    request = continuity_request(feature)
+    return ruled_patch(station, 0.0, 1.0, boundaries, (feature.first.continuity, feature.second.continuity), feature)
+
+
+def ruled_patch(station, start, stop, boundaries, levels, feature):
+    from .surface_editing import _meets, _profile_report
+
+    tol = feature.position_tolerance
+    request = continuity_request(feature, levels)
     for count in (17, 33, 65, 129):
-        fractions = np.linspace(0.0, 1.0, count)
+        fractions = np.linspace(start, stop, count)
         sections = np.asarray([station(t) for t in fractions])
         spline = make_interp_spline(fractions, sections, k=5)
         between = (fractions[:-1] + fractions[1:]) / 2
@@ -123,8 +132,8 @@ def build(shapes, feature, boundaries):
             np.moveaxis(spline.c, 0, 1), ((0.0, 1.0), (2, 2), 1), _spline_description(spline)
         )
         if patch.is_valid and all(
-            _meets(_profile_report(edge, support or patch, patch, request), b.continuity, request)
-            for (edge, support), b in zip(boundaries, (feature.first, feature.second))
+            _meets(_profile_report(edge, support or patch, patch, request), level, request)
+            for (edge, support), level in zip(boundaries, levels)
         ):
             return patch
     raise ValueError("脊线直纹桥接未达到指定的边界连续性或法平面精度，请调整支撑条件或脊线。")
