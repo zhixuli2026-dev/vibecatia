@@ -84,9 +84,9 @@ def _dimension_lines(extent, measured, lines, texts):
         texts.append(_text(f"{value:.4f}".rstrip("0").rstrip("."), position, 2.4, "DIMENSION"))
 
 
-def _visible_holes(shape, view, visible):
+def _visible_holes(shape, view, visible, threads):
     if view.kind not in ("top", "front", "right"):
-        return []
+        return {}
     direction, vertical = map(bd.Vector, DIRECTIONS[view.kind])
     x_axis = vertical.cross(direction)
     origin = shape.bounding_box().center()
@@ -98,17 +98,22 @@ def _visible_holes(shape, view, visible):
             edges = wire.edges()
             if len(edges) == 1 and edges[0].geom_type == bd.GeomType.CIRCLE and edges[0].is_closed:
                 vector = edges[0].arc_center - origin
-                holes.append((vector.dot(x_axis), vector.dot(vertical), edges[0].radius))
-    result = []
+                holes.append(((vector.dot(x_axis), vector.dot(vertical), edges[0].radius), edges[0].arc_center))
+    result = {}
     for edge in visible:
         if edge.geom_type != bd.GeomType.CIRCLE or not edge.is_closed:
             continue
         center = edge.arc_center
         item = (center.X, center.Y, edge.radius)
-        if any(all(abs(a - b) < 1e-5 for a, b in zip(item, hole)) for hole in holes):
-            if not any(all(abs(a - b) < 1e-5 for a, b in zip(item, found)) for found in result):
-                result.append(item)
-    return sorted(result)
+        entries = [point for hole, point in holes if all(abs(a - b) < 1e-5 for a, b in zip(item, hole))]
+        if entries and not any(all(abs(a - b) < 1e-5 for a, b in zip(item, found)) for found in result):
+            front = max(entries, key=lambda point: point.dot(direction))
+            labels = {tap.callout() for tap in threads if (bd.Vector(tap.entry) - front).length < 1e-5
+                      and abs(tap.entry_diameter - 2 * edge.radius) < 1e-5 and direction.dot(bd.Vector(tap.normal)) > 1 - 1e-7}
+            if len(labels) > 1:
+                raise GeometryError(view.id, "同一孔口有多项不同的螺纹标注，请检查重合实体。")
+            result[item] = next(iter(labels), None)
+    return dict(sorted(result.items()))
 
 
 def _hole_annotations(view, holes, paper, scale, cell, lines, texts):
@@ -121,10 +126,10 @@ def _hole_annotations(view, holes, paper, scale, cell, lines, texts):
             px, py = center
             lines.extend([_line("CENTER", [(px - length, py), (px + length, py)]),
                           _line("CENTER", [(px, py - length), (px, py + length)])])
-        groups[round(radius * 2, 6)].append(center)
+        groups[round(radius * 2, 6), holes[x, y, radius]].append(center)
     if view.hole_callouts:
-        for index, (diameter, centers) in enumerate(groups.items()):
-            text = (f"{len(centers)}×" if len(centers) > 1 else "") + f"Ø{diameter:g}"
+        for index, ((diameter, thread), centers) in enumerate(groups.items()):
+            text = (f"{len(centers)}×" if len(centers) > 1 else "") + (thread or f"Ø{diameter:g}")
             label_width = max(7, len(text) * 1.55)
             px, py = max(centers)
             sign = 1 if right - px >= diameter * scale / 2 + label_width + 12 else -1
@@ -133,7 +138,8 @@ def _hole_annotations(view, holes, paper, scale, cell, lines, texts):
             end = (elbow_x + sign * 4, elbow_y)
             lines.append(_line("HOLE", [(px, py), (elbow_x, elbow_y), end]))
             texts.append(_text(text, (end[0] + 1 if sign == 1 else end[0] - label_width, elbow_y + 0.6), 2.6, "HOLE"))
-    return [{"diameter_mm": diameter, "count": len(centers)} for diameter, centers in groups.items()]
+    return [{"diameter_mm": diameter, "count": len(centers), **({"thread": thread} if thread else {})}
+            for (diameter, thread), centers in groups.items()]
 
 
 def _bill_of_materials(width, rows, lines, texts):
@@ -160,7 +166,7 @@ def _projected_occurrences(occurrences, view, origin, paper):
             for coordinates in [((point - origin).dot(x_axis), (point - origin).dot(vertical))]}
 
 
-def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), flat_profiles=None, source_revision=None) -> dict:
+def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), flat_profiles=None, source_revision=None, threads=()) -> dict:
     width, height = spec.PAPER_SIZES[drawing.paper]
     if drawing.include_bom and len(bom) > (12 if drawing.paper == "A4" else 20):
         raise GeometryError("bom", "明细表超出当前图幅容量，请增大图幅或调整装配分组。")
@@ -247,9 +253,9 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
             x, y = _projected_origin(view, model_origin)
             summary["projection_center_mm"] = (x + center.X, y + center.Y)
         if profile is None:
-            holes = _visible_holes(shape, view, visible)
+            holes = _visible_holes(shape, view, visible, threads)
         else:
-            holes = [(hole["x"], hole["y"], hole["diameter"] / 2) for hole in profile["holes"]]
+            holes = dict.fromkeys((hole["x"], hole["y"], hole["diameter"] / 2) for hole in profile["holes"])
             for bend in profile["bends"]:
                 layer = "BEND_" + bend["direction"].upper()
                 endpoints = bend.get("points") or ((bend["x"], bend.get("start_y", 0)), (bend["x"], bend.get("end_y", profile["width"])))
@@ -411,8 +417,7 @@ def _dxf_page(data, space):
         space.add_text(text["text"], dxfattribs={"layer": text["layer"], "height": text["size"], "insert": text["position"]})
 
 
-def _occurrences(source, definitions, exported, item_numbers):
-    parts, placements = exported
+def _solved_occurrences(source, definitions, placements):
     sources = {(item.assembly_id, item.revision): item for item in definitions if hasattr(item, "assembly_id")}
 
     def read(identifier, revision):
@@ -422,9 +427,7 @@ def _occurrences(source, definitions, exported, item_numbers):
                   "translation": pose.translation} for key, pose in placements[current].items()
         }
 
-    solved = assembly_context.occurrences(source.assembly_id, source.revision, read)
-    return [(path, " / ".join(names), item_numbers[part], bd.Vector(pose.point(tuple(parts[part].shape.bounding_box().center()))))
-            for path, (names, part, pose) in solved.items()]
+    return assembly_context.occurrences(source.assembly_id, source.revision, read)
 
 
 def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, format=None):
@@ -432,16 +435,29 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         layouts = [drawing, *drawing.additional_pages]
         has_flat = any(view.kind == "flat_pattern" for page in layouts for view in page.views)
         has_bom = any(page.include_bom for page in layouts)
-        exported = ({}, {}) if has_bom or has_flat else None
+        hole_callouts = any(view.hole_callouts for page in layouts for view in page.views)
+        exported = ({}, {}) if has_bom or has_flat or hole_callouts else None
         shape, _, _, _, quantities = assemble(root, definitions, assets, exported=exported)
         bom = [{"item": number, "name": definitions[source][0], "revision": source.revision, "quantity": count}
                for number, (source, count) in enumerate(quantities.items(), 1)] if has_bom else []
-        occurrences = _occurrences(drawing.source, definitions, exported, dict(zip(quantities, range(1, len(bom) + 1)))) if has_bom else ()
+        occurrences, threads = [], []
+        if exported and drawing.source.kind == "assembly":
+            parts, placements = exported
+            if has_bom or any(part.threads for part in parts.values()):
+                numbers = {part: i for i, part in enumerate(quantities, 1)}
+                for path, (names, part, pose) in _solved_occurrences(drawing.source, definitions, placements).items():
+                    if has_bom:
+                        center = pose.point(tuple(parts[part].shape.bounding_box().center()))
+                        occurrences.append((path, " / ".join(names), numbers[part], bd.Vector(center)))
+                    if hole_callouts:
+                        threads.extend(tap.placed(pose.point, pose.rotation.apply) for tap in parts[part].threads)
+        elif hole_callouts:
+            threads = exported[0][drawing.source].threads
         flats = exported[0][drawing.source].flat_profiles if has_flat else None
         pages = []
         for index, layout in enumerate(layouts, 1):
             try:
-                pages.append(sheet(shape, layout, definitions[drawing.source][0], bom, occurrences, flats, drawing.source.revision))
+                pages.append(sheet(shape, layout, definitions[drawing.source][0], bom, occurrences, flats, drawing.source.revision, threads))
             except (GeometryError, RuntimeError, ValueError) as error:
                 if len(layouts) == 1:
                     raise

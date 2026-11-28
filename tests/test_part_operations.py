@@ -136,3 +136,26 @@ def test_supported_counterbores_and_countersinks(seat, removed_volume):
     assert result.measurements()["volume"] == pytest.approx(1200 - removed_volume)
     hole["support"]["side"] = "-Z"
     assert build([*box(), hole], "fastener_hole").measurements()["volume"] == pytest.approx(1200 - removed_volume)
+
+
+def test_variable_fillet_interpolates_actual_sections_on_selected_edge(tmp_path):
+    import build123d as bd
+
+    body = [rectangle(width=32, height=26), {"kind": "extrude", "id": "body", "sketch": "profile", "distance": 24}]
+    blend = {"kind": "fillet", "id": "round", "body": "body", "size": 1, "end_radius": 3,
+             "stations": [{"at": 0.5, "radius": {"parameter": "middle"}}], "edge_ref": {"source": "body",
+             "adjacent": [{"source": "body", "side": "+X"}, {"source": "body", "side": "+Y"}]}}
+    for middle in (1.6, 2.25):
+        result = build([*body, blend], "round", {"middle": middle})
+        path = tmp_path / "machined.step"
+        result.export(path, "step")
+        reread = bd.import_step(path)
+        for z, radius in ((0, 1), (12, middle), (24, 3)):
+            section = bd.section(reread, section_by=bd.Plane.XY, height=z)
+            arc, = [edge for edge in section.edges() if edge.geom_type != bd.GeomType.LINE]
+            assert arc.length == pytest.approx(pi * radius / 2, abs=1e-4)
+            for t in (0, 0.25, 0.5, 0.75, 1):
+                point = arc.position_at(t)
+                assert np.hypot(point.X - (16 - radius), point.Y - (13 - radius)) == pytest.approx(radius, abs=2e-4)
+    with pytest.raises(GeometryError, match="半径必须大于零"):
+        build([*body, blend], "round", {"middle": -1})

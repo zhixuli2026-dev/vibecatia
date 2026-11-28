@@ -11,6 +11,7 @@ from test_sheet_metal import definition as sheet_metal
 from vibecatia.assembly_model import Assembly, AssemblySource, PartSource
 from vibecatia.drawing import evaluate
 from vibecatia.drawing_model import Drawing
+from vibecatia.geometry import GeometryError, rebuild
 from vibecatia.model import Document
 
 
@@ -110,6 +111,47 @@ def test_hole_callouts_and_bill_of_materials_follow_pinned_geometry(tmp_path):
         entities = ezdxf.readfile(filename).modelspace()
         assert len([item for item in entities.query("LINE") if item.dxf.layer == "CENTER"]) == 16
         assert any(item.dxf.text == f"8×Ø{diameter}" for item in entities.query("TEXT"))
+
+
+def test_tapped_holes_follow_actual_walls_and_pinned_occurrences(tmp_path):
+    from math import pi
+    import build123d as bd
+
+    block = [{"kind": "sketch", "id": "sk", "profiles": [{"kind": "rectangle", "width": 40, "height": 30}]},
+             {"kind": "extrude", "id": "body", "sketch": "sk", "distance": 24}]
+    tap = {"kind": "holes", "id": "tap", "body": "body", "support": {"source": "body", "side": "+Z"},
+           "diameter": 6.8, "depth": 18, "centers": [[4, 0]],
+           "thread": {"nominal_diameter": 8, "pitch": 1.25, "depth": {"parameter": "engagement"}}}
+    repeat = {"kind": "rectangular_pattern", "id": "row", "source": "tap", "directions": [{"axis": "X", "spacing": 48, "count": 2}]}
+    def part(depth, feature=tap, following=()):
+        return Document.model_validate({"features": [*block, feature, *following], "parameters": {"engagement": depth},
+                                        "outputs": [(following[-1] if following else feature)["id"]]})
+
+    result = rebuild(part(12))
+    assert result.shape.volume == pytest.approx(40 * 30 * 24 - pi * 3.4**2 * 18)
+    cyl, = result.shape.faces().filter_by(bd.GeomType.CYLINDER)
+    assert cyl.radius == pytest.approx(3.4)
+    assert cyl.bounding_box().size.Z == pytest.approx(18)
+    for depth, feature, diagnostic in [(19, tap, "底孔深度"), (26, {**tap, "depth": None}, "连续圆柱壁"),
+                                      (17, {**tap, "seat": {"kind": "counterbore", "depth": 2, "diameter": 9}}, "孔座深度")]:
+        with pytest.raises(GeometryError, match=diagnostic):
+            rebuild(part(depth, feature))
+    enlarged = {**tap, "id": "reamed", "body": "tap", "diameter": 9, "thread": None,
+                "support": {"source": "tap", "side": "+Z"}}
+    assert not rebuild(part(12, following=[enlarged])).threads
+    src = PartSource(kind="part", project_id=uuid4(), revision=1)
+    asm = AssemblySource(kind="assembly", assembly_id=uuid4(), revision=1)
+    fixture = Assembly(instances=[{"id": "left", "name": "left", "source": src},
+                                  {"id": "right", "name": "right", "source": src, "translation": [0, 50, 0], "rotation": [0, 0, 180]}])
+    root = Assembly(instances=[{"id": "root", "name": "fixture", "source": asm}])
+    drawing = Drawing(title="Taps", source=asm, views=[{"id": "top", "kind": "top", "hole_callouts": True}])
+    for engagement in (12, 14):
+        path = tmp_path / f"threads-{engagement}.dxf"
+        solved = evaluate(drawing, root, {src: ("plate", part(engagement, following=[repeat])), asm: ("Fixture", fixture)}, {}, path, "dxf")
+        assert "error" not in solved, solved
+        label = f"M8×1.25 ↧{engagement}"
+        assert solved["measurements"]["views"][0]["holes"] == [{"diameter_mm": 6.8, "count": 4, "thread": label}]
+        assert f"4×{label}" in [item.dxf.text for item in ezdxf.readfile(path).modelspace().query("TEXT")]
 
 
 def test_manual_marks_follow_model_and_export_vector_symbols(tmp_path):

@@ -6,9 +6,35 @@ from math import hypot, radians
 
 import build123d as bd
 from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
-from OCP.gp import gp_Dir
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+from OCP.collections import Array1_gp_Pnt2d
+from OCP.gp import gp_Dir, gp_Pnt2d
 
 from .topology import resolve_face
+
+
+def variable_fillet(body, edge, stations):
+    if edge.is_closed:
+        raise ValueError("请选择有起点和终点的开边设置变半径圆角。")
+    if any(radius <= 0 for _, radius in stations):
+        raise ValueError("圆角各处的半径必须大于零。")
+    tool = BRepFilletAPI_MakeFillet(body.wrapped)
+    tool.Add(edge.wrapped)
+    # Store the law in a repeatable direction even if OCCT reverses the oriented edge.
+    forward = tuple(bd.Vertex(tool.FirstVertex(1)).center())
+    backward = tuple(bd.Vertex(tool.LastVertex(1)).center())
+    if tool.NbEdges(1) != 1:
+        raise ValueError("所选边属于相切边链，请先拆分或选取独立边。")
+    if tuple(round(v, 7) for v in forward) > tuple(round(v, 7) for v in backward):
+        stations = [(1 - at, radius) for at, radius in reversed(stations)]
+    law = Array1_gp_Pnt2d(1, len(stations))
+    for i, (at, radius) in enumerate(stations, 1):
+        law.SetValue(i, gp_Pnt2d(at, radius))
+    tool.SetRadius(law, 1, 1)
+    tool.Build()
+    if not tool.IsDone():
+        raise ValueError("无法构造变半径圆角，请检查控制半径和邻面空间。")
+    return bd.Shape.cast(tool.Shape())
 
 
 def draft_faces(body, references, neutral, degrees):
@@ -114,18 +140,16 @@ def repeated_body(body: bd.Shape, repetitions: Iterable[bd.Shape], merge: bool) 
     return body.fuse(*copies) if merge else bd.Compound(children=[body, *copies])
 
 
-def rectangular_pattern(body: bd.Shape, directions, merge: bool) -> bd.Shape:
+def rectangular_copies(body, directions):
     first, second = directions if len(directions) == 2 else (*directions, (bd.Vector(0, 0, 0), 1))
     direction, count = first
     cross_direction, cross_count = second
-    copies = (body.translate(direction * step + cross_direction * cross_step)
-              for step in range(count) for cross_step in range(cross_count) if step or cross_step)
-    return repeated_body(body, copies, merge)
+    return [body, *(body.translate(direction * step + cross_direction * cross_step)
+                    for step in range(count) for cross_step in range(cross_count) if step or cross_step)]
 
 
-def circular_pattern(body: bd.Shape, axis: bd.Axis, count: int, angle: float, merge: bool) -> bd.Shape:
+def circular_copies(body, axis, count, angle):
     if not 0 < abs(angle) <= 360:
         raise ValueError("圆周阵列角度必须大于 0 度且不超过 360 度。")
     steps = count if abs(angle) == 360 else count - 1
-    copies = (body.rotate(axis, index * angle / steps) for index in range(1, count))
-    return repeated_body(body, copies, merge)
+    return [body, *(body.rotate(axis, index * angle / steps) for index in range(1, count))]

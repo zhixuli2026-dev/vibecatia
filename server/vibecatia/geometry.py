@@ -12,6 +12,7 @@ import build123d as bd
 from . import (constrained_profiles, datum_geometry as datum, dxf_sketch, geometry_assets, knowledge, laminate, machining, model, mold_tooling,
                part_operations as part, pmi, sheet_metal, sketch_edit, sketch_projection, surface_operations, surface_region_deform)
 from .parameters import ANGLE, LENGTH, SCALAR, Quantity, report as parameter_report, resolve
+from .hole_threads import Tap
 from .sketch_solver import solve
 from .topology import outward_face, resolve_edge, support_plane
 
@@ -39,6 +40,7 @@ class Result:
     material: model.PartMaterial | None = None
     datum_frames: dict = field(default_factory=dict)
     manufacturing: list = field(default_factory=list)
+    threads: list[Tap] = field(default_factory=list)
 
     def pickable_outputs(self, identifier):
         return ((shape.label, shape) for shape in self.output_shapes if identifier is None or shape.label == identifier)
@@ -79,6 +81,8 @@ class Result:
             result["publications"] = self.publications
         if self.manufacturing:
             result["manufacturing_marks"] = [report for _, report in self.manufacturing]
+        if self.threads:
+            result["threads"] = [tap.report() for tap in self.threads]
         open_geometry = [item for shape in self.output_shapes for item in geometry_assets.components(shape)
                          if not item.solids()]
         if open_geometry:
@@ -309,7 +313,7 @@ def edit_sketch(feature, parameters, operation, history=None, assets=None):
     return {"feature": updated.model_dump(mode="json"), "solution": result}
 
 
-def _holes(feature: model.Holes, body: bd.Shape, plane: bd.Plane, dim) -> bd.Shape:
+def _holes(feature: model.Holes, body: bd.Shape, plane: bd.Plane, dim, threads) -> bd.Shape:
     radius = _positive(dim(feature.diameter), "Hole diameter") / 2
     if feature.depth is None:
         bounds = body.bounding_box()
@@ -324,6 +328,8 @@ def _holes(feature: model.Holes, body: bd.Shape, plane: bd.Plane, dim) -> bd.Sha
         start = -depth
     seat = feature.seat
     recess = None
+    seat_depth = 0.0
+    seat_radius = radius
     if seat:
         seat_radius = dim(seat.diameter) / 2
         if seat_radius <= radius:
@@ -341,6 +347,13 @@ def _holes(feature: model.Holes, body: bd.Shape, plane: bd.Plane, dim) -> bd.Sha
         if feature.depth is not None and seat_depth >= depth:
             raise ValueError("沉孔深度必须小于主孔深度。")
         recess = recess.translate((0, 0, -seat_depth))
+    thread = feature.thread
+    if thread:
+        nominal, pitch, length = (dim(value) for value in (thread.nominal_diameter, thread.pitch, thread.depth))
+        if not (nominal > 2 * radius and 0 < pitch < nominal and length > 0):
+            raise ValueError("公称直径须大于底孔直径，螺距和有效螺纹深须为有效正值。")
+        if feature.depth is not None and length + seat_depth > depth + 1e-7:
+            raise ValueError("有效螺纹深与孔座深度之和超过底孔深度。")
     for opening in feature.centers:
         x, y = opening.point if isinstance(opening, model.HoleCenter) else opening
         center = plane * bd.Pos(dim(x), dim(y), 0)
@@ -360,8 +373,35 @@ def _holes(feature: model.Holes, body: bd.Shape, plane: bd.Plane, dim) -> bd.Sha
             if seated is None or not seated.solids() or seated.volume >= cut.volume - 1e-9:
                 raise ValueError("沉孔未切入材料，请检查基准面位置和方向。")
             cut = seated
+        if thread:
+            entry = plane.from_local_coords(bd.Vector(dim(x), dim(y), 0))
+            tap = Tap(feature.id, tuple(entry), tuple(plane.z_dir), 2 * radius, depth if feature.depth is not None else None,
+                      2 * seat_radius, seat_depth, nominal, pitch, length, thread.left_hand)
+            if not tap.supported(cut):
+                raise ValueError("实际底孔的连续圆柱壁不足以容纳有效螺纹深度。")
+            threads.append(tap)
         body = cut
     return body
+
+
+PLACEMENT_FEATURES = (model.Transform, model.Mirror, model.RectangularPattern, model.CircularPattern)
+
+
+def _copies(feature, source, shapes, datums, dim):
+    if isinstance(feature, model.Transform):
+        axis = datum.axis(datums, feature.axis, (0, 0, 0))
+        return [source.rotate(axis, dim(feature.angle, ANGLE)).translate(tuple(map(dim, feature.translation)))]
+    if isinstance(feature, model.Mirror):
+        mirrored = source.mirror(_feature_plane(feature, shapes, datums, dim))
+        return [source, mirrored] if feature.keep_original else [mirrored]
+    if isinstance(feature, model.RectangularPattern):
+        directions = [(_axis(direction.axis).direction * dim(direction.spacing), direction.count)
+                      for direction in feature.directions]
+        if any(direction.length <= 1e-6 for direction, _ in directions):
+            raise ValueError("阵列间距须非零。")
+        return part.rectangular_copies(source, directions)
+    axis = datum.axis(datums, feature.axis, tuple(map(dim, feature.origin)))
+    return part.circular_copies(source, axis, feature.count, dim(feature.angle, ANGLE))
 
 
 def _build(feature: model.Feature, shapes: dict[str, bd.Shape], datums, dim,
@@ -393,33 +433,15 @@ def _build(feature: model.Feature, shapes: dict[str, bd.Shape], datums, dim,
     if isinstance(feature, model.Sweep):
         return part.sweep(_source(shapes, feature.sketch, sketch=True),
                           [tuple(map(dim, point)) for point in feature.path])
-    if isinstance(feature, model.Transform):
-        source = _source(shapes, feature.source)
-        return source.rotate(datum.axis(datums, feature.axis, (0, 0, 0)), dim(feature.angle, ANGLE)).translate(
-            tuple(map(dim, feature.translation))
-        )
-    if isinstance(feature, model.Mirror):
-        source = _source(shapes, feature.source)
-        mirrored = source.mirror(_feature_plane(feature, shapes, datums, dim))
-        return bd.Compound(children=[source, mirrored]) if feature.keep_original else mirrored
-    if isinstance(feature, model.RectangularPattern):
-        directions = [(_axis(direction.axis).direction * dim(direction.spacing), direction.count)
-                      for direction in feature.directions]
-        if any(direction.length <= 1e-6 for direction, count in directions):
-            raise ValueError("阵列间距须非零。")
-        return part.rectangular_pattern(_source(shapes, feature.source), directions, feature.merge)
-    if isinstance(feature, model.CircularPattern):
-        axis = datum.axis(datums, feature.axis, tuple(map(dim, feature.origin)))
-        return part.circular_pattern(_source(shapes, feature.source), axis, feature.count,
-                                     dim(feature.angle, ANGLE), feature.merge)
+    if isinstance(feature, PLACEMENT_FEATURES):
+        first, *copies = _copies(feature, _source(shapes, feature.source), shapes, datums, dim)
+        return part.repeated_body(first, copies, getattr(feature, "merge", False)) if copies else first
     if isinstance(feature, model.Boolean):
         base = _source(shapes, feature.base)
         tool = _source(shapes, feature.tool)
         operations = {"union": base.fuse, "cut": base.cut, "intersect": base.intersect}
         return operations[feature.operation](tool)
     body = _source(shapes, feature.body)
-    if isinstance(feature, model.Holes):
-        return _holes(feature, body, _feature_plane(feature, shapes, datums, dim), dim)
     if isinstance(feature, model.Pocket):
         return part.pocket(body, _source(shapes, feature.sketch, sketch=True),
                            None if feature.depth is None else dim(feature.depth))
@@ -445,6 +467,10 @@ def _build(feature: model.Feature, shapes: dict[str, bd.Shape], datums, dim,
     if not edges:
         raise ValueError("No edges match the selected direction")
     size = _positive(dim(feature.size), "Edge treatment size")
+    if feature.end_radius is not None:
+        stations = [(0.0, size), *((station.at, dim(station.radius)) for station in feature.stations),
+                    (1.0, dim(feature.end_radius))]
+        return part.variable_fillet(body, edges[0], stations)
     if feature.kind == "fillet":
         return bd.fillet(edges, size)
     return bd.chamfer(edges, size)
@@ -462,6 +488,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
 
     shapes, sketches, flat_profiles, datums, laminates, molds = {}, {}, {}, {}, {}, {}
     panel_retention = {}
+    thread_history = {}
     region_deformations = {}
     sources = assets or {}
     suppressed = set(document.suppressed)
@@ -473,6 +500,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                 if fallback in shapes:
                     shapes[feature.id] = copy(shapes[fallback])
                     aliases[feature.id] = aliases.get(fallback, fallback)
+                    if fallback in thread_history:
+                        thread_history[feature.id] = thread_history[fallback]
                 continue
             blocked = sorted(set(model.references(feature)) & (suppressed - shapes.keys() - datums.keys()))
             if blocked:
@@ -482,7 +511,20 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                     feature, datums, dim, lambda reference: _geometry_plane(shapes, reference, datums),
                 ))
                 continue
-            if isinstance(feature, model.ConstrainedSketch):
+            threads = []
+            if thread_history:
+                if isinstance(feature, PLACEMENT_FEATURES):
+                    threads = [item for tap in thread_history.get(feature.source, ())
+                               for item in _copies(feature, tap, shapes, datums, dim)]
+                elif isinstance(feature, model.Boolean):
+                    threads.extend(thread_history.get(feature.base, ()))
+                    if feature.operation != "cut":
+                        threads.extend(thread_history.get(feature.tool, ()))
+                else:
+                    threads.extend(thread_history.get(getattr(feature, "body", None), ()))
+            if isinstance(feature, model.Holes):
+                shape = _holes(feature, _source(shapes, feature.body), _feature_plane(feature, shapes, datums, dim), dim, threads)
+            elif isinstance(feature, model.ConstrainedSketch):
                 plane = _feature_plane(feature, shapes, datums, dim)
                 prepared, report = _solve_with_projections(feature, dim, plane, shapes)
                 if report["status"] == "inconsistent":
@@ -521,6 +563,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
             elif not shape.solids():
                 raise ValueError("Operation did not produce a solid")
             shapes[feature.id] = shape
+            if threads:
+                thread_history[feature.id] = list(dict.fromkeys(tap for tap in threads if tap.supported(shape)))
         except KeyError as error:
             raise GeometryError(feature.id, f"几何引用 {error.args[0]} 尚未定义或已不存在。") from error
         except (RuntimeError, TypeError, ValueError, AttributeError) as error:
@@ -571,4 +615,4 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
         raise GeometryError("manufacturing_marks", str(error)) from error
     return Result(result, shapes, sketches, parameter_report(values) if show_parameters else {}, flat_profiles, outputs,
                   _publications(document.publications, shapes, datums, dim, live_features), engineering, document.material, datums,
-                  manufacturing)
+                  manufacturing, [tap for output in outputs for tap in thread_history.get(output.label, ())])

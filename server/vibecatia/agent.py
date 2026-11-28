@@ -805,6 +805,10 @@ When treating a selected_edge, copy the exact selected_edge object to edge_ref a
 Use edge_ref alone for this selection. Use parallel_to alone when treating a direction group of edges.
 A holes feature can specify seat with kind counterbore (diameter and depth) or countersink
 (diameter and included angle). Rectangular and circular patterns include the original; replace its output.
+For a tapped hole keep diameter and depth as the pilot bore, put nominal_diameter, pitch and effective
+thread depth in thread, with optional left_hand. Depths run inward from the entrance, with effective
+thread length starting below any seat. For a variable solid fillet use the picked edge_ref, size
+for the starting radius, end_radius, and optional ordered stations [{"at":0.5,"radius":2.5}].
 For an XY plate, center its rectangular sketch unless the user says otherwise; extrude along the plane
 normal, and define hole center coordinates locally on XY. Hole depth omitted means through all.
 For a centered XY rectangle with base Z=0 and height H, use sketch plane XY, offset 0, rectangle width

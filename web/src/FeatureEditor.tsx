@@ -21,6 +21,8 @@ type SidePull = { id: string; side: string; origin: Vector; size: Vector; stroke
 type PatternDirection = { axis: string; count: number; spacing: Dimension };
 type HoleSeat = { kind: "counterbore"; diameter: Dimension; depth: Dimension }
   | { kind: "countersink"; diameter: Dimension; angle: Dimension };
+type MetricThread = { nominal_diameter: Dimension; pitch: Dimension; depth: Dimension; left_hand?: boolean };
+type FilletStation = { at: number; radius: Dimension };
 type SheetHole = { id: string; panel: string; along: Dimension; across: Dimension; diameter: Dimension };
 const flangeSides = { x_max: "X 最大边", y_max: "Y 最大边", x_min: "X 最小边", y_min: "Y 最小边" };
 type FlangeSide = keyof typeof flangeSides;
@@ -307,6 +309,7 @@ export function FeatureEditor({ document, selection, face, edge, initialKind, ex
         const holeCenters = feature.centers as HoleCenter[];
         const support = feature.support as PlaneSupport | undefined;
         const seat = feature.seat as HoleSeat | undefined;
+        const thread = feature.thread as MetricThread | undefined;
         return <>{pick("body", "目标实体", operands)}{dimension("diameter", "孔径 mm", 6)}
           {support ? <p>基准面 · {supportLabel(support)}</p> : pick("plane", "孔平面", planes, "XY")}
           {pickDatum("孔基准平面", support)}
@@ -314,6 +317,16 @@ export function FeatureEditor({ document, selection, face, edge, initialKind, ex
           <label className="feature-check"><input type="checkbox" checked={feature.depth != null}
             onChange={event => change("depth", event.target.checked ? 3 : null)} />盲孔</label>
           {feature.depth != null && dimension("depth", "孔深 mm", 3)}
+          <label className="feature-check"><input type="checkbox" checked={!!thread}
+            onChange={event => change("thread", event.target.checked ? { nominal_diameter: 8, pitch: 1.25,
+              depth: feature.depth ?? 6 } : undefined)} />公制内螺纹</label>
+          {thread && <fieldset><legend>螺纹规格</legend>
+            {qty("公称直径 mm", thread.nominal_diameter, nominal_diameter => change("thread", { ...thread, nominal_diameter }))}
+            {qty("螺距 mm", thread.pitch, pitch => change("thread", { ...thread, pitch }))}
+            {qty("有效螺纹深 mm", thread.depth, depth => change("thread", { ...thread, depth }))}
+            <label className="feature-check"><input type="checkbox" checked={!!thread.left_hand}
+              onChange={event => change("thread", { ...thread, left_hand: event.target.checked })} />左旋</label>
+          </fieldset>}
           <label>孔口形式<select aria-label="孔口形式" value={seat?.kind ?? "plain"} onChange={event => {
             const kind = event.target.value;
             if (kind === "counterbore") change("seat", { kind, diameter: 10, depth: 2 });
@@ -344,18 +357,36 @@ export function FeatureEditor({ document, selection, face, edge, initialKind, ex
           {dimension("offset", "镜像平面偏移 mm")}{check("keep_original", "保留源实体", true)}</>;
       }
       case "fillet":
-      case "chamfer": return <>
+      case "chamfer": {
+        const stations = (feature.stations ?? []) as FilletStation[];
+        return <>
         <Choice label="目标实体" options={operands} value={String(feature.body)} update={body => setFeature({
-          ...feature, body, edge_ref: undefined, parallel_to: feature.parallel_to ?? "Z",
+          ...feature, body, edge_ref: undefined, parallel_to: feature.parallel_to ?? "Z", end_radius: undefined, stations: undefined,
         })} />
         {feature.edge_ref ? <div className="feature-row"><span>已绑定选中的几何边</span><button type="button" onClick={() =>
-          setFeature({ ...feature, edge_ref: undefined, parallel_to: "Z" })}>改用方向边组</button></div> : <>
+          setFeature({ ...feature, edge_ref: undefined, parallel_to: "Z", end_radius: undefined, stations: undefined })}>改用方向边组</button></div> : <>
           {pick("parallel_to", "边组平行轴", axes)}
           {edge?.source === feature.body && <button type="button" onClick={() => setFeature({
             ...feature, edge_ref: edge, parallel_to: undefined,
           })}>使用选中的几何边</button>}
         </>}
-        {dimension("size", feature.kind === "fillet" ? "圆角半径 mm" : "倒角宽度 mm", 1)}</>;
+        {dimension("size", feature.kind === "fillet" ? "圆角半径 mm" : "倒角宽度 mm", 1)}
+        {feature.kind === "fillet" && !!feature.edge_ref && <label className="feature-check"><input type="checkbox"
+          checked={feature.end_radius != null} onChange={event => setFeature({ ...feature,
+            end_radius: event.target.checked ? feature.size : undefined, stations: undefined })} />变半径圆角</label>}
+        {feature.end_radius != null && <>
+          {dimension("end_radius", "终点半径 mm")}
+          {stations.map((point, i) => <fieldset key={i}><legend>半径控制点 {i + 1}</legend>
+            <Numeric label={`沿边位置 ${i + 1}（0–1）`} value={point.at}
+              update={at => change("stations", stations.map((s, j) => j === i ? { ...s, at } : s))} />
+            {qty(`控制半径 ${i + 1} mm`, point.radius,
+              radius => change("stations", stations.map((s, j) => j === i ? { ...s, radius } : s)))}
+            <button type="button" onClick={() => change("stations", stations.filter((_, j) => i !== j))}>移除控制点</button>
+          </fieldset>)}
+          <button type="button" disabled={stations.length >= 16} onClick={() => change("stations",
+            [...stations, { at: ((stations.at(-1)?.at ?? 0) + 1) / 2, radius: feature.size }])}>添加半径控制点</button>
+        </>}</>;
+      }
       case "shell": return <>{pick("body", "目标实体", operands)}{pick("opening", "敞开方向", sides, "+Z")}
         {dimension("thickness", "壁厚 mm", 1)}</>;
       case "draft": {

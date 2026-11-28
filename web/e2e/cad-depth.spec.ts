@@ -37,6 +37,103 @@ async function open(page: Page, id: string, workspace: string) {
   if (workspace !== "零件") await button(page, workspace).click();
 }
 
+test("E69A picks a face, edits a metric tapped hole and restores both the hole and its drawing", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E69 螺纹底板", plate(40, 30, 24));
+  await open(page, project.id, "零件");
+  const view = label(page, "CAD 三维视口");
+  await expect(view).toHaveAttribute("aria-busy", "false");
+  await button(page, "俯视").click();
+  await button(page, "拾取平面").click();
+  const pick = page.waitForResponse(response => response.url().endsWith("/selection/face"));
+  const { width, height } = (await view.boundingBox())!;
+  await view.click({ position: { x: width / 2, y: height / 2 } });
+  expect((await (await pick).json()).reference).toMatchObject({ source: "solid", side: "+Z" });
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("holes");
+  await label(page, "孔径 mm").fill("6.8");
+  await label(page, "盲孔").check();
+  await label(page, "孔深 mm").fill("18");
+  await label(page, "公制内螺纹").check();
+  await label(page, "有效螺纹深 mm").fill("12");
+  await button(page, "应用特征").click();
+  const original = await save(page, project.id, 2);
+  const hole = original.document.features.at(-1).id;
+  expect(original.measurements.volume).toBeCloseTo(40 * 30 * 24 - Math.PI * 3.4 ** 2 * 18, 5);
+  expect(original.measurements.threads[0]).toMatchObject({ bore_diameter: 6.8, bore_depth: 18, nominal_diameter: 8, pitch: 1.25, depth: 12 });
+
+  await button(page, "工程图").click();
+  await label(page, "新图纸名称").fill("底板加工图");
+  await button(page, "新建图纸").click();
+  await label(page, "图纸源模型").selectOption("part:" + project.id);
+  await label(page, "俯视图孔径标注").check();
+  await button(page, "保存图纸修订").click();
+  await expect(page.getByRole("img", { name: "工程图纸预览" })).toContainText("M8×1.25 ↧12");
+  const drawingId = await label(page, "打开图纸").inputValue();
+
+  await button(page, "零件").click();
+  async function changeDepth(depth: number) {
+    await page.locator(".feature-list").getByText(hole, { exact: true }).click();
+    await button(page, "编辑特征").click();
+    await label(page, "有效螺纹深 mm").fill(String(depth));
+    await button(page, "应用特征").click();
+  }
+  await changeDepth(19);
+  await button(page, "保存修订").click();
+  await expect(page.getByRole("alert").filter({ hasText: "超过底孔深度" })).toBeVisible();
+  expect((await data(request, root + "/revisions/2")).measurements.threads[0].depth).toBe(12);
+  await changeDepth(14);
+  await save(page, project.id, 3);
+  await button(page, "工程图").click();
+  await label(page, "打开图纸").selectOption(drawingId);
+  await label(page, "图纸源修订").selectOption("3");
+  await button(page, "保存图纸修订").click();
+  await expect(page.getByRole("img", { name: "工程图纸预览" })).toContainText("M8×1.25 ↧14");
+  await button(page, "零件").click();
+  await page.getByText("项目包", { exact: true }).click();
+  const download = page.waitForEvent("download");
+  await button(page, "下载已保存项目包").click();
+  const upload = page.waitForResponse(response => response.url().endsWith("/api/projects/import-package"));
+  await label(page, "VibeCATIA 项目包").setInputFiles({ name: "tapped-plate.vibecatia", mimeType: "application/zip",
+    buffer: await readFile((await (await download).path())!) });
+  const imported = await upload;
+  expect(imported.status(), await imported.text()).toBe(201);
+  const restored = "/api/projects/" + (await imported.json()).id;
+  const restoredDrawing = (await data(request, restored + "/drawings"))[0].id;
+  for (const [drawingRev, partRev, depth] of [[1, 2, 12], [2, 3, 14]]) {
+    const part = await data(request, restored + "/revisions/" + partRev);
+    expect(part.document.features.at(-1)).toMatchObject({ diameter: 6.8, depth: 18,
+      thread: { nominal_diameter: 8, pitch: 1.25, depth } });
+    const sheet = await data(request, restored + "/drawings/" + restoredDrawing + "/revisions/" + drawingRev);
+    expect(sheet.measurements.views.find((v: {kind: string}) => v.kind === "top").holes[0].thread).toBe(`M8×1.25 ↧${depth}`);
+  }
+});
+
+test("E69B selects the solid edge and varies its radius at a middle station", async ({ page, request }) => {
+  const { project } = await seed(request, "E69 变半径圆角", plate(32, 26, 24));
+  await open(page, project.id, "零件");
+  const view = label(page, "CAD 三维视口");
+  await expect(view).toHaveAttribute("aria-busy", "false");
+  await button(page, "前视").click();
+  await button(page, "拾取边").click();
+  const { width, height } = (await view.boundingBox())!;
+  const tangent = Math.tan(19 * Math.PI / 180);
+  const distance = Math.hypot(32, 26, 24) / (2 * Math.sin(Math.atan(tangent * Math.min(1, width / height)))) * 1.15;
+  const picked = page.waitForResponse(response => response.url().endsWith("/selection/edge"));
+  await view.click({ position: { x: width / 2 + 15.88 * height / (2 * tangent * (distance - 13)), y: height / 2 } });
+  expect((await (await picked).json()).reference).toMatchObject({ source: "solid", adjacent: expect.any(Array) });
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("fillet");
+  await label(page, "变半径圆角").check();
+  await label(page, "终点半径 mm").fill("3");
+  await button(page, "添加半径控制点").click();
+  await label(page, "控制半径 1 mm").fill("2.25");
+  await button(page, "应用特征").click();
+  const changed = await save(page, project.id, 2);
+  expect(changed.document.features.at(-1)).toMatchObject({ size: 1, end_radius: 3, stations: [{ at: 0.5, radius: 2.25 }] });
+  expect(changed.measurements.solid_count).toBe(1);
+  expect(changed.measurements.volume).toBeLessThan(32 * 26 * 24);
+});
+
 test("E46 publishes multiple pages with independent sections and a fixed common source", async ({ page, request }) => {
   const { project, root } = await seed(request, "E46 模型", plate());
   const drawing = await data(request, root + "/drawings", { name: "多页加工图" });

@@ -665,6 +665,13 @@ class HoleCenter(Record):
     point: Point
 
 
+class MetricThread(Record):
+    nominal_diameter: Dimension
+    pitch: Dimension
+    depth: Dimension
+    left_hand: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
 class Holes(Record):
     kind: Literal["holes"]
     id: Identifier
@@ -676,6 +683,7 @@ class Holes(Record):
     support: PlaneSupport | None = Field(default=None, exclude_if=lambda value: value is None)
     depth: Dimension | None = None
     seat: HoleSeat | None = Field(default=None, exclude_if=lambda value: value is None)
+    thread: MetricThread | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def named_centers(self):
@@ -685,6 +693,11 @@ class Holes(Record):
         return self
 
 
+class FilletStation(Record):
+    at: Annotated[FiniteFloat, Field(gt=0, lt=1)]
+    radius: Dimension
+
+
 class EdgeTreatment(Record):
     kind: Literal["fillet", "chamfer"]
     id: Identifier
@@ -692,6 +705,8 @@ class EdgeTreatment(Record):
     parallel_to: AxisName | None = Field(default=None, exclude_if=lambda value: value is None)
     edge_ref: EdgeReference | None = Field(default=None, exclude_if=lambda value: value is None)
     size: Dimension
+    end_radius: Dimension | None = Field(default=None, exclude_if=lambda value: value is None)
+    stations: Annotated[list[FilletStation], Field(max_length=16)] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def selection(self):
@@ -699,6 +714,12 @@ class EdgeTreatment(Record):
             raise ValueError("Specify a direction group or a selected edge")
         if self.edge_ref and self.edge_ref.source != self.body:
             raise ValueError("Selected edge must belong to the target body")
+        if self.end_radius is not None and (self.kind != "fillet" or not self.edge_ref):
+            raise ValueError("变半径圆角需要拾取一条实体边。")
+        if self.stations and self.end_radius is None:
+            raise ValueError("半径控制点需要起点和终点半径。")
+        if any(a.at >= b.at for a, b in zip(self.stations, self.stations[1:])):
+            raise ValueError("半径控制点须按边的位置递增。")
         return self
 
 
