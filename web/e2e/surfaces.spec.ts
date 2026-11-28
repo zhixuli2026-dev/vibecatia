@@ -659,6 +659,112 @@ test("E74K shifts a periodic spine seam in real conversation and restores the or
   expect(back.measurements.coupled_blends[strip]).toEqual(original.measurements.coupled_blends[strip]);
 });
 
+async function panelRails(page:Page) {
+  await enter(page);
+  const id=await part(page,"E74 分段面板");
+  const panels=[
+    ["left1",-8,0,0,7,0],["left2",-8,0,7,20,0],["right1",10,18,0,12,3],["right2",10,18,12,20,3],
+    ["stray",-8,0,8,20,0],
+  ] as const;
+  const features=panels.map(([name,x0,x1,y0,y1,z])=>({id:name,kind:"surface_control_net",degrees:[1,1],
+    poles:[[[x0,y0,z],[x0,y1,z]],[[x1,y0,z],[x1,y1,z]]]}));
+  const response=await page.request.post(`/api/projects/${id}/revisions`,{
+    headers:{Authorization:"Bearer "+requireTestDeployment()},
+    data:{base_revision:0,command_id:randomUUID(),document:{features,outputs:["left1","left2","right1","right2"]}},
+  });
+  expect(response.ok(),await response.text()).toBe(true);
+  await reopen(page,id);
+  return id;
+}
+
+test("E74L bridges four independent G2 support panels, repairs a broken chain, aligns its joints and sews the assembly",async({page,request})=>{
+  test.setTimeout(300_000);
+  const id=await panelRails(page);
+  const strip=await command(page,"surface_blend",async()=>{
+    for(const [title,side,name] of [["第一边","x_max","left"],["第二边","x_min","right"]]) {
+      await option(page,title+"来源",name+"1");await option(page,title+"定位",side);await option(page,title+"连续性","g2");
+      await button(page,"添加"+title+"续段").click();
+      await option(page,title+"续段 1来源",name+"2");await option(page,title+"续段 1定位",side);
+      await option(page,title+"续段 1连续性","g2");
+    }
+  },true);
+  const initial=await save(page,id,2);
+  expect(initial.measurements.coupled_blends[strip].patch_ranges).toHaveLength(3);
+  await expect(page.getByText("桥接分片 3 张",{exact:true})).toBeVisible();
+  await button(page,"定位截面 35% → 35%").click();
+  await edit(page,strip,async()=>{await option(page,"第一边续段 1来源","stray");await option(page,"第一边续段 1定位","x_max");});
+  await button(page,"预览").click();await expect(page.getByRole("alert")).toContainText("left1 与 stray",{timeout:85_000});
+  await edit(page,strip,async()=>{
+    await option(page,"第一边续段 1来源","left2");await option(page,"第一边续段 1定位","x_max");
+    await button(page,"添加对应点").click();await fill(page,"对应点 1 第1边比例",.35);await fill(page,"对应点 1 第2边比例",.6);
+  });
+  const aligned=await save(page,id,3);
+  expect(aligned.measurements.coupled_blends[strip].patch_ranges).toHaveLength(2);
+  await command(page,"surface_join",async()=>{
+    const names=["left1","left2",strip,"right1","right2"];
+    for(let i=0;i<names.length;i++){
+      if(i>=2) await button(page,"添加曲面").click();
+      await option(page,"曲面 "+(i+1),names[i]);
+    }
+    await fill(page,"缝合容差 mm",.001);
+  });
+  await save(page,id,4);
+  const response=await request.get(`/api/projects/${id}/revisions/4/export/step`,{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(response.ok()).toBe(true);const step=await response.text();
+  expect(step.match(/ADVANCED_FACE\(/g)).toHaveLength(6);expect(step).toContain("OPEN_SHELL");
+});
+
+test("E74M real conversation constructs two multi-support edge chains and changes only their joint pairing",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const id=await panelRails(page);await button(page,"设计对话").click();
+  async function say(text:string,n:number) {
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(text);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:130_000});
+    return revision(request,id,n);
+  }
+  const first=await say("新建桥接面 strip，连接两条分段边链。第一侧按 left1、left2 顺序取各自的 X 最大边，第二侧按 right1、right2 顺序取各自的 X 最小边。四段都保持 G2，按整条边链的弧长比例配对。保留原先四块面可见。",2);
+  const strip=first.document.features.at(-1);
+  expect(strip).toMatchObject({id:"strip",first:{source:"left1",side:"x_max",continuity:"g2"},
+    first_chain:[{source:"left2",side:"x_max",continuity:"g2"}],second:{source:"right1",side:"x_min",continuity:"g2"},
+    second_chain:[{source:"right2",side:"x_min",continuity:"g2"}]});
+  expect(first.measurements.coupled_blends.strip.patch_ranges).toHaveLength(3);
+  const next=await say("沿用刚才那张分段桥接。把整条第一侧的 35% 对到第二侧的 60%，只加这一组对应点以便两侧接头对齐，保留四段 G2 和原有输出。",3);
+  expect(next.document.features.at(-1)).toEqual({...strip,coupling_points:[{first:.35,second:.6}]});
+  expect(next.document.outputs).toEqual(first.document.outputs);expect(next.measurements.coupled_blends.strip.patch_ranges).toHaveLength(2);
+});
+
+test("E74N preserves four individually picked support edges through a conversational multi-panel bridge and STEP delivery",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(260_000);
+  const id=await panelRails(page);
+  await button(page,"设计对话").click();await button(page,"俯视").click();await button(page,"拾取边").click();
+  const viewport=label(page,"设计三维视口");
+  await expect(viewport).toHaveAttribute("aria-busy","false");
+  const {width,height}=(await viewport.boundingBox())!,tangent=Math.tan(19*Math.PI/180);
+  const distance=Math.hypot(26,20,3)/2/Math.sin(Math.atan(tangent*Math.min(1,width/height)))*1.15;
+  const targets=[[-.15,3.5,0],[-.15,13.5,0],[10.15,6,3],[10.15,16,3]] as const;
+  for(const [i,[x,y,z]] of targets.entries()) {
+    const px=height/(2*tangent*(distance+1.5-z));
+    await viewport.click({position:{x:width/2+(x-5)*px,y:height/2-(y-10)*px}});
+    await expect(label(page,"本轮参考几何").getByRole("button",{name:/^移除 边/})).toHaveCount(i+1);
+  }
+  await label(page,"校验通过后直接保存").check();
+  const submitted=page.waitForResponse(r=>r.request().method()==="POST" && /\/api\/design\/threads\/[a-f0-9-]+\/turns$/.test(r.url()));
+  await label(page,"设计要求").fill("用我点中的这四条精确边做分段桥接，命名 skin。前两条组成第一侧，后两条组成第二侧，保持选中次序，四段都要 G2。保留四张支撑面可见，保存后交付 STEP。");
+  await button(page,"发送").click();const turn=await (await submitted).json();
+  const picks=turn.context.part.selections;
+  expect(picks.map((p:{reference:{source:string}})=>p.reference.source)).toEqual(["left1","left2","right1","right2"]);
+  const message=designTurns(page).last();await expect(message).toContainText("已保存 · 修订 2",{timeout:130_000});
+  const built=await revision(request,id,2), f=built.document.features.at(-1);
+  const bounds=[f.first,...f.first_chain,f.second,...f.second_chain];
+  bounds.forEach((b,i)=>{expect(b.edge).toEqual(picks[i].reference);expect(b.continuity).toBe("g2");});
+  expect(built.measurements.coupled_blends.skin.patch_ranges).toHaveLength(3);
+  const download=page.waitForEvent("download",{timeout:45_000});
+  await message.getByRole("button",{name:"下载 STEP",exact:true}).click();
+  expect((await download).suggestedFilename()).toBe("revision-2.step");
+});
+
 test("E53 distinguishes G2 from G3 and constructs a measured G3 bridge to two exact edges", async ({ page }) => {
   await enter(page);
   const id = await part(page, "E53 曲率变化率");

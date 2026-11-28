@@ -482,6 +482,23 @@ def _loop_direction(starts, samplers, requested):
     return np.linalg.norm(a - b[(-np.arange(len(b))) % len(b)]) < np.linalg.norm(a-b)
 
 
+def _coupling_map(feature, closed=False):
+    if not feature.coupling_points:
+        return lambda t: t
+    x = [0, *(p.first for p in feature.coupling_points), 1]
+    y = [0, *(p.second for p in feature.coupling_points), 1]
+    if closed:
+        x, y = [x[-2]-1, *x, 1+x[1]], [y[-2]-1, *y, 1+y[1]]
+    return PchipInterpolator(x,y)
+
+
+def _section_poles(left, right, degree, delta):
+    poles = [*_end_poles(left, degree, 1), *reversed(_end_poles(right, degree, -1))]
+    if any((q-p).dot(delta) < -delta.length**2 * 0.05 for p,q in zip(poles,poles[1:])):
+        raise ValueError("桥接对应点可能扭转，请调整第二条边方向或降低张力。")
+    return [tuple(point) for point in poles]
+
+
 def _bridge_poles(first, second, feature, fractions, closed=False):
     edges = first[0], second[0]
     supports = first[1], second[1]
@@ -502,15 +519,9 @@ def _bridge_poles(first, second, feature, fractions, closed=False):
         opposite = (start - edges[1].position_at(1)).length + (end - edges[1].position_at(0)).length
         reverse = opposite < same
     rows = []
-    map_fraction = None
-    if feature.coupling_points:
-        x = [0, *(p.first for p in feature.coupling_points), 1]
-        y = [0, *(p.second for p in feature.coupling_points), 1]
-        if closed:
-            x, y = [x[-2]-1, *x, 1+x[1]], [y[-2]-1, *y, 1+y[1]]
-        map_fraction = PchipInterpolator(x,y)
+    map_fraction = _coupling_map(feature,closed)
     for fraction in fractions:
-        coupled = float(map_fraction(fraction)) if map_fraction else fraction
+        coupled = float(map_fraction(fraction))
         coupled = min(1.0,max(0.0,coupled))
         other = 1 - coupled if reverse else coupled
         left_point, left_tangent = sample_first((starts[0] + fraction) % 1 if closed else fraction)
@@ -522,10 +533,7 @@ def _bridge_poles(first, second, feature, fractions, closed=False):
         right_tension = feature.second_law.at(coupled,feature.tension_second) if feature.second_law else feature.tension_second
         left = _endpoint(supports[0], geometry[0], left_point,left_tangent,delta,feature.first.continuity,left_tension)
         right = _endpoint(supports[1], geometry[1], right_point,right_tangent,delta,feature.second.continuity,right_tension)
-        poles = [*_end_poles(left, degree, 1), *reversed(_end_poles(right, degree, -1))]
-        if any((right - left).dot(delta) < -delta.length ** 2 * 0.05 for left, right in zip(poles, poles[1:])):
-            raise ValueError("桥接对应点可能扭转，请调整第二条边方向或降低张力。")
-        rows.append([tuple(point) for point in poles])
+        rows.append(_section_poles(left,right,degree,delta))
     return rows
 
 
@@ -543,6 +551,9 @@ def _patch_from_rows(rows, fractions, closed=False):
 
 
 def blend(shapes, feature):
+    if feature.first_chain or feature.second_chain:
+        from . import blend_chain
+        return blend_chain.build(shapes,feature)
     first, second = (one_edge(shapes, boundary) for boundary in (feature.first, feature.second))
     if feature.spine:
         from . import spine_blend
@@ -551,6 +562,9 @@ def blend(shapes, feature):
 
 
 def coupling_report(face, feature, shapes=None):
+    if feature.first_chain or feature.second_chain:
+        from . import blend_chain
+        return blend_chain.report(face,feature)
     if feature.spine:
         from . import spine_blend
         return spine_blend.report(shapes,feature,face)

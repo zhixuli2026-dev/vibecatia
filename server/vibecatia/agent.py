@@ -998,6 +998,10 @@ The spine and both rails must be all open or all closed. For open curves each st
 rail once. For closed curves use closing_points to choose the desired branches in the same initial
 normal plane. Keep the rail references, closing points, continuity and outputs when switching spines.
 Preserve all other coupling points, orientation, continuity and support selections when tuning one value.
+For an open rail consisting of multiple adjoining supported edges, put the first segment in first or
+second and the subsequent segments in first_chain or second_chain, in traversal order. Each segment
+stores its own source, edge or side, support_point if needed, and continuity. The coupling fractions
+are measured along the entire chain. Do not reset them at joints or omit an unedited continuation.
 For separate near-linear edges with an explicit maximum shape movement,
 surface_heal uses fixed, moving and maximum_displacement; fixed preserves the original reference.
 For an editable independent 2D layout use layout_view with one reusable detail definition per distinct motif.

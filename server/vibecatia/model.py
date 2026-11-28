@@ -1561,6 +1561,8 @@ class SurfaceBlend(Record):
     id: Identifier
     first: BlendBoundary
     second: BlendBoundary
+    first_chain: Annotated[list[BlendBoundary],Field(max_length=15,exclude_if=lambda v:not v)] = Field(default_factory=list)
+    second_chain: Annotated[list[BlendBoundary],Field(max_length=15,exclude_if=lambda v:not v)] = Field(default_factory=list)
     closing_points: BlendClosingPoints | None = Field(default=None, exclude_if=lambda value: value is None)
     spine: BlendSpine | None = Field(default=None, exclude_if=lambda value: value is None)
     tension_first: Annotated[FiniteFloat, Field(gt=0, le=3)] = 1
@@ -1585,6 +1587,8 @@ class SurfaceBlend(Record):
 
     @model_validator(mode="after")
     def spine_conditions(self):
+        if (self.first_chain or self.second_chain) and (self.kind != "surface_blend" or self.spine or self.closing_points):
+            raise ValueError("复合边链当前按开放轮廓的弧长进行桥接，请选择相应的配对方式。")
         if self.spine and (self.coupling_points or self.first_law or self.second_law or
                            self.tension_first != 1 or self.tension_second != 1):
             raise ValueError("脊线法平面决定直纹截面。请选择单一配对方式并使用单位张力。")
@@ -2045,7 +2049,7 @@ def references(feature: Feature) -> tuple[str, ...]:
         outer = (feature.curve,) if feature.curve else tuple(item.source for item in feature.boundaries)
         return (*outer, *feature.inner_curves, *feature.passing_curves)
     if isinstance(feature, SurfaceBlend):
-        sources = (feature.first.source,feature.second.source)
+        sources = (feature.first.source, feature.second.source, *(b.source for b in (*feature.first_chain,*feature.second_chain)))
         return (*sources,feature.spine.source) if feature.spine and feature.spine.source else sources
     if isinstance(feature, SurfaceCornerPatch):
         supports = (item.source for item in (feature.u_min, feature.u_max, feature.v_min, feature.v_max))

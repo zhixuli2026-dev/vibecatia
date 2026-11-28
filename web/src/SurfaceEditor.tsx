@@ -389,6 +389,25 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         const pairs = (feature.coupling_points ?? []) as {first:number;second:number}[];
         const closing = feature.closing_points as {first:Point3;second:Point3} | undefined;
         const spine = feature.spine as {use:"first"|"second"|"curve";source?:string} | undefined;
+        const hasChain = ["first_chain","second_chain"].some(key=>(feature[key] as Boundary[] | undefined)?.length);
+        function extraEdges(side:"first"|"second",title:string) {
+          const key=side+"_chain";
+          const values=(feature[key] ?? []) as Boundary[];
+          return <fieldset><legend>{title}边链</legend>
+            {values.map((item,i)=><div key={i}>
+              {boundary(title+"续段 "+(i+1),item,value=>change(key,values.map((b,j)=>j===i?value:b)),candidates)}
+              <button type="button" onClick={()=>change(key,values.filter((_,j)=>j!==i))}>移除{title}续段 {i+1}</button>
+              {i>0 && <button type="button" onClick={()=>{const ordered=[...values];
+                [ordered[i],ordered[i-1]]=[ordered[i-1],ordered[i]];change(key,ordered);}}>上移{title}续段 {i+1}</button>}
+            </div>)}
+            <button type="button" disabled={values.length>=15} onClick={()=>{
+              const current=(feature[side] as Boundary);
+              const used=new Set([current.source,...values.map(b=>b.source)]);
+              change(key,[...values,{source:candidates.find(name=>!used.has(name)) ?? current.source,
+                continuity:current.continuity ?? "g0"}]);
+            }}>添加{title}续段</button>
+          </fieldset>;
+        }
         function tensionLaw(side:"first"|"second", title:string) {
           const key=side+"_law";
           const law=feature[key] as {kind:"linear"|"smoothstep"|"cosine_cycle";end:number} | undefined;
@@ -403,11 +422,12 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         }
         return <>{boundary(matching ? "固定边" : "第一边", feature.first as Boundary, value => change("first", value), candidates)}
         {boundary(matching ? "待匹配边" : "第二边", feature.second as Boundary, value => change("second", value), candidates)}
+        {!matching && !spine && !closing && <>{extraEdges("first","第一边")}{extraEdges("second","第二边")}</>}
         {!matching && <label>截面配对<select aria-label="截面配对" value={spine?"spine":"arc"}
           onChange={e=>e.target.value==="arc" ? change("spine",undefined) :
             setFeature({...feature,spine:{use:"first"},coupling_points:undefined,
               first_law:undefined,second_law:undefined,tension_first:1,tension_second:1,reverse_second:undefined})}>
-          <option value="arc">按边界弧长</option><option value="spine">按脊线法平面</option>
+          <option value="arc">按边界弧长</option><option value="spine" disabled={hasChain}>按脊线法平面</option>
         </select></label>}
         {spine && <fieldset><legend>脊线</legend>
           <label>脊线取自<select aria-label="脊线取自" value={spine.use}
@@ -419,7 +439,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
             onChange={e=>change("spine",{use:"curve",source:e.target.value})}>{options(curves)}</select></label>}
           <p>每个截面连接法平面与两条边的交点。开放边须覆盖两端。闭合边可指定同一法平面内的两个起缝点。</p>
         </fieldset>}
-        {!matching && <fieldset><legend>闭合轮廓起缝</legend>
+        {!matching && !hasChain && <fieldset><legend>闭合轮廓起缝</legend>
           <label><input type="checkbox" checked={!!closing} onChange={e=>change("closing_points",
             e.target.checked ? {first:[0,0,0],second:[0,0,0]} : undefined)}/>指定起缝点</label>
           {closing && (["first","second"] as const).map((side,i)=>{
@@ -706,6 +726,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
     event.preventDefault();
     const features = existing ? document.features.map(item => item.id === existing.id ? feature : item) : [...document.features, feature];
     const sources = [feature.kind === "surface_match" ? undefined : feature.first, feature.second, feature.boundary, feature.moving,
+      ...((feature.first_chain ?? []) as Boundary[]), ...((feature.second_chain ?? []) as Boundary[]),
       ...((feature.boundaries ?? []) as Boundary[])].map(item => typeof item === "object" && item ? (item as Boundary).source : item);
     const spine = feature.spine as {source?:string} | undefined;
     const inputs = [feature.curve, feature.path, feature.guide, spine?.source, feature.surface, feature.tool, ...sources,
