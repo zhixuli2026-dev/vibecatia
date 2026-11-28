@@ -567,6 +567,9 @@ def blend(shapes, feature):
         from . import blend_chain
         return blend_chain.build(shapes,feature)
     first, second = (one_edge(shapes, boundary) for boundary in (feature.first, feature.second))
+    if feature.developable:
+        from . import developable_blend
+        return developable_blend.build(feature,(first,second))
     if feature.spine:
         from . import spine_blend
         return spine_blend.build(shapes,feature,(first,second))
@@ -574,6 +577,9 @@ def blend(shapes, feature):
 
 
 def coupling_report(face, feature, shapes=None):
+    if feature.developable:
+        from . import developable_blend
+        return developable_blend.report(shapes,feature,face)
     if feature.first_chain or feature.second_chain:
         from . import blend_chain
         return blend_chain.report(face,feature)

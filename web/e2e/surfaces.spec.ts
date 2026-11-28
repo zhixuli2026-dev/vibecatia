@@ -766,6 +766,99 @@ test("E74P real conversation builds a five-panel closed collar then moves just t
   expect((await revision(request,id,2)).document).toEqual(first.document);
 });
 
+async function sectorRails(page:Page) {
+  await enter(page);
+  const id=await part(page,"可展锥形板");
+  function arc(id:string,r:number,z:number,start:number,end:number){
+    const point=(degrees:number,radius:number)=>[radius*Math.cos(degrees*Math.PI/180),radius*Math.sin(degrees*Math.PI/180),z];
+    const weight=Math.cos((end-start)*Math.PI/360);
+    return {id,kind:"curve",curve_type:"nurbs",degree:2,weights:[1,weight,1],
+      points:[point(start,r),point((start+end)/2,r/weight),point(end,r)]};
+  }
+  const features=[arc("lower",8,0,0,80),arc("upper",15,12,20,105),arc("shorter",15,12,35,105)];
+  const response=await page.request.post(`/api/projects/${id}/revisions`,{
+    headers:{Authorization:"Bearer "+requireTestDeployment()},
+    data:{base_revision:0,command_id:randomUUID(),document:{features,outputs:["lower","upper","shorter"]}}});
+  expect(response.ok(),await response.text()).toBe(true);
+  await reopen(page,id);
+  return id;
+}
+
+test("E74Q releases opposite ends of two arcs, checks the sheet curvature bound and delivers a trimmed STEP",async({page,request})=>{
+  test.setTimeout(270_000);
+  const id=await sectorRails(page);
+  const sheet=await command(page,"surface_blend",async()=>{
+    await option(page,"第一边来源","lower");await option(page,"第二边来源","upper");
+    await option(page,"第一边连续性","g0");await option(page,"第二边连续性","g0");
+    await option(page,"截面配对","developable");await fill(page,"允许的绝对高斯曲率 1/mm²",1e-9);
+  });
+  await button(page,"预览").click();
+  await expect(page.getByRole("alert")).toContainText("固定端部",{timeout:65_000});
+  expect((await revision(request,id,1)).document.features).toHaveLength(3);
+  await edit(page,sheet,async()=>{
+    await page.getByRole("combobox",{name:"可展起端",exact:true}).selectOption("free_first");
+    await page.getByRole("combobox",{name:"可展终端",exact:true}).selectOption("free_second");
+  });
+  const result=await save(page,id,2), report=result.measurements.coupled_blends[sheet];
+  expect(report.mode).toBe("developable");expect(report.gaussian_bound_per_mm2).toBeLessThanOrEqual(1e-9);
+  close(report.stations[0].first_ratio,.25);close(report.stations.at(-1).second_ratio,60/85);
+  await expect(label(page,"桥接对应截面")).toContainText("整面绝对高斯曲率上界");
+  await label(page,"桥接对应截面").getByRole("button").nth(2).click();
+  const step=await request.get(`/api/projects/${id}/revisions/2/export/step`,{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(step.ok()).toBe(true);expect(await step.text()).toContain("B_SPLINE_SURFACE");
+});
+
+test("E74R real conversation builds a developable blank and substitutes its upper trim while retaining both release conditions",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires an isolated real model deployment");
+  test.setTimeout(290_000);
+  const id=await sectorRails(page);
+  await page.locator(".feature-list").getByText("lower",{exact:true}).click();
+  await button(page,"设计对话").click();
+  async function ask(message:string,number:number) {
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(message);
+    await button(page,"发送").click();await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+number,{timeout:130_000});
+    return revision(request,id,number);
+  }
+  const first=await ask("在选中的 lower 和第二条曲线 upper 之间做一张名为 blank 的可展直纹板，G0，起端释放第一条曲线，终端释放第二条曲线，整张板的绝对高斯曲率上界须在 1e-9 每平方毫米以内。保留已有可见曲线。",2);
+  const sheet=first.document.features.at(-1);
+  expect(sheet).toMatchObject({kind:"surface_blend",id:"blank",first:{source:"lower"},second:{source:"upper"},
+    developable:{start:"free_first",end:"free_second",max_gaussian_per_mm2:1e-9}});
+  const next=await ask("继续用刚才这张可展板，仅把第二条边界从 upper 换成 shorter。释放端、曲率要求、第一边及其他输出保持原样。",3);
+  expect(next.document.features.at(-1)).toEqual({...sheet,second:{...sheet.second,source:"shorter"}});
+  expect(next.document.outputs).toEqual(first.document.outputs);
+  const quality=next.measurements.coupled_blends.blank;
+  close(quality.stations[0].first_ratio,35/80);close(quality.stations.at(-1).second_ratio,45/70);
+  expect(quality.gaussian_bound_per_mm2).toBeLessThanOrEqual(1e-9);
+  close((await revision(request,id,2)).measurements.coupled_blends.blank.stations[0].first_ratio,.25);
+});
+
+test("E74S opens both editable surface examples and rechecks their delivered sections after package import",async({page,request})=>{
+  test.setTimeout(150_000);
+  await enter(page);await page.getByText("项目包",{exact:true}).click();
+  const importing=page.waitForResponse(r=>r.url().endsWith("/api/projects/import-package"));
+  const bytes=await readFile(new URL("../../docs/guides/examples/duct-surfaces.vibecatia",import.meta.url));
+  await label(page,"VibeCATIA 项目包").setInputFiles({name:"duct-surfaces.vibecatia",mimeType:"application/zip",buffer:bytes});
+  const reply=await importing;
+  expect(reply.status(),await reply.text()).toBe(201);
+  const root=await reply.json();
+  await expect(label(page,"打开项目")).toHaveValue(root.id);
+  await page.locator(".feature-list").getByText("ring",{exact:true}).click();
+  await expect(label(page,"桥接对应截面")).toContainText("桥接分片 6 张");
+  await button(page,"定位截面 起缝").click();
+  expect((await revision(request,root.id,1)).document.features.some((f:{id:string})=>f.id==="ring")).toBe(false);
+  await label(page,"零件文档").selectOption({label:"可展锥面板"});
+  await page.locator(".feature-list").getByText("blank",{exact:true}).click();
+  await expect(label(page,"桥接对应截面")).toContainText("整面绝对高斯曲率上界");
+  const panelId=await label(page,"零件文档").inputValue();
+  expect(panelId).not.toBe(root.id);
+  const panel=await revision(request,panelId,2);
+  close(panel.measurements.coupled_blends.blank.stations[0].first_ratio,.25);
+  await edit(page,"blank",async()=>{await option(page,"第二边来源","shorter");});
+  const changed=await save(page,panelId,3);
+  close(changed.measurements.coupled_blends.blank.stations[0].first_ratio,35/80);
+  expect((await revision(request,panelId,2)).document).toEqual(panel.document);
+});
+
 async function panelRails(page:Page) {
   await enter(page);
   const id=await part(page,"E74 分段面板");

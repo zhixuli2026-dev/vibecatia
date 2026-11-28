@@ -36,6 +36,8 @@
 
 闭合边链的起缝、方向和整圈缝合验证见 [0021 分瓣接管](decisions/0021-closed-composite-rails.md)。
 
+可展直纹面的端部释放、母线求解和整面高斯曲率校核见 [0022 可展面](decisions/0022-developable-ruled-sheets.md)。[可导入的曲面样件](guides/examples/duct-surfaces.vibecatia)
+
 ## 变更如何入档
 
 1. 在实现差异中找到影响读者的行为。改了产品范围、UI 操作、命令、文件格式或部署条件，就在同一 PR 更新对应正文、示例和验收用例。

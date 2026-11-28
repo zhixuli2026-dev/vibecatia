@@ -1009,6 +1009,11 @@ stores its own source, edge or side, support_point if needed, and continuity. Th
 are measured along the entire chain. Do not reset them at joints or omit an unedited continuation.
 For a closed composite rail, closing_points can be on any segment, including a joint. Preserve all
 segments and supports when moving a seam; use a constant or cosine_cycle law around the ring.
+For a ruled developable sheet between two open single edges use surface_blend with developable.
+Its start and end can independently be both, free_first or free_second; a released endpoint trims
+that rail to a common tangent plane with the retained endpoint. max_gaussian_per_mm2 bounds the
+absolute Gaussian curvature across the sheet. Preserve unaffected endpoints, rails, continuity and
+outputs in later turns. Use unit tension and omit spine, closing points and explicit coupling points.
 For separate near-linear edges with an explicit maximum shape movement,
 surface_heal uses fixed, moving and maximum_displacement; fixed preserves the original reference.
 For an editable independent 2D layout use layout_view with one reusable detail definition per distinct motif.

@@ -1556,6 +1556,12 @@ class BlendSpine(Record):
         return self
 
 
+class DevelopableBlend(Record):
+    start: Literal["both", "free_first", "free_second"] = "both"
+    end: Literal["both", "free_first", "free_second"] = "both"
+    max_gaussian_per_mm2: Annotated[FiniteFloat, Field(ge=1e-12, le=0.01)] = 1e-7
+
+
 class SurfaceBlend(Record):
     kind: Literal["surface_blend"]
     id: Identifier
@@ -1565,6 +1571,7 @@ class SurfaceBlend(Record):
     second_chain: Annotated[list[BlendBoundary],Field(max_length=15,exclude_if=lambda v:not v)] = Field(default_factory=list)
     closing_points: BlendClosingPoints | None = Field(default=None, exclude_if=lambda value: value is None)
     spine: BlendSpine | None = Field(default=None, exclude_if=lambda value: value is None)
+    developable: DevelopableBlend | None = Field(default=None, exclude_if=lambda value: value is None)
     tension_first: Annotated[FiniteFloat, Field(gt=0, le=3)] = 1
     tension_second: Annotated[FiniteFloat, Field(gt=0, le=3)] = 1
     first_law: BlendTensionLaw | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1587,6 +1594,10 @@ class SurfaceBlend(Record):
 
     @model_validator(mode="after")
     def spine_conditions(self):
+        if self.developable and (self.kind != "surface_blend" or self.spine or self.first_chain or self.second_chain
+                or self.closing_points or self.coupling_points or self.first_law or self.second_law
+                or self.tension_first != 1 or self.tension_second != 1):
+            raise ValueError("可展桥接使用两条开放单边和单位张力，请单独使用可展配对。")
         if (self.first_chain or self.second_chain) and (self.kind != "surface_blend" or self.spine):
             raise ValueError("复合边链使用弧长配对进行曲面桥接，请选择相应的配对方式。")
         if self.spine and (self.coupling_points or self.first_law or self.second_law or
