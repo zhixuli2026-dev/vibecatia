@@ -10,4 +10,10 @@
 
 对话可以从固定修订的面选区提取所属特征、三维见证点和内核面型。多个零件之间以文档标识限定选区。下料意图按当前板面或既有对话记录建立，工程图制图请求仍由图纸文档处理。纯下载读取已保存的展开，保留原有修订号。结构化模型请求在提示中显式指定 JSON，并校验返回的命令。 [服务端 JSON 模式](https://api-docs.deepseek.com/guides/json_mode/)
 
-下料 DXF 的 CUT 层只含闭合外轮廓。RULINGS 层放置三个纵向位置的参考母线。工程图锁定零件修订，支持输出等比例的展开视图及独立参考线图层。已有钣金的折弯线、冲孔及成形标记继续沿用各自的图层。
+双边生成的未裁剪可展板在下料 DXF 的 CUT 层保存闭合外轮廓。RULINGS 层放置三个纵向位置的参考母线。工程图锁定零件修订，支持输出等比例的展开视图及独立参考线图层。已有钣金的折弯线、冲孔及成形标记继续沿用各自的图层。
+
+## 从已有面生成含内孔的下料图
+
+由 `surface_develop` 固定一个来源和面内见证点。原三维模型仍是零件输出。遍历 B-rep 外环与内环的有向边，读取面上参数曲线，映射每段真实修剪边。圆柱采用展开弧长和轴向高度，圆锥以母线距与半锥角求扇形坐标。直纹 B 样条沿用上文的内坐标积分，并先把裁剪参数域归一化、核验高斯曲率。 [OCCT 有序边遍历](https://dev.opencascade.org/doc/refman/html/class_b_rep_tools___wire_explorer.html) · [面上参数曲线](https://dev.opencascade.org/doc/refman/html/class_b_rep_adaptor___curve2d.html)
+
+使用内核的数值弧长对每个实际修剪区间估算椭圆半短轴，同时要求每圈总长度误差在轮廓公差内。展开检查环间相交、嵌套、净面积与闭合。每个孔按实际截线形状生成独立闭合 CUT 折线。已经闭合一圈的面需先定义并切开接缝。 [OCCT 弧长计算](https://dev.opencascade.org/doc/refman/html/class_g_c_pnts___abscissa_point.html) · [实现与适用面型](../../server/vibecatia/trimmed_development.py)

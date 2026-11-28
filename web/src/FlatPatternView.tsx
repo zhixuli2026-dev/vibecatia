@@ -1,8 +1,8 @@
-import type { DevelopedPattern, FlatPattern } from "./api";
+import type { DevelopedPattern, FlatPattern, TrimmedPattern } from "./api";
 
 const number = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 5 });
 
-type DisplayProfile = Omit<FlatPattern, "thickness" | "k_factor"> & Partial<Pick<DevelopedPattern, "rulings">>;
+type DisplayProfile = Omit<FlatPattern, "thickness" | "k_factor"> & Partial<Pick<DevelopedPattern, "rulings"> & Pick<TrimmedPattern, "inner_contours">>;
 
 export function FlatPatternView({ profile }: { profile: DisplayProfile }) {
   const span = Math.max(profile.length, profile.width);
@@ -13,6 +13,8 @@ export function FlatPatternView({ profile }: { profile: DisplayProfile }) {
       {profile.outline ? <polygon className="drawing-line VISIBLE"
         points={profile.outline.map(([x, y]) => `${x},${profile.width - y}`).join(" ")} /> :
         <rect width={profile.length} height={profile.width} className="drawing-line VISIBLE" />}
+      {profile.inner_contours?.map((loop, i) => <polygon key={i} aria-label={`内轮廓 ${i + 1}`} className="drawing-line VISIBLE"
+        points={loop.map(([x, y]) => `${x},${profile.width - y}`).join(" ")} />)}
       {profile.rulings?.map(([[x1, y1], [x2, y2]], i) =>
         <line key={i} className="drawing-line RULINGS" x1={x1} x2={x2} y1={profile.width - y1} y2={profile.width - y2} />)}
       {profile.bends.map(bend => {

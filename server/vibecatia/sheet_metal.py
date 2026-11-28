@@ -375,6 +375,8 @@ def export_flat(profile: dict, path):
     length, width = profile["length"], profile["width"]
     outline = profile.get("outline", [(0, 0), (length, 0), (length, width), (0, width)])
     perimeter = canvas.add_lwpolyline(outline, close=True, dxfattribs={"layer": "CUT"})
+    for loop in profile.get("inner_contours", ()):
+        canvas.add_lwpolyline(loop, close=True, dxfattribs={"layer": "CUT"})
     if rulings := profile.get("rulings"):
         drawing.layers.new("RULINGS", dxfattribs={"linetype": "DASHED"})
         for start, end in rulings:

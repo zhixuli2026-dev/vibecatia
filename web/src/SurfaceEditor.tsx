@@ -29,7 +29,7 @@ type Boundary = { source: string; continuity?: "g0" | "g1" | "g2" | "g3"; side?:
 type PanelRetention = { sources: string[]; maximum_deviation: number };
 export type SurfaceCapture = { kind: "edge"; receive: (value: EdgeReference) => void } |
   { kind: "closing"; receive: (value: EdgeReference, point: Point3) => void } |
-  { kind: "face"; receive: (point: Point3, source?: string) => void } |
+  { kind: "face"; precise?: boolean; receive: (point: Point3, source?: string) => void } |
   { kind: "vertex"; receive: (point: Point3, source: string) => void };
 
 function options(values: string[]) {
@@ -67,6 +67,7 @@ function starter(kind: string, doc: Document, curve: string, curves: string[], s
     case "surface_region_deform": return { ...base, surface, driver: "X", motion: "Z", amplitude: 1, maximum_deviation: 1 };
     case "surface_reparameterize": return { ...base, surface, u_knots: [0.5] };
     case "surface_remove_faces": return { ...base, surface, points: [[0, 0, 0]] };
+    case "surface_develop": return { ...base, surface: surface || faces.at(-1), flat_tolerance_mm: .01 };
     case "surface_extract": case "surface_untrim": case "surface_simplify": case "surface_close": return { ...base, surface };
     case "surface_trim": return { ...base, surface, plane: "YZ", offset: 15, keep: "top" };
     case "surface_extend": return { ...base, surface, side: "u_max", distance: 5 };
@@ -88,6 +89,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
   const faces = inputs.filter(feature => !isDatum(feature) && !curveKinds.includes(feature.kind)).map(feature => feature.id);
   const available = tools.filter(kind => {
     if (kind === "curve" || kind === "surface_control_net") return true;
+    if (kind === "surface_develop") return faces.length > 0;
     if (kind === "curve_projection") return curves.length > 0 && faces.length > 0;
     if (kind === "surface_intersection") return faces.length > 1;
     if (kind === "surface_loft" || kind === "surface_sweep") return curves.length > 1;
@@ -102,6 +104,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
   const create = (kind: string) => {
     const value = starter(kind, document, curves.includes(selected) ? selected : curves.at(-1) ?? "", curves,
       surfaces.includes(selected) ? selected : surfaces.at(-1) ?? "", surfaces, faces);
+    if (kind === "surface_develop" && faces.includes(selected)) return { ...value, surface: selected };
     if (kind === "surface_fill" && !curves.length) return { ...value, curve: undefined, boundaries: [{ source: surfaces[0] }] };
     if (kind === "surface_blend" && surfaces.length < 2) {
       const candidates = [...new Set([...curves,...surfaces])];
@@ -667,9 +670,11 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
               -1000000, 1000000)}</div>)}
         </>;
       }
-      case "surface_extract": case "surface_untrim": return <>{select("surface", "源曲面", feature.kind === "surface_extract" ? faces : surfaces)}
-        {capture && <button type="button" onClick={() => capture({ kind: "face", receive: (point, source) => {
-          if (source && (feature.kind === "surface_extract" ? faces : surfaces).includes(source)) setFeature({ ...feature, surface: source, point });
+      case "surface_extract": case "surface_develop": case "surface_untrim": return <>{select("surface", "源曲面", feature.kind === "surface_untrim" ? surfaces : faces)}
+        {feature.kind === "surface_develop" && numericInput("展开轮廓公差 mm", Number(feature.flat_tolerance_mm ?? .01),
+          value => change("flat_tolerance_mm", value), .001, 1)}
+        {capture && <button type="button" onClick={() => capture({ kind: "face", precise: feature.kind === "surface_develop", receive: (point, source) => {
+          if (source && (feature.kind === "surface_untrim" ? surfaces : faces).includes(source)) setFeature({ ...feature, surface: source, point });
         } })}>拾取源曲面</button>}
         <label className="feature-check"><input type="checkbox" checked={feature.point != null}
           onChange={event => change("point", event.target.checked ? [0, 0, 0] : undefined)} />指定面内点</label>
@@ -758,7 +763,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
       ...((feature.sections ?? feature.surfaces ?? []) as string[]), ...((feature.guides ?? []) as string[]),
       ...((feature.inner_curves ?? []) as string[]), ...((feature.passing_curves ?? []) as string[])];
     const retention = feature.retention as PanelRetention | undefined;
-    const previousOutputs = existing ? document.outputs : document.outputs.filter(id => keep || !inputs.includes(id)).concat(feature.id);
+    const previousOutputs = existing || (feature.kind === "surface_develop" && document.outputs.length > 0) ? document.outputs : document.outputs.filter(id => keep || !inputs.includes(id)).concat(feature.id);
     const outputs = retention ? previousOutputs.filter(id => !retention.sources.includes(id)) : previousOutputs;
     apply({ ...document, features, outputs }, feature.id);
   }
@@ -772,7 +777,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         {available.map(kind => <option key={kind} value={kind}>{kinds[kind]}</option>)}
       </select></label>}
       <div className="feature-fields">{fields()}</div>
-      {!existing && !["curve", "surface_corner_patch"].includes(feature.kind) && <label className="feature-check"><input type="checkbox" checked={keep}
+      {!existing && !["curve", "surface_corner_patch", "surface_develop"].includes(feature.kind) && <label className="feature-check"><input type="checkbox" checked={keep}
         onChange={event => setKeep(event.target.checked)} />保留源几何可见</label>}
       <button type="submit" className="primary" disabled={(!!feature.retention && (feature.retention as PanelRetention).sources.length < 2) ||
         (feature.kind === "surface_region_deform" && ((!feature.periodic_pole && feature.driver === feature.motion) || feature.amplitude === 0))}>应用曲面命令</button>

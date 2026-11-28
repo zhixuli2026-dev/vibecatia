@@ -175,7 +175,8 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
                 if isinstance(draft.source, assembly.PartSource):
                     source_row = repository().revision(owner, draft.source.project_id, draft.source.revision)
                     context["available_flat_patterns"] = list(spec.flat_profiles(
-                        source_row["measurements"].get("sheet_metal", {}), source_row["measurements"].get("coupled_blends", {})
+                        source_row["measurements"].get("sheet_metal", {}), source_row["measurements"].get("coupled_blends", {}),
+                        source_row["measurements"].get("developed_faces", {})
                     ))
                     context["manufacturing_marks"] = source_row["measurements"].get("manufacturing_marks", [])
                 include_bom = draft.source.kind == "assembly"

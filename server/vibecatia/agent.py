@@ -618,6 +618,8 @@ def _check_effect(draft: Draft, updated: model.Document, construction_roots):
     suppressed = set(updated.suppressed)
     used = set()
     pending = list(updated.outputs)
+    # A cutting pattern has its own revision-pinned DXF alongside the model's 3D outputs.
+    pending.extend(f.id for f in updated.features if isinstance(f, model.SurfaceDevelop) and f.id not in suppressed)
     for identifier in construction_roots:
         feature = by_id.get(identifier)
         if feature is None or identifier in suppressed or identifier in updated.outputs or not isinstance(feature, (
@@ -1238,6 +1240,9 @@ To add an opening to an existing sheet_metal feature, replace that same feature 
 identifier, panels, other openings and allowance_table. Append to cuts for rectangles and slots. A slot
 example is {"kind":"slot","id":"access","panel":"flange","along":17,"across":20,"length":12,"width":4,"direction":"across"}.
 When the panel, center, overall dimensions and direction are specified, all slot inputs are available.
+For a cutting pattern of a trimmed face use surface_develop with id, surface (the upstream feature),
+point (the picked 3D point on that face, required when multiple faces exist) and flat_tolerance_mm (0.001..1 mm).
+The kernel develops all actual outer and inner loops. Preserve the original part outputs.
 To cut one existing surface with another, use surface_trim with surface, tool and the supplied witness
 point (the retained region). For example {"kind":"surface_trim","id":"trimmed","surface":"panel","tool":"blade","witness":[3,10,0]}.
 When those three inputs are present, no cutting plane or side question is needed. Output the trimmed surface.

@@ -4,7 +4,7 @@ import { MoldEquipmentReport } from "./MoldEquipmentReport";
 import { PlyPlacement } from "./PlyPlacement";
 import { ScanInspection, ScanPatchInspection } from "./ScanCylinderEditor";
 import type { FormEvent } from "react";
-import { Api, CadRequestError } from "./api";
+import { Api, CadRequestError, developedPatterns } from "./api";
 import { AgentPanel } from "./AgentPanel";
 import { ChangeBranches, type BranchMode, type BranchSnapshot } from "./ChangeBranches";
 import { AnalysisWorkbench } from "./AnalysisWorkbench";
@@ -525,7 +525,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const canUndo = draftHistory.previous.length > 0 || (!branchMode && !dirty && !!committed?.undo_revision);
   const canRedo = draftHistory.next.length > 0 || (!branchMode && !dirty && !!committed?.redo_revision);
   const flat = measurements?.sheet_metal?.[selected];
-  const developed = measurements?.coupled_blends?.[selected]?.flat_pattern;
+  const developed = developedPatterns(measurements)[selected];
   const displayedFlat = flat ?? developed;
   const laminate = measurements?.laminates?.[selected];
   const layupMethod = laminate?.drape?.method === "orthotropic_energy" ? "能量铺放" : "球面铺放";
@@ -611,13 +611,22 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
 
   function pickSurfaceInput(pick: FacePick) {
     if (!surfaceCapture || surfaceCapture === "idle") return;
-    if (surfaceCapture.kind === "face") {
+    if (surfaceCapture.kind === "face" && !surfaceCapture.precise) {
       surfaceCapture.receive(pick.point, pick.source);
       setSurfaceCapture("idle");
       return;
     }
     const capture = surfaceCapture;
     void run(async () => {
+      if (capture.kind === "face") {
+        const hit = await api.json<FaceSelection | PickedSurface>(basePath() + "/revisions/" + revision + "/selection/face", {
+          point: pick.point, normal: pick.normal, source: pick.source, include_curved: true,
+        });
+        if ("surface" in hit) capture.receive(hit.point_mm, hit.source);
+        else capture.receive(pick.point, hit.reference.source);
+        setSurfaceCapture("idle");
+        return;
+      }
       if (capture.kind === "vertex") {
         const selection = await api.json<{ source: string; coordinates: Point3 }>(basePath() + "/revisions/" + revision + "/selection/vertex", {
           point: pick.point, tolerance: pick.tolerance, source: pick.source,
@@ -1184,13 +1193,14 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           {developed && <section className="measurements" aria-label="可展板下料">
             <h2>可展板下料</h2>
             <dl><div><dt>下料面积</dt><dd>{number.format(developed.cut_area_mm2)} mm²</dd></div>
-              <div><dt>边界长度最大误差</dt><dd>{number.format(developed.max_rail_error_mm)} mm</dd></div>
+              <div><dt>边界长度最大误差</dt><dd>{number.format("max_contour_error_mm" in developed ? developed.max_contour_error_mm : developed.max_rail_error_mm)} mm</dd></div>
+              {"inner_contours" in developed && <div><dt>内轮廓</dt><dd>{developed.inner_contours.length}</dd></div>}
               <div><dt>弦偏差上界</dt><dd>{number.format(developed.max_chord_bound_mm)} mm</dd></div>
               <div><dt>轮廓公差</dt><dd>{number.format(developed.tolerance_mm)} mm</dd></div></dl>
             <div className="history-actions">
               <button disabled={isLoading} aria-pressed={showFlat} onClick={() => { setShowFlat(!showFlat); setPicking(null); }}>
                 {showFlat ? "返回三维板面" : "查看可展板展开图"}</button>
-              {!branchMode && !dirty && !isPreview && revision > 0 && committedMeasurements?.coupled_blends?.[selected]?.flat_pattern &&
+              {!branchMode && !dirty && !isPreview && revision > 0 && developedPatterns(committedMeasurements)[selected] &&
                 <button disabled={isLoading} onClick={() => void run(() =>
                   api.download(basePath() + `/revisions/${revision}/developable/${selected}/flat.dxf`, `${selected}-r${revision}.dxf`))}>
                   下载可展板展开 DXF</button>}

@@ -9,7 +9,7 @@ from . import model
 
 
 class PatternRequest(model.Record):
-    action: Literal["edit", "download", "clarify", "other"]
+    action: Literal["edit", "picked_face", "download", "clarify", "other"]
     message: str
     sheet: model.Identifier | None = None
     flat_tolerance_mm: Annotated[FiniteFloat, Field(ge=0.001, le=1)] | None = None
@@ -18,15 +18,14 @@ class PatternRequest(model.Record):
 
 
 def pattern_plan(service, draft, request, selection, context, feedback):
-    from .agent import InvalidPlan, Plan, ReplaceFeature
+    from .agent import AddFeature, InvalidPlan, Plan, ReplaceFeature
 
     sheets = {
         f.id: f
         for f in draft.features
-        if isinstance(f, model.SurfaceBlend) and f.developable
+        if isinstance(f, model.SurfaceDevelop)
+        or (isinstance(f, model.SurfaceBlend) and f.developable)
     }
-    if not sheets:
-        return None
     part = context["focused_part"]
 
     def geometry(picks):
@@ -89,10 +88,32 @@ def pattern_plan(service, draft, request, selection, context, feedback):
                 "picked_geometry": previous,
             }
         )
+    current = geometry(picks)
+    previous = next(
+        (
+            turn["picked_geometry"]
+            for turn in reversed(history)
+            if turn["revision"] == part.get("revision") and turn["picked_geometry"]
+        ),
+        [],
+    )
+    eligible = [
+        pick
+        for pick in (current or previous)
+        if pick["kind"] == "face" and pick["point_mm"] is not None
+    ]
+    if not sheets and not eligible:
+        return None
     choice = service.complete(
         "Classify a manufacturing request concerning existing developable sheets in the focused CAD part. "
         "A cutting-pattern DXF is available directly on the part. Creating the flat boundary, changing its "
         "tolerance, or substituting an existing whole rail while retaining the pattern uses edit. "
+        "Use picked_face to create the first cutting pattern of a selected face from an imported part, solid, "
+        "or trimmed surface. Its exact outer and inner trim loops must come from geometry. For picked_face "
+        "leave sheet unset when there is one explicit face. Never invent a hole, a workplane or hole parameters. "
+        "Use edit to revise an existing named surface_develop pattern, including the tolerance of the "
+        "pattern created in a previous confirmed turn. For an existing surface_blend with developable "
+        "always use edit to generate its pattern. "
         "Use download for a read-only request for the current saved cutting pattern. Identify its sheet using "
         "the selection, sheet names and conversation. For 'this face' use the source of its picked_geometry; "
         "when the user refers to the previous sheet, use the confirmed geometry and document history. "
@@ -122,9 +143,76 @@ def pattern_plan(service, draft, request, selection, context, feedback):
         return None
     if choice.action == "clarify":
         return Plan(action="clarify", message=choice.message)
+    if choice.action == "picked_face":
+        if choice.first_source or choice.second_source:
+            return None
+        matching = eligible if len(eligible) == 1 else [
+            pick for pick in eligible if choice.sheet == pick["source"]
+        ]
+        if len(matching) != 1 or not matching[0]["source"]:
+            return Plan(
+                action="clarify", message="请在需要展开的面内选一点，再生成下料图。"
+            )
+        pick = matching[0]
+        owner = pick["source"]
+        if owner not in {f.id for f in draft.features}:
+            raise InvalidPlan("所选面不属于当前零件修订。")
+        if owner not in sheets:
+            # Distinct faces on a solid can have the same source. Reuse only an exact prior witness.
+            matches = [
+                f
+                for f in sheets.values()
+                if isinstance(f, model.SurfaceDevelop)
+                and f.surface == owner
+                and f.point == tuple(pick["point_mm"])
+            ]
+            if len(matches) > 1:
+                return Plan(
+                    action="clarify",
+                    message="这个面有多版展开定义，请指定要使用的特征。",
+                )
+            if not matches:
+                names = {f.id for f in draft.features}
+                name = next(
+                    "flat_" + str(i)
+                    for i in range(1, len(names) + 2)
+                    if "flat_" + str(i) not in names
+                )
+                spec = model.SurfaceDevelop(
+                    kind="surface_develop",
+                    id=name,
+                    surface=owner,
+                    point=pick["point_mm"],
+                    flat_tolerance_mm=choice.flat_tolerance_mm or 0.01,
+                )
+                return Plan(
+                    action="change",
+                    message=choice.message,
+                    commands=[AddFeature(kind="add_feature", feature=spec)],
+                )
+            owner = matches[0].id
+        choice = choice.model_copy(update={"sheet": owner, "action": "edit"})
     sheet = sheets.get(choice.sheet)
     if sheet is None:
         raise InvalidPlan("请从当前零件中指定一个已有的可展板特征。")
+    if isinstance(sheet, model.SurfaceDevelop):
+        if choice.first_source or choice.second_source:
+            return None
+        if choice.action == "download" and choice.flat_tolerance_mm is not None:
+            raise InvalidPlan("只读下料请求不能修改轮廓公差。")
+        if choice.action == "download" or choice.flat_tolerance_mm in (
+            None,
+            sheet.flat_tolerance_mm,
+        ):
+            return Plan(action="inspect", message=choice.message)
+        updated = sheet.model_copy(
+            update={"flat_tolerance_mm": choice.flat_tolerance_mm}
+        )
+        return Plan(
+            action="change",
+            message=choice.message,
+            commands=[ReplaceFeature(kind="replace_feature", feature=updated)],
+        )
     spec = sheet.developable
     if choice.action == "download":
         if any(
@@ -138,7 +226,8 @@ def pattern_plan(service, draft, request, selection, context, feedback):
             raise InvalidPlan("只读下料请求不能修改公差或边界。")
         if spec.flat_tolerance_mm is None:
             return Plan(
-                action="clarify", message=f"{sheet.id} 当前修订尚未生成展开轮廓。是否按 0.01 mm 轮廓公差生成？"
+                action="clarify",
+                message=f"{sheet.id} 当前修订尚未生成展开轮廓。是否按 0.01 mm 轮廓公差生成？",
             )
         return Plan(action="inspect", message=choice.message)
     changes = {}

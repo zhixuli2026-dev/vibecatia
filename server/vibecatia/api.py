@@ -1675,7 +1675,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .sheet_metal import export_flat
 
         source = repository().revision(owner, project_id, revision)
-        profile = source["measurements"].get("coupled_blends", {}).get(feature_id, {}).get("flat_pattern")
+        measured = source["measurements"]
+        profile = measured.get("developed_faces", {}).get(feature_id) or measured.get("coupled_blends", {}).get(feature_id, {}).get("flat_pattern")
         if profile is None:
             raise HTTPException(404, "此修订没有为该可展板生成展开轮廓。")
         with TemporaryDirectory(prefix="vibecatia-developed-") as directory:

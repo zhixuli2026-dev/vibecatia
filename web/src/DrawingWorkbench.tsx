@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { Api } from "./api";
-import type { MeasuredMark, Project } from "./api";
+import { Api, developedPatterns } from "./api";
+import type { MeasuredMark, Measurements, Project } from "./api";
 import { DrawingAgent } from "./DrawingAgent";
 import type { Proposal } from "./DrawingAgent";
 import { DrawingAnnotations, DrawingNumber as Numeric } from "./DrawingAnnotations";
@@ -111,8 +111,8 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
     if (!pinnedPart) return;
     const abort = new AbortController();
     void new Api(token).request("/projects/" + pinnedPart, { signal: abort.signal }).then(response => response.json())
-      .then((row: { measurements?: { sheet_metal?: Record<string, unknown>; coupled_blends?: Record<string, {flat_pattern?: unknown}>; manufacturing_marks?: MeasuredMark[] } }) => {
-        const developed = Object.entries(row.measurements?.coupled_blends ?? {}).filter(([, report]) => report.flat_pattern).map(([id]) => id);
+      .then((row: { measurements?: Measurements }) => {
+        const developed = Object.keys(developedPatterns(row.measurements));
         if (!abort.signal.aborted) setPartDetails({source:pinnedPart, flats:[...Object.keys(row.measurements?.sheet_metal ?? {}), ...developed],
           developed,
           marks:row.measurements?.manufacturing_marks ?? []});

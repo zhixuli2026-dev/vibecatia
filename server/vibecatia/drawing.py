@@ -56,7 +56,9 @@ def _developed(profile):
     outline = bd.Wire.make_polygon([(x, y, 0) for x, y in boundary])
     holes = [bd.Edge.make_circle(hole["diameter"] / 2, bd.Plane(origin=(hole["x"], hole["y"], 0))) for hole in profile["holes"]]
     cutouts = [edge for cut in profile.get("cutouts", ()) for edge in sheet_cutouts.opening_face(cut).edges()]
-    return [*outline.edges(), *holes, *cutouts], [], outline.bounding_box()
+    trim_edges = [edge for loop in profile.get("inner_contours", ())
+                  for edge in bd.Wire.make_polygon([(*p, 0) for p in loop], close=True).edges()]
+    return [*outline.edges(), *holes, *cutouts, *trim_edges], [], outline.bounding_box()
 
 
 def _scale_label(scale):
@@ -377,7 +379,7 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
                 for entity in (*lines[line_index:], *texts[text_index:]):
                     entity["annotation"] = mark.id
         summaries.append(summary)
-        title = "可展板展开" if profile and profile.get("rulings") else VIEW_TITLES[view.kind]
+        title = "可展板展开" if profile and "rulings" in profile else VIEW_TITLES[view.kind]
         if custom:
             title += " · " + view.id
             if view.kind == "breakout":
@@ -581,7 +583,7 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         flats = None
         if has_flat:
             part = exported[0][drawing.source]
-            flats = spec.flat_profiles(part.flat_profiles, part.engineering.get("coupled_blends", {}))
+            flats = spec.flat_profiles(part.flat_profiles, part.engineering.get("coupled_blends", {}), part.engineering.get("developed_faces", {}))
         manufacturing = {info["id"]: info for _, info in exported[0][drawing.source].manufacturing} if has_pmi else None
         frame_reports = {}
         if has_schedule:

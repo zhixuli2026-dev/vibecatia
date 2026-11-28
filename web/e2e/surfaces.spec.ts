@@ -871,11 +871,11 @@ async function openSampleBlank(page: Page) {
   return label(page, "零件文档").inputValue();
 }
 
-async function checkCutFile(page: Page, action: ReturnType<Page["getByRole"]>, rev: number, outline: number[][]) {
+async function checkCutFile(page: Page, action: ReturnType<Page["getByRole"]>, rev: number, outline: number[][], feature="blank", inner?: number[][][]) {
   const pending = page.waitForEvent("download");
   await action.click();
   const download = await pending;
-  expect(download.suggestedFilename()).toBe("blank-r"+rev+".dxf");
+  expect(download.suggestedFilename()).toBe(feature+"-r"+rev+".dxf");
   const lines = (await readFile((await download.path())!, "utf8")).trim().split(/\r?\n/).map(s => s.trim());
   const pairs: [string,string][] = [];
   for (let i=0; i+1<lines.length; i+=2) pairs.push([lines[i],lines[i+1]]);
@@ -888,16 +888,19 @@ async function checkCutFile(page: Page, action: ReturnType<Page["getByRole"]>, r
     entities.at(-1)!.push(item);
   }
   const onLayer=(layer:string)=>entities.filter(e => e.some(([k,v])=>k==="8" && v===layer));
-  expect(onLayer("RULINGS")).toHaveLength(3);
-  const cuts=onLayer("CUT");
-  expect(cuts).toHaveLength(1);
-  expect(cuts[0][0][1]).toBe("LWPOLYLINE");
-  expect(Number(cuts[0].find(([k])=>k==="70")?.[1]) & 1).toBe(1);
-  const values=(code:string)=>cuts[0].filter(([k])=>k===code).map(([,v])=>Number(v));
-  const xs=values("10"),ys=values("20");
-  expect(xs.length).toBe(outline.length);expect(ys.length).toBe(outline.length);
-  for (const [i,[x,y]] of outline.entries()) {
-    expect(xs[i]).toBeCloseTo(x,7);expect(ys[i]).toBeCloseTo(y,7);
+  expect(onLayer("RULINGS")).toHaveLength(inner === undefined ? 3 : 0);
+  const cuts=onLayer("CUT"), contours=[outline, ...(inner ?? [])];
+  expect(cuts).toHaveLength(contours.length);
+  for (const [index, contour] of contours.entries()) {
+    const cut=cuts[index];
+    expect(cut[0][1]).toBe("LWPOLYLINE");
+    expect(Number(cut.find(([k])=>k==="70")?.[1]) & 1).toBe(1);
+    const values=(code:string)=>cut.filter(([k])=>k===code).map(([,v])=>Number(v));
+    const xs=values("10"),ys=values("20");
+    expect(xs.length).toBe(contour.length);expect(ys.length).toBe(contour.length);
+    for (const [i,[x,y]] of contour.entries()) {
+      expect(xs[i]).toBeCloseTo(x,7);expect(ys[i]).toBeCloseTo(y,7);
+    }
   }
 }
 
@@ -1013,6 +1016,104 @@ test("E76C hands a curved face from the part workbench to a continuing dialogue 
   const flat=measurements.coupled_blends.blank.flat_pattern;
   expect(flat.tolerance_mm).toBe(.005);
   await checkCutFile(page,designTurns(page).last().getByRole("button",{name:"下载 blank 展开 DXF"}),3,flat.outline);
+});
+
+
+async function importPerforatedPanel(page: Page) {
+  await enter(page);
+  const id = await part(page, "有孔卷板");
+  await button(page, "零件").click();
+  await label(page, "STEP 源文件").setInputFiles({ name: "cross-drilled-panel.step", mimeType: "application/octet-stream",
+    buffer: await readFile(new URL("../../docs/guides/examples/cross-drilled-panel.step", import.meta.url)) });
+  const source = await save(page, id, 1);
+  expect(source.document.outputs).toHaveLength(1);
+  return { id, source: source.document.outputs[0] as string };
+}
+
+function checkDrilledBlank(flat: {length:number; width:number; cut_area_mm2:number; inner_contours:number[][][]}) {
+  expect(flat.length).toBeCloseTo(55,4);
+  expect(flat.width).toBeCloseTo(30,4);
+  expect(flat.cut_area_mm2).toBeCloseTo(1609.0633,0);
+  expect(flat.inner_contours).toHaveLength(2);
+  const rings = [...flat.inner_contours].sort((a,b) => Math.min(...a.map(p=>p[1]))-Math.min(...b.map(p=>p[1])));
+  for (const [i, ring] of rings.entries()) {
+    const cy = [11,22][i], radius=[3,2][i];
+    for (const [x,y] of ring) expect((20*Math.cos(.15+x/20))**2+(y-cy)**2).toBeCloseTo(radius**2,2);
+  }
+}
+
+test("E74V unfolds both noncircular openings of an imported panel into the cutting DXF and its pinned drawing", async ({page,request}) => {
+  test.setTimeout(185_000);
+  const {id,source} = await importPerforatedPanel(page);
+  const name = await command(page, "surface_develop", async () => {
+    await option(page,"源曲面", source);
+    await fill(page,"展开轮廓公差 mm",.005);
+  });
+  const saved = await save(page,id,2);
+  expect(saved.document.outputs).toEqual([source]);
+  const flat = saved.measurements.developed_faces[name];
+  checkDrilledBlank(flat);
+  await button(page,"查看可展板展开图").click();
+  await expect(page.getByRole("img",{name:"可展板展开图"}).locator("polygon")).toHaveCount(3);
+  await checkCutFile(page,button(page,"下载可展板展开 DXF"),2,flat.outline,name,flat.inner_contours);
+  await button(page,"工程图").click();
+  await label(page,"新图纸名称").fill("带孔卷板下料");
+  await button(page,"新建图纸").click();
+  await option(page,"图纸源模型","part:"+id);
+  const views = page.getByRole("region",{name:"选用图纸视图"});
+  await views.getByRole("checkbox",{name:"等轴测",exact:true}).uncheck();
+  await views.getByRole("checkbox",{name:"展开视图",exact:true}).check();
+  for (const name of ["主视图","俯视图","右视图"]) await views.getByRole("checkbox",{name,exact:true}).uncheck();
+  await expect(label(page,"展开特征")).toHaveValue(name);
+  const saving=page.waitForResponse(r=>/\/drawings\/[a-f0-9-]+\/revisions$/.test(r.url()) && r.request().method()==="POST");
+  await button(page,"保存图纸修订").click();
+  const response=await saving;
+  expect(response.status(),await response.text()).toBe(201);
+  expect((await response.json()).document.source).toMatchObject({project_id:id,revision:2});
+  const sheet=await request.get(response.url()+"/1/sheet",{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(sheet.ok(),await sheet.text()).toBe(true);
+  const data=await sheet.json();
+  const view = data.views.find((item:{flat_feature?:string})=>item.flat_feature===name);
+  expect(view.size[0]).toBeCloseTo(flat.length,5); expect(view.size[1]).toBeCloseTo(flat.width,5);
+  const edgeCount=flat.outline.length+flat.inner_contours.reduce((n:number,ring:number[][])=>n+ring.length,0);
+  expect(data.lines.filter((l:{layer:string})=>l.layer==="VISIBLE").length).toBeGreaterThanOrEqual(edgeCount);
+});
+
+test("E74W real conversation carries a picked drilled STEP face through two cutting-pattern revisions", async ({page,request}) => {
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1", "Requires the isolated real model service.");
+  test.setTimeout(230_000);
+  const {id,source}=await importPerforatedPanel(page);
+  await button(page,"前视").click();
+  await button(page,"拾取面").click();
+  const viewport=label(page,"CAD 三维视口");
+  await expect(viewport).toHaveAttribute("aria-busy","false");
+  const bounds=(await viewport.boundingBox())!;
+  const picking=page.waitForResponse(r=>r.url().endsWith("/revisions/1/selection/face"));
+  await viewport.click({position:{x:bounds.width/2,y:bounds.height/2}});
+  const picked=await picking;
+  expect(picked.status(),await picked.text()).toBe(200);
+  const hit=await picked.json();
+  expect(hit.source).toBe(source);
+  await button(page,"将此面带入对话").click();
+  await label(page,"校验通过后直接保存").check();
+  await label(page,"设计要求").fill("把这个选中的卷板面按实际外边和两个内孔出展开下料 DXF，轮廓公差 0.02 mm，保留导入零件。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 2",{timeout:135_000});
+  const first=await revision(request,id,2), pattern=first.document.features.at(-1);
+  expect(pattern).toMatchObject({kind:"surface_develop",surface:source,flat_tolerance_mm:.02});
+  expect(first.document.outputs).toEqual([source]);
+  expect(Math.hypot(...hit.point_mm.map((x:number,i:number)=>x-pattern.point[i]))).toBeLessThan(.001);
+  const id2=pattern.id;
+  await label(page,"设计要求").fill("沿用刚才有两个孔的那张展开下料图，只把轮廓公差收紧到 0.003 mm。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 3",{timeout:135_000});
+  const next=await revision(request,id,3), a=first.measurements.developed_faces[id2], b=next.measurements.developed_faces[id2];
+  expect(next.document.features.at(-1)).toEqual({...pattern,flat_tolerance_mm:.003});
+  checkDrilledBlank(a); checkDrilledBlank(b);
+  expect(b.inner_contours.flat().length).toBeGreaterThan(a.inner_contours.flat().length);
+  const files=page.getByRole("button",{name:"下载 "+id2+" 展开 DXF",exact:true});
+  await checkCutFile(page,files.nth(0),2,a.outline,id2,a.inner_contours);
+  await checkCutFile(page,files.nth(1),3,b.outline,id2,b.inner_contours);
 });
 
 async function panelRails(page:Page) {

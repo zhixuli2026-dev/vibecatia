@@ -11,30 +11,10 @@ from scipy.integrate import solve_ivp
 from .planar_profiles import faces_from_wires
 
 
-def unfold(face, tolerance):
-    surface = BRep_Tool.Surface_s(face.wrapped)
-
-    rails = [surface.UIso(u) for u in (0.0, 1.0)]
+def ruled_plane(surface):
     knot_step = min(
         np.diff([surface.VKnot(i) for i in range(1, surface.NbVKnots() + 1)])
     )
-
-    def chord_bound(grid, chords):
-        # Both developed rails are no longer than their respective spatial rails.
-        # A B-spline's control polygon bounds its arc length after interval trimming.
-        maximum = 0.0
-        for index, (start, end) in enumerate(zip(grid, grid[1:])):
-            for side, rail in enumerate(rails):
-                piece = rail.Copy()
-                piece.Segment(start, end)
-                poles = [piece.Pole(i) for i in range(1, piece.NbPoles() + 1)]
-                length = sum(a.Distance(b) for a, b in zip(poles, poles[1:]))
-                length += 1e-10 * max(1.0, length)
-                chord = chords[index, side]
-                # Any point of the rail lies in the ellipse with the endpoints as foci.
-                deviation = 0.5 * np.sqrt(max(0.0, (length - chord) * (length + chord)))
-                maximum = max(maximum, deviation)
-        return float(maximum)
 
     @lru_cache(maxsize=8192)
     def frame(t):
@@ -89,6 +69,32 @@ def unfold(face, tolerance):
         )
         return np.stack((left, right), axis=1)
 
+    return planar, rail_lengths
+
+
+def unfold(face, tolerance):
+    surface = BRep_Tool.Surface_s(face.wrapped)
+
+    planar, rail_lengths = ruled_plane(surface)
+    rails = [surface.UIso(u) for u in (0.0, 1.0)]
+
+    def chord_bound(grid, chords):
+        # Both developed rails are no longer than their respective spatial rails.
+        # A B-spline's control polygon bounds its arc length after interval trimming.
+        maximum = 0.0
+        for index, (start, end) in enumerate(zip(grid, grid[1:])):
+            for side, rail in enumerate(rails):
+                piece = rail.Copy()
+                piece.Segment(start, end)
+                poles = [piece.Pole(i) for i in range(1, piece.NbPoles() + 1)]
+                length = sum(a.Distance(b) for a, b in zip(poles, poles[1:]))
+                length += 1e-10 * max(1.0, length)
+                chord = chords[index, side]
+                # Any point of the rail lies in the ellipse with the endpoints as foci.
+                deviation = 0.5 * np.sqrt(max(0.0, (length - chord) * (length + chord)))
+                maximum = max(maximum, deviation)
+        return float(maximum)
+
     for segments in (8, 16, 32, 64, 128, 256, 512, 1024, 2048):
         grid = np.linspace(0.0, 1.0, segments + 1)
         flat = planar(grid)
@@ -127,7 +133,9 @@ def unfold(face, tolerance):
         try:
             (blank,) = faces_from_wires([wire])
         except (ValueError, RuntimeError) as error:
-            raise ValueError("展开轮廓发生重叠或自交，请拆分板面后重新展开。") from error
+            raise ValueError(
+                "展开轮廓发生重叠或自交，请拆分板面后重新展开。"
+            ) from error
         if abs(blank.area - face.area) > wire.length * tolerance:
             continue
         return {

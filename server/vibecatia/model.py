@@ -1685,6 +1685,11 @@ class SurfaceExtract(Record):
     point: tuple[FiniteFloat, FiniteFloat, FiniteFloat] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class SurfaceDevelop(SurfaceExtract):
+    kind: Literal["surface_develop"]
+    flat_tolerance_mm: Annotated[FiniteFloat, Field(ge=0.001, le=1)] = 0.01
+
+
 class SurfaceUntrim(SurfaceExtract):
     kind: Literal["surface_untrim"]
 
@@ -1982,7 +1987,7 @@ class SurfaceClose(Record):
 
 CURVE_FEATURES = (Curve, CurveExtend, CurveProjection, SurfaceIntersection, SurfaceBoundaryCurve)
 SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, SurfaceFill, SurfaceJoin, SurfaceTrim, SurfaceExtend,
-                    SurfaceOffset, SurfaceBlend, SurfaceHeal, SurfaceExtract, SurfaceUntrim, SurfaceSimplify, SurfaceFillet,
+                    SurfaceOffset, SurfaceBlend, SurfaceHeal, SurfaceExtract, SurfaceDevelop, SurfaceUntrim, SurfaceSimplify, SurfaceFillet,
                     SurfaceControlNet, SurfacePoleEdit, SurfaceRemoveFaces, SurfaceReparameterize, SurfaceMatch, SurfaceCorner,
                     SurfaceCornerPatch, SurfaceRegionDeform, ScanCylinder, ScanFreeform)
 
@@ -1993,7 +1998,7 @@ Feature = Annotated[
     | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | ScanFreeform | SubdivisionCage | BranchedCage | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
     | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
-    | SurfaceBlend | SurfaceHeal | SurfaceBoundaryCurve | SurfaceExtract | SurfaceUntrim | SurfaceSimplify | SurfaceFillet
+    | SurfaceBlend | SurfaceHeal | SurfaceBoundaryCurve | SurfaceExtract | SurfaceDevelop | SurfaceUntrim | SurfaceSimplify | SurfaceFillet
     | SurfaceControlNet | SurfacePoleEdit | SurfaceRemoveFaces | SurfaceReparameterize | SurfaceMatch | SurfaceCorner | SurfaceCornerPatch
     | SurfaceRegionDeform,
     Field(discriminator="kind"),

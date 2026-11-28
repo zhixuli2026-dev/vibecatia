@@ -5,7 +5,7 @@ import { PlyPlacement } from "./PlyPlacement";
 import { Formboard, type BoardReport } from "./HarnessFormboard";
 import type { FormEvent } from "react";
 import type { ExportJob, FacePick, Measurements, Point3, Project, Revision } from "./api";
-import { Api } from "./api";
+import { Api, developedPatterns } from "./api";
 import { surfaceTypeName } from "./model";
 import { ContactResult } from "./ContactStudy";
 import type { ContactSummary } from "./ContactStudy";
@@ -696,12 +696,10 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
               {result?.measurements?.contact && current?.project_id && result.destination &&
                 <ContactResult result={result.measurements.contact} api={api}
                   endpoint={documentPath(current.project_id, result.destination)} />}
-              {result?.destination?.kind === "part" && Object.entries(result.measurements?.coupled_blends ?? {}).map(([id, report]) => {
-                const profile = report.flat_pattern;
+              {result?.destination?.kind === "part" && Object.entries(developedPatterns(result.measurements)).map(([id, profile]) => {
                 const revision = result.commit?.revision ?? (result.action === "inspect" ? result.base_revision : undefined);
-                if (!profile) return null;
                 return <section key={id} aria-label={id + " 展开下料"}>
-                  <p>{id} · 下料面积 {formatNumber.format(profile.cut_area_mm2)} mm² · 轮廓公差 {profile.tolerance_mm} mm</p>
+                  <p>{id} · 下料面积 {formatNumber.format(profile.cut_area_mm2)} mm² · 轮廓公差 {profile.tolerance_mm} mm{"inner_contours" in profile && ` · ${profile.inner_contours.length} 个内轮廓`}</p>
                   {revision && <button type="button" disabled={busy} onClick={() => void run(() =>
                     api.download(`/projects/${result.destination!.id}/revisions/${revision}/developable/${id}/flat.dxf`, `${id}-r${revision}.dxf`))}>
                     下载 {id} 展开 DXF</button>}

@@ -261,6 +261,7 @@ export type Measurements = {
     crease_angle_range_deg:[number,number] | null; cage_lines:Point3[][]}>;
   scan_surfaces?: Record<string, ScanSurfaceReport>;
   scan_patches?: Record<string, ScanPatchReport>;
+  developed_faces?: Record<string, TrimmedPattern>;
   coupled_blends?: Record<string,{periodic?:boolean;gaussian_bound_per_mm2?:number;flat_pattern?:DevelopedPattern;patch_ranges?:[number,number][];stations:Array<({
     first_ratio:number; second_ratio:number; end_derivatives_mm:[number,number]
   } | {spine_ratio:number; spine_point_mm:Point3; normal:Point3; plane_error_mm:number}) & {section_mm:Point3[]}>}>;
@@ -324,6 +325,19 @@ export type DevelopedPattern = Pick<FlatPattern, "length" | "width" | "bends" | 
   max_rail_error_mm: number; max_chord_sample_error_mm: number; max_chord_bound_mm: number;
   rail_lengths_mm: [number, number]; cut_rail_lengths_mm: [number, number];
 };
+
+export type TrimmedPattern = Pick<DevelopedPattern, "length" | "width" | "bends" | "holes" | "outline" | "rulings" |
+  "surface_area_mm2" | "cut_area_mm2" | "tolerance_mm" | "max_chord_bound_mm"> & {
+  inner_contours: SketchPoint[][]; contour_lengths_mm: number[]; cut_contour_lengths_mm: number[]; max_contour_error_mm: number;
+};
+
+export function developedPatterns(measured?: Partial<Measurements> | null): Record<string, DevelopedPattern | TrimmedPattern> {
+  const profiles: Record<string, DevelopedPattern | TrimmedPattern> = { ...measured?.developed_faces };
+  for (const [id, report] of Object.entries(measured?.coupled_blends ?? {})) {
+    if (report.flat_pattern) profiles[id] = report.flat_pattern;
+  }
+  return profiles;
+}
 
 export type RevisionSummary = {
   revision: number;
