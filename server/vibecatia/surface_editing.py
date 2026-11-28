@@ -16,6 +16,7 @@ from OCP.BRepTools import BRepTools
 from OCP.GCPnts import GCPnts_AbscissaPoint
 from OCP.Geom2dAdaptor import Geom2dAdaptor_Curve
 from OCP.GeomAbs import GeomAbs_C0, GeomAbs_C2, GeomAbs_G1
+from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
 from OCP.GeomAdaptor import GeomAdaptor_Curve, GeomAdaptor_Surface
 from OCP.GeomPlate import GeomPlate_BuildPlateSurface, GeomPlate_CurveConstraint, GeomPlate_MakeApprox, GeomPlate_PointConstraint
 from OCP.GeomProjLib import GeomProjLib
@@ -23,11 +24,12 @@ from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.TopAbs import TopAbs_IN, TopAbs_ON
 from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec
 from scipy.interpolate import PchipInterpolator, make_interp_spline
+from scipy.optimize import minimize_scalar
 from scipy.spatial.transform import Rotation
 
 from . import inspection_model, model, topology
 from .surface_parameters import _spline_description, tensor_face
-from .surface_quality import _connection, _curvature_form, _curvature_gradient, sewn_shell
+from .surface_quality import _connection, _curvature_form, _curvature_gradient, boundary_length, sewn_shell
 
 
 def select_face(shape, point):
@@ -237,8 +239,9 @@ def heal(shapes, feature):
 
 
 def _profile_report(edge, support, patch, request):
+    length = boundary_length(edge)
     matches = [result for candidate in patch.edges()
-               if abs(candidate.length - edge.length) <= request.position_tolerance * 2
+               if abs(boundary_length(candidate) - length) <= request.position_tolerance * 2
                and (result := _connection((support, edge), (patch, candidate), request)) is not None]
     if len(matches) != 1:
         return None
@@ -449,31 +452,69 @@ def _end_poles(jet, degree, direction):
     return poles
 
 
-def _bridge_poles(first, second, feature, fractions):
+def _closing_fraction(edge, witness, tolerance):
+    if witness is None:
+        return 0.
+    curve = edge.geom_adaptor()
+    start, end = curve.FirstParameter(), curve.LastParameter()
+    projection = GeomAPI_ProjectPointOnCurve(gp_Pnt(*witness), BRep_Tool.Curve_s(edge.wrapped, 0., 0.), start, end)
+    if not projection.NbPoints() or projection.LowerDistance() > tolerance:
+        raise ValueError("起缝点不在所选闭合边上，请在该边重新拾取。")
+    length = GCPnts_AbscissaPoint.Length_s(curve, start, end, 1e-10)
+    distance = GCPnts_AbscissaPoint.Length_s(curve, start, projection.LowerDistanceParameter(), 1e-10)
+    return (distance / length if edge.is_forward else 1 - distance / length) % 1.
+
+
+def _loop_direction(starts, samplers, requested):
+    rings = [np.array([tuple(sample((s+t) % 1)[0]) for t in np.arange(24)/24])
+             for s, sample in zip(starts, samplers)]
+    a, b = (r - r.mean(axis=0) for r in rings)
+    normals = [np.cross(r, np.roll(r,-1,axis=0)).sum(axis=0) for r in (a,b)]
+    if all(np.linalg.norm(n) > 1e-9 for n in normals):
+        n, m = (v / np.linalg.norm(v) for v in normals)
+        if abs(n @ m) > .999999 and max(abs(a @ n)) < 1e-6 and max(abs(b @ m)) < 1e-6:
+            reverse = bool(n @ m < 0)
+            if requested is not None and requested != reverse:
+                raise ValueError("闭合轮廓的行进方向相反，会使环带翻转；请切换第二边方向。")
+            return reverse
+    if requested is not None:
+        return requested
+    return np.linalg.norm(a - b[(-np.arange(len(b))) % len(b)]) < np.linalg.norm(a-b)
+
+
+def _bridge_poles(first, second, feature, fractions, closed=False):
     edges = first[0], second[0]
     supports = first[1], second[1]
     degree = 7 if "g3" in (feature.first.continuity, feature.second.continuity) else 5
     geometry = [BRep_Tool.Surface_s(face.wrapped) if face else None for face in supports]
     reverse = feature.reverse_second
-    if reverse is None:
+    precise = bool(closed or feature.coupling_points or feature.first_law or feature.second_law)
+    sample_first = _rail_sampler(edges[0],feature.first.continuity,precise)
+    sample_second = _rail_sampler(edges[1],feature.second.continuity,precise)
+    if closed:
+        points = feature.closing_points
+        starts = [_closing_fraction(e,p,feature.position_tolerance) for e,p in
+                  zip(edges, (points.first,points.second) if points else (None,None))]
+        reverse = _loop_direction(starts, (sample_first,sample_second), reverse)
+    elif reverse is None:
         start, end = edges[0].position_at(0), edges[0].position_at(1)
         same = (start - edges[1].position_at(0)).length + (end - edges[1].position_at(1)).length
         opposite = (start - edges[1].position_at(1)).length + (end - edges[1].position_at(0)).length
         reverse = opposite < same
     rows = []
     map_fraction = None
-    precise = bool(feature.coupling_points or feature.first_law or feature.second_law)
-    sample_first = _rail_sampler(edges[0],feature.first.continuity,precise)
-    sample_second = _rail_sampler(edges[1],feature.second.continuity,precise)
     if feature.coupling_points:
-        map_fraction = PchipInterpolator([0, *(p.first for p in feature.coupling_points), 1],
-                                         [0, *(p.second for p in feature.coupling_points), 1])
+        x = [0, *(p.first for p in feature.coupling_points), 1]
+        y = [0, *(p.second for p in feature.coupling_points), 1]
+        if closed:
+            x, y = [x[-2]-1, *x, 1+x[1]], [y[-2]-1, *y, 1+y[1]]
+        map_fraction = PchipInterpolator(x,y)
     for fraction in fractions:
         coupled = float(map_fraction(fraction)) if map_fraction else fraction
         coupled = min(1.0,max(0.0,coupled))
         other = 1 - coupled if reverse else coupled
-        left_point, left_tangent = sample_first(fraction)
-        right_point, right_tangent = sample_second(other)
+        left_point, left_tangent = sample_first((starts[0] + fraction) % 1 if closed else fraction)
+        right_point, right_tangent = sample_second((starts[1] + (-coupled if reverse else coupled)) % 1 if closed else other)
         delta = right_point - left_point
         if delta.length <= feature.position_tolerance:
             raise ValueError("桥接边有重合或跨度小于允许位置偏差。")
@@ -488,8 +529,15 @@ def _bridge_poles(first, second, feature, fractions):
     return rows
 
 
-def _patch_from_rows(rows, fractions):
+def _patch_from_rows(rows, fractions, closed=False):
     count = len(rows[0])
+    if closed:
+        # SciPy repeats the first k periodic coefficients, while OCCT stores them once.
+        rows[-1] = rows[0]
+        curve = make_interp_spline(fractions, np.asarray(rows), k=5, bc_type="periodic")
+        poles = np.moveaxis(curve.c[:-curve.k], 0, 1)
+        return tensor_face(poles, ((0, 1), (count, count), count - 1),
+                           (fractions, [1]*len(fractions), curve.k), periodic=(False, True))
     curve = make_interp_spline(fractions, np.asarray(rows), k=5 if count == 8 else 3)
     return tensor_face(np.moveaxis(curve.c, 0, 1), ((0, 1), (count, count), count - 1), _spline_description(curve))
 
@@ -501,7 +549,12 @@ def blend(shapes, feature):
 
 def coupling_report(face, feature):
     geometry = BRep_Tool.Surface_s(face.wrapped)
+    periodic = geometry.IsVPeriodic()
+    if not (periodic or feature.coupling_points or feature.first_law or feature.second_law):
+        return None
     stations = [(0.,0.), *((p.first,p.second) for p in feature.coupling_points), (1.,1.)]
+    if periodic:
+        stations = stations[:-1]
     result = []
     for first_ratio,second_ratio in stations:
         points = [geometry.Value(float(u),first_ratio).Coord() for u in np.linspace(0,1,17)]
@@ -512,30 +565,55 @@ def coupling_report(face, feature):
             magnitudes.append(du.Magnitude())
         result.append({"first_ratio":first_ratio, "second_ratio":second_ratio, "section_mm":points,
                        "end_derivatives_mm":magnitudes})
-    return {"stations":result}
+    return {"stations":result, **({"periodic":True} if periodic else {})}
 
 
 def _bridge(first, second, feature):
-    if first[0].is_closed or second[0].is_closed:
-        raise ValueError("桥接需要两条开放单边。请先拆分闭合边并明确配对。")
+    closed = first[0].is_closed
+    if closed != second[0].is_closed:
+        raise ValueError("桥接两侧须同时为闭合边或同时为开放边。")
+    if feature.closing_points and not closed:
+        raise ValueError("起缝点仅适用于两条闭合边。")
+    if closed and any(law and law.kind != "cosine_cycle" and law.end != start for law, start in
+                      ((feature.first_law,feature.tension_first),(feature.second_law,feature.tension_second))):
+        raise ValueError("闭合桥接的张力须在起缝处连续，请选择恒定或周期张力。")
     request = inspection_model.SurfaceContinuity(first=feature.id, position_tolerance=feature.position_tolerance,
                                                  angle_tolerance=feature.angle_tolerance, curvature_tolerance=feature.curvature_tolerance,
                                                  curvature_gradient_tolerance=feature.curvature_gradient_tolerance
                                                  if "g3" in (feature.first.continuity, feature.second.continuity) else None)
     varying = bool(feature.coupling_points or feature.first_law or feature.second_law)
-    counts = (17, 33, 65, 129) if varying else (17, 33, 65)
+    counts = (17, 33, 65, 129) if varying or closed else (17, 33, 65)
     for count in counts:
         # Include each explicit station in the interpolation grid so its section survives fitting.
         stations = np.asarray([0, *(p.first for p in feature.coupling_points), 1],dtype=float)
-        samples = (1 - np.cos(np.linspace(0,np.pi,count)))/2 if varying else np.linspace(0,1,count)
+        samples = (1 - np.cos(np.linspace(0,np.pi,count)))/2 if varying and not closed else np.linspace(0,1,count)
         fractions = sorted([*stations, *(t for t in samples if min(abs(stations-t)) > 1e-8)])
-        patch = _patch_from_rows(_bridge_poles(first, second, feature, fractions),fractions)
+        patch = _patch_from_rows(_bridge_poles(first, second, feature, fractions,closed),fractions,closed)
         if not patch.is_valid:
             continue
         checks = (_profile_report(edge, support or patch, patch, request) for edge, support in (first, second))
         if all(_meets(report, boundary.continuity, request) for report, boundary in zip(checks, (feature.first, feature.second))):
+            if closed:
+                _check_periodic_span(patch, feature.position_tolerance)
             return patch
     raise ValueError("桥接结果未达到指定的边界偏差或连续性，请调整配对或容差。")
+
+
+def _check_periodic_span(patch, tolerance):
+    geometry = BRep_Tool.Surface_s(patch.wrapped)
+    for v in np.arange(16)/16:
+        def speed(u):
+            p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+            geometry.D1(u,v,p,du,dv)
+            return du.Crossed(dv).Magnitude() / max(du.Magnitude(),1e-12)
+        us = np.linspace(0,1,17)
+        speeds = [speed(u) for u in us]
+        limit = max(tolerance,min(speeds[0],speeds[-1])*1e-6)
+        for i in range(1,len(us)-1):
+            if speeds[i] < speeds[i-1] and speeds[i] <= speeds[i+1] and speeds[i] < .25*min(speeds[0],speeds[-1]):
+                minimum = minimize_scalar(speed,bounds=(us[i-1],us[i+1]),method="bounded",options={"xatol":1e-11})
+                if minimum.fun <= limit:
+                    raise ValueError("起缝配对使环带中途收缩到奇点，请移动一侧起缝点。")
 
 
 def _face_samples(face):

@@ -620,7 +620,10 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
       const selection = await api.json<EdgeSelection>(basePath() + "/revisions/" + revision + "/selection/edge", {
         point: pick.point, tolerance: pick.tolerance, source: pick.source,
       });
-      capture.receive(selection.reference);
+      if (capture.kind === "closing") {
+        if (!selection.point_on_edge) throw new Error("未取得边上精确坐标，请重新拾取。");
+        capture.receive(selection.reference,selection.point_on_edge);
+      } else capture.receive(selection.reference);
       setEdgeSelection(selection);
       setSurfaceCapture("idle");
     });
@@ -961,9 +964,9 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
         picker={surfaceCapture && <div className="surface-picker">
           <Viewport mesh={committedMesh} label="曲面选取三维视口" twoSided
             pick={surfaceCapture !== "idle" && !isLoading ? pickSurfaceInput : undefined}
-            pickLines={surfaceCapture !== "idle" && surfaceCapture.kind === "edge"}
+            pickLines={surfaceCapture !== "idle" && (surfaceCapture.kind === "edge" || surfaceCapture.kind === "closing")}
             selection={edgeSelection} pickHint={surfaceCapture === "idle" ? undefined :
-              { edge: "请在目标边的中段点击。", face: "请在目标面的内部点击。", vertex: "请在共用角点内侧附近点击。" }[surfaceCapture.kind]} />
+              { edge: "请在目标边的中段点击。", closing: "请在闭合边上点击起缝位置。", face: "请在目标面的内部点击。", vertex: "请在共用角点内侧附近点击。" }[surfaceCapture.kind]} />
         </div>}
         existing={surfaceEditing === "new" ? undefined : surfaceEditing} apply={(next, id) => {
           updateDraft(next);
@@ -1117,7 +1120,8 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           {measurements?.coupled_blends?.[selected] && <section className="measurements" aria-label="桥接对应截面">
             <h2>桥接对应截面</h2>
             <dl>{measurements.coupled_blends[selected].stations.map(station=>{
-              const title=number.format(station.first_ratio*100)+"% → "+number.format(station.second_ratio*100)+"%";
+              const title=measurements.coupled_blends?.[selected]?.periodic && station.first_ratio===0 ? "起缝" :
+                number.format(station.first_ratio*100)+"% → "+number.format(station.second_ratio*100)+"%";
               return <div key={station.first_ratio}><dt>{title}</dt><dd>
                 <button onClick={()=>markFeature(station.section_mm[8],title,[station.section_mm])}>定位截面 {title}</button>
               </dd></div>;

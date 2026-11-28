@@ -28,6 +28,7 @@ const patchBoundaries = [
 type Boundary = { source: string; continuity?: "g0" | "g1" | "g2" | "g3"; side?: string; edge?: EdgeReference; support_point?: Point3 };
 type PanelRetention = { sources: string[]; maximum_deviation: number };
 export type SurfaceCapture = { kind: "edge"; receive: (value: EdgeReference) => void } |
+  { kind: "closing"; receive: (value: EdgeReference, point: Point3) => void } |
   { kind: "face"; receive: (point: Point3, source?: string) => void } |
   { kind: "vertex"; receive: (point: Point3, source: string) => void };
 
@@ -90,7 +91,8 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
     if (kind === "curve_projection") return curves.length > 0 && faces.length > 0;
     if (kind === "surface_intersection") return faces.length > 1;
     if (kind === "surface_loft" || kind === "surface_sweep") return curves.length > 1;
-    if (["surface_join", "surface_blend", "surface_heal", "surface_match"].includes(kind)) return surfaces.length > 1;
+    if (kind === "surface_blend") return new Set([...curves,...surfaces]).size > 1;
+    if (["surface_join", "surface_heal", "surface_match"].includes(kind)) return surfaces.length > 1;
     if (["surface_boundary", "surface_trim", "surface_extend", "surface_offset", "surface_thicken", "surface_close", "surface_fillet", "surface_pole_edit",
       "surface_extract", "surface_untrim", "surface_simplify", "surface_remove_faces", "surface_reparameterize", "surface_corner", "surface_corner_patch",
       "composite_laminate", "surface_region_deform"].includes(kind)) return surfaces.length > 0;
@@ -101,6 +103,10 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
     const value = starter(kind, document, curves.includes(selected) ? selected : curves.at(-1) ?? "", curves,
       surfaces.includes(selected) ? selected : surfaces.at(-1) ?? "", surfaces, faces);
     if (kind === "surface_fill" && !curves.length) return { ...value, curve: undefined, boundaries: [{ source: surfaces[0] }] };
+    if (kind === "surface_blend" && surfaces.length < 2) {
+      const candidates = [...new Set([...curves,...surfaces])];
+      return { ...value, first: {source:candidates.at(-2)}, second:{source:candidates.at(-1)} };
+    }
     return value;
   };
   const [feature, setFeature] = useState<Feature>(() => existing ?? create("curve"));
@@ -381,19 +387,41 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         const matching = feature.kind === "surface_match";
         const candidates = matching ? surfaces : [...new Set([...surfaces, ...curves])];
         const pairs = (feature.coupling_points ?? []) as {first:number;second:number}[];
+        const closing = feature.closing_points as {first:Point3;second:Point3} | undefined;
         function tensionLaw(side:"first"|"second", title:string) {
           const key=side+"_law";
-          const law=feature[key] as {kind:"linear"|"smoothstep";end:number} | undefined;
+          const law=feature[key] as {kind:"linear"|"smoothstep"|"cosine_cycle";end:number} | undefined;
           return <><label>{title}张力规律<select aria-label={title+"张力规律"} value={law?.kind ?? "constant"}
             onChange={e=>change(key,e.target.value==="constant" ? undefined : {
               kind:e.target.value,end:law?.end ?? Number(feature["tension_"+side] ?? 1)})}>
             <option value="constant">恒定</option><option value="linear">线性</option><option value="smoothstep">S 形</option>
+            <option value="cosine_cycle">周期变化</option>
           </select></label>
-          {law && <label>{title}末端张力<input type="number" step="any" min="0.000001" max="3" required
+          {law && <label>{title}{law.kind==="cosine_cycle"?"半周张力":"末端张力"}<input type="number" step="any" min="0.000001" max="3" required
             value={law.end} onChange={e=>change(key,{...law,end:e.target.valueAsNumber || 0})}/></label>}</>;
         }
         return <>{boundary(matching ? "固定边" : "第一边", feature.first as Boundary, value => change("first", value), candidates)}
         {boundary(matching ? "待匹配边" : "第二边", feature.second as Boundary, value => change("second", value), candidates)}
+        {!matching && <fieldset><legend>闭合轮廓起缝</legend>
+          <label><input type="checkbox" checked={!!closing} onChange={e=>change("closing_points",
+            e.target.checked ? {first:[0,0,0],second:[0,0,0]} : undefined)}/>指定起缝点</label>
+          {closing && (["first","second"] as const).map((side,i)=>{
+            const title=i===0?"第一边起缝点":"第二边起缝点";
+            return <div key={side}>
+              {capture && <button type="button" onClick={()=>capture({kind:"closing",receive:(edge,p)=>{
+                if (!candidates.includes(edge.source)) return;
+                const previous=feature[side] as Boundary;
+                setFeature({...feature,[side]:{...previous,source:edge.source,edge,side:undefined,
+                  support_point:previous.source===edge.source ? previous.support_point : undefined},
+                  closing_points:{...closing,[side]:p}});
+              }})}>拾取{title}</button>}
+              <div className="feature-grid">{(["X","Y","Z"] as const).map((axis,j)=>
+                <label key={axis}>{title} {axis} mm<input type="number" step="any" required
+                  value={closing[side][j]} onChange={event=>{const p:Point3=[...closing[side]];
+                    p[j]=event.target.valueAsNumber || 0; change("closing_points",{...closing,[side]:p});}}/></label>)}</div>
+            </div>;
+          })}
+        </fieldset>}
         {matching && <>
           {select("plane", "匹配带切割平面", planes, "YZ")}
           {dimension("offset", "匹配带切割偏移 mm", 5)}

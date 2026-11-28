@@ -198,5 +198,7 @@ def select_edge(shapes, point, tolerance, *, circular_rim=False):
         raise ValueError("拾取处靠近多条边，请在目标边中段重选。")
     _, identifier, body, edge = matches[0]
     reference = _reference_for_edge(identifier, body, edge)
+    _, on_edge, _ = edge.distance_to_with_closest_points(hit)
     return {"reference": reference.model_dump(mode="json"),
+            "point_on_edge": tuple(on_edge),
             "vertices": [tuple(position) for position in edge.positions(deflection=0.02)]}

@@ -986,6 +986,12 @@ it identifies a whole edge. Optional coupling_points are ordered pairs {first,se
 between 0 and 1 of each oriented boundary's arc length. Omit both end points, which are implicit.
 Each side's start tension is tension_first or tension_second. For varying tension use first_law or second_law
 with kind linear or smoothstep (S shaped) and end tension. All tensions are positive and at most 3.
+For a bridge between two closed edges, closing_points is an optional pair {first:[x,y,z],second:[x,y,z]}
+in model millimeters. For viewport picks use the exact point_on_edge from each snapshot instead of
+the approximate cursor point_mm. Otherwise use the coordinates supplied by the user.
+The pair locates the section at which the two loops start. Subsequent coupling fractions advance from
+those points. For cyclic tension use cosine_cycle and end, the value halfway around; returning to the
+seam restores the starting tension. Keep the other closing point when editing only one side.
 Preserve all other coupling points, orientation, continuity and support selections when tuning one value.
 For separate near-linear edges with an explicit maximum shape movement,
 surface_heal uses fixed, moving and maximum_displacement; fixed preserves the original reference.

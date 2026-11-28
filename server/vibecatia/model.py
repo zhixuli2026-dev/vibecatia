@@ -1,6 +1,6 @@
 """Persisted input for deterministic CAD rebuilds."""
 
-from math import hypot, prod
+from math import cos, hypot, pi, prod
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -1530,12 +1530,19 @@ class BlendCoupling(Record):
 
 
 class BlendTensionLaw(Record):
-    kind: Literal["linear", "smoothstep"]
+    kind: Literal["linear", "smoothstep", "cosine_cycle"]
     end: Annotated[FiniteFloat, Field(gt=0, le=3)]
 
     def at(self, fraction, start):
+        if self.kind == "cosine_cycle":
+            return start + (self.end - start) * (1 - cos(2 * pi * fraction)) / 2
         weight = fraction if self.kind == "linear" else fraction**2 * (3 - 2*fraction)
         return start + (self.end - start)*weight
+
+
+class BlendClosingPoints(Record):
+    first: Vector
+    second: Vector
 
 
 class SurfaceBlend(Record):
@@ -1543,6 +1550,7 @@ class SurfaceBlend(Record):
     id: Identifier
     first: BlendBoundary
     second: BlendBoundary
+    closing_points: BlendClosingPoints | None = Field(default=None, exclude_if=lambda value: value is None)
     tension_first: Annotated[FiniteFloat, Field(gt=0, le=3)] = 1
     tension_second: Annotated[FiniteFloat, Field(gt=0, le=3)] = 1
     first_law: BlendTensionLaw | None = Field(default=None, exclude_if=lambda value: value is None)

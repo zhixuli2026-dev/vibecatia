@@ -830,7 +830,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 reference.setdefault("point_mm", item.point)
             elif item.kind == "edge":
                 hit = geometry_request(part.project_id, document, pick_edge, item.point, item.tolerance, item.source)
-                reference = {"reference": hit["reference"], "point_mm": item.point}
+                reference = {"reference": hit["reference"], "point_mm": item.point, "point_on_edge": hit["point_on_edge"]}
             else:
                 hit = geometry_request(part.project_id, document, pick_vertex, item.point, item.tolerance, item.source)
                 reference = {"source": hit["source"], "coordinates": hit["coordinates"]}

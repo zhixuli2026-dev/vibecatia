@@ -26,7 +26,7 @@
 
 分叉手柄、局部半锐折痕和 STEP 曲面转换见 [0015 分支细分控制笼](decisions/0015-branched-subdivision.md)。
 
-桥接面的弧长位置、对应截面及变张力见 [0016 桥接截面对应](decisions/0016-blend-correspondence.md)。
+桥接面的弧长位置、对应截面及变张力见 [0016 桥接截面对应](decisions/0016-blend-correspondence.md)，闭合边起缝、周期张力及中性文件回读见 [0017 闭合桥接](decisions/0017-closed-blend-seams.md)。
 
 ## 变更如何入档
 

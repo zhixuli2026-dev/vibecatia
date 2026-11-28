@@ -396,6 +396,134 @@ test("E74D real conversation tunes one coupling station while preserving both G2
     first.measurements.coupled_blends[bridge].stations[1].section_mm[16][1],2);
 });
 
+async function eccentricCollars(page:Page) {
+  await enter(page);
+  const id=await part(page,"E74 偏心接管");
+  const a=await curve(page,[[10,0,0],[10,0,5]]);
+  const lower=await command(page,"surface_revolve",async()=>{await option(page,"截面曲线",a);});
+  const b=await curve(page,[[10,0,15],[10,0,20]]);
+  const upper=await command(page,"surface_revolve",async()=>{
+    await option(page,"截面曲线",b); await fill(page,"轴原点 X mm",2);
+  });
+  const saved=await save(page,id,1);
+  return {id,lower,upper,saved};
+}
+
+async function collarBoundaries(page:Page,lower:string,upper:string) {
+  await option(page,"第一边来源",lower);await option(page,"第一边定位","z_max");
+  await option(page,"第二边来源",upper);await option(page,"第二边定位","z_min");
+  await option(page,"第一边连续性","g2");await option(page,"第二边连续性","g2");
+}
+
+async function pickCollarRim(page:Page,viewport:string,size:number[],x:number,z:number,radius:number) {
+  const view=label(page,viewport);
+  await expect(view).toHaveAttribute("aria-busy","false");
+  const {width,height}=(await view.boundingBox())!;
+  const tangent=Math.tan(19*Math.PI/180);
+  const distance=Math.hypot(...size)/2/Math.sin(Math.atan(tangent*Math.min(1,width/height)))*1.15;
+  const scale=height/(2*tangent*(distance-radius));
+  // Click the visible collar just inside its silhouette so the ray hits the rendered face.
+  const inside=z===5 ? z-.16 : z+.16;
+  await view.click({position:{x:width/2+x*scale,y:height/2-(inside-10)*scale}});
+}
+
+test("E74E picks closing points on both 3D rims, diagnoses a misplaced point and delivers a sewn periodic collar",async({page,request})=>{
+  test.setTimeout(300_000);
+  const {id,lower,upper,saved}=await eccentricCollars(page);
+  const bridge=await command(page,"surface_blend",async()=>{
+    await collarBoundaries(page,lower,upper);
+    await label(page,"指定起缝点").check();
+    for (const [title,x,z,r] of [["第一边",0,5,10],["第二边",2,15,8]] as const) {
+      await button(page,"拾取"+title+"起缝点").click();
+      await button(page,"前视").click();
+      const selected=page.waitForResponse(r=>r.url().endsWith("/selection/edge"),{timeout:6000});
+      await pickCollarRim(page,"曲面选取三维视口",saved.measurements.size,x,z,r);
+      const reply=await selected; expect(reply.ok(),await reply.text()).toBe(true);
+      await expect(label(page,title+"定位")).toHaveValue("picked");
+      close(Number(await label(page,title+"起缝点 Z mm").inputValue()),z);
+    }
+    await option(page,"第一边张力规律","cosine_cycle"); await fill(page,"第一边半周张力",.7);
+  },true);
+  const first=await save(page,id,2);
+  const value=first.document.features.at(-1);
+  expect(value.first.edge.source).toBe(lower);expect(value.second.edge.source).toBe(upper);
+  const report=first.measurements.coupled_blends[bridge];
+  expect(report.periodic).toBe(true);expect(report.stations).toHaveLength(1);
+  expect(Math.hypot(...value.closing_points.first.slice(0,2))).toBeCloseTo(10,5);
+  await button(page,"定位截面 起缝").click();
+  await edit(page,bridge,async()=>{await fill(page,"第二边起缝点 Z mm",17);});
+  await button(page,"预览").click();await expect(page.getByRole("alert")).toContainText("不在所选闭合边");
+  await edit(page,bridge,async()=>{await fill(page,"第二边起缝点 Z mm",15);});
+  await command(page,"surface_join",async()=>{
+    await option(page,"曲面 1",lower); await option(page,"曲面 2",bridge);
+    await button(page,"添加曲面").click(); await option(page,"曲面 3",upper);
+    await fill(page,"缝合容差 mm",.001);
+  });
+  await save(page,id,3);
+  const step=await request.get(`/api/projects/${id}/revisions/3/export/step`,{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(step.ok()).toBe(true);expect(await step.text()).toContain("OPEN_SHELL");
+});
+
+test("E74F real conversation moves one closing point of an eccentric G2 collar and preserves the other point",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const {id,lower,upper}=await eccentricCollars(page);
+  const bridge=await command(page,"surface_blend",async()=>{await collarBoundaries(page,lower,upper);},true);
+  const baseline=await save(page,id,2);
+  await page.locator(".feature-list").getByText(bridge,{exact:true}).click();
+  await button(page,"设计对话").click();
+  async function say(prompt:string,n:number) {
+    await label(page,"校验通过后直接保存").check();
+    await label(page,"设计要求").fill(prompt); await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:130_000});
+    return revision(request,id,n);
+  }
+  const first=await say("在选中的闭合接管桥接上指定起缝。第一边在 (0,10,5) mm，第二边在 (2,8,15) mm，把这两个点对齐。保留两端的 G2 支撑和可见输出。",3);
+  const second=await say("沿用刚才的接管，只把第二边起缝点移到 (10,0,15) mm。其余设置保持。",4);
+  const feature=first.document.features.at(-1);
+  expect(feature.closing_points).toEqual({first:[0,10,5],second:[2,8,15]});
+  expect(second.document.features.at(-1)).toEqual({...feature,closing_points:{first:[0,10,5],second:[10,0,15]}});
+  expect(second.document.outputs).toEqual(baseline.document.outputs);
+  expect(second.document.features.slice(0,-1)).toEqual(baseline.document.features.slice(0,-1));
+  const seam=second.measurements.coupled_blends[bridge].stations[0].section_mm;
+  for (const [i,p] of [[0,[0,10,5]],[16,[10,0,15]]] as const) p.forEach((v,k)=>close(seam[i][k],v));
+});
+
+test("E74G creates a closed G2 bridge in conversation using both snapped 3D picks as its seam",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(240_000);
+  const {id,lower,upper,saved}=await eccentricCollars(page);
+  await button(page,"设计对话").click();
+  await button(page,"前视").click();await button(page,"拾取边").click();
+  const chips=label(page,"本轮参考几何").getByRole("button",{name:/^移除 边/});
+  await pickCollarRim(page,"设计三维视口",saved.measurements.size,0,5,10);
+  await expect(chips).toHaveCount(1);
+  await pickCollarRim(page,"设计三维视口",saved.measurements.size,2,15,8);
+  await expect(chips).toHaveCount(2);
+  await label(page,"校验通过后直接保存").check();
+  const submitted=page.waitForResponse(r=>r.request().method()==="POST" && /\/api\/design\/threads\/[a-f0-9-]+\/turns$/.test(r.url()));
+  await label(page,"设计要求").fill("在我点的两条圆边之间新建一个 G2 闭合桥接，命名为 collar。两个实际点击的位置就是两端的起缝点。保留两张支撑面可见。");
+  await button(page,"发送").click();
+  const turn=await (await submitted).json();
+  const picks=turn.context.part.selections;
+  expect(picks.map((p:{reference:{source:string}})=>p.reference.source)).toEqual([lower,upper]);
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 2",{timeout:130_000});
+  const built=await revision(request,id,2);
+  const feature=built.document.features.at(-1);
+  expect(feature).toMatchObject({kind:"surface_blend",id:"collar",first:{edge:picks[0].reference,continuity:"g2"},
+    second:{edge:picks[1].reference,continuity:"g2"}});
+  expect(built.document.outputs.sort()).toEqual([lower,upper,"collar"].sort());
+  const section=built.measurements.coupled_blends.collar.stations[0].section_mm;
+  for (const [i,end] of ["first","second"].entries()){
+    const p=picks[i].point_on_edge;
+    expect(Math.abs(picks[i].point_mm[2]-p[2])).toBeGreaterThan(.04);
+    for (let k=0;k<3;k++) {
+      expect(feature.closing_points[end][k]).toBeCloseTo(p[k],5);
+      expect(section[i*16][k]).toBeCloseTo(p[k],5);
+    }
+  }
+});
+
 test("E53 distinguishes G2 from G3 and constructs a measured G3 bridge to two exact edges", async ({ page }) => {
   await enter(page);
   const id = await part(page, "E53 曲率变化率");

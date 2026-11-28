@@ -8,6 +8,7 @@ import numpy as np
 from OCP.BRep import BRep_Tool
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
 from OCP.BRepLib import BRepLib
+from OCP.GCPnts import GCPnts_AbscissaPoint
 from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
 from OCP.GeomLProp import GeomLProp_SLProps
 from OCP.gp import gp_Dir, gp_Pnt, gp_Vec
@@ -92,6 +93,11 @@ def _closest(edge, point):
     return gap, partner
 
 
+def boundary_length(edge):
+    curve = edge.geom_adaptor()
+    return GCPnts_AbscissaPoint.Length_s(curve, curve.FirstParameter(), curve.LastParameter(), 1e-10)
+
+
 def _pair_samples(short, long, tolerance):
     # A short edge may cover only one interval of a longer edge. Verify the
     # complete shorter interval and retain its geometry for the overlay.
@@ -106,7 +112,7 @@ def _pair_samples(short, long, tolerance):
         if gap > tolerance:
             return None
         samples.append((point, partner, gap, fraction))
-    if abs(short.length - long.length) <= tolerance * 2:
+    if abs(boundary_length(short) - boundary_length(long)) <= tolerance * 2:
         if any(_closest(short, long.position_at(fraction))[0] > tolerance for fraction in (0, 0.25, 0.5, 0.75, 1)):
             return None
     return samples
@@ -197,7 +203,7 @@ def _gradient_difference(first, second, point, partner, tangent):
 def _connection(first, second, request):
     left, short = first
     right, long = second
-    if short.length > long.length:
+    if boundary_length(short) > boundary_length(long):
         left, short, right, long = right, long, left, short
     samples = _pair_samples(short, long, request.position_tolerance)
     if samples is None:
@@ -260,7 +266,7 @@ def _connection(first, second, request):
         return None
     angle, angle_at = maximum(2, open_edge=True)
     result = {"gap_mm": gap, "gap_at": gap_at, "angle_deg": angle, "angle_at": angle_at,
-              "length_mm": short.length, "points": [row[0] for row in measured], "sample_count": len(diagnostics)}
+              "length_mm": boundary_length(short), "points": [row[0] for row in measured], "sample_count": len(diagnostics)}
     if request.curvature_tolerance is not None:
         curvature, at = maximum(3, open_edge=True)
         result.update(curvature_difference_per_mm=curvature, curvature_at=at)
