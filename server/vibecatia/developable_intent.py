@@ -37,11 +37,40 @@ def _explicit_pattern_creation(request):
         return False
     return bool(
         re.search(
-            r"(?:生成|制作|创建|做)(?:一[张个份])?[^。！？；;\n]{0,24}(?:下料|展开图|展开轮廓)|"
+            r"(?<![导输])出(?:一[张份])?(?:二维)?(?:展开|下料)|(?:生成|制作|创建|做)(?:一[张个份])?[^。！？；;\n]{0,24}(?:下料|展开图|展开轮廓)|"
             r"\b(?:create|generate|make|produce)\b[^.!?;\n]{0,50}\b(?:flat pattern|cutting pattern|cutting blank)\b",
             text,
         )
     )
+
+
+def _seam_reference(request):
+    """Return the user's literal witness or request to bind the current material pick."""
+    number = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+    triple = rf"[（(]\s*({number})\s*[,，]\s*({number})\s*[,，]\s*({number})\s*[)）]"
+    locations = re.findall(
+        r"(?:经过|穿过|通过|见证点|切缝位置(?:为|是)?|through)\s*(?:点|point)?\s*"
+        + triple
+        + r"(?:\s*(mm|毫米|cm|厘米|inch|英寸))?",
+        request,
+        re.IGNORECASE,
+    )
+    clauses = re.split(r"[。！？；;.!?\n]", request.casefold())
+    picked = any(
+        re.search(r"切缝|开缝|seam|slit", clause)
+        and re.search(
+            r"(?:点选|拾取|点击|点中|选中)(?:的|过的)?(?:面内)?(?:位置|点)|我(?:刚才)?点的(?:这个)?(?:位置|点)|"
+            r"(?:picked|clicked|selected) (?:point|location|position)",
+            clause,
+        )
+        for clause in clauses
+    )
+    literal = None
+    if len(locations) == 1:
+        x, y, z, unit = locations[0]
+        factor = {"cm": 10, "厘米": 10, "inch": 25.4, "英寸": 25.4}.get(unit.lower(), 1)
+        literal = tuple(float(n) * factor for n in (x, y, z))
+    return literal, picked, len(locations) > 1 or (literal is not None and picked)
 
 
 def pattern_plan(service, draft, request, selection, context, feedback):
@@ -238,8 +267,22 @@ def pattern_plan(service, draft, request, selection, context, feedback):
         return Plan(action="clarify", message=choice.message)
     seam_point = getattr(choice, "seam_point_mm", None)
     seam_pick = getattr(choice, "seam_at_pick", False)
+    if wants_seam:
+        literal, picked_witness, ambiguous = _seam_reference(request)
+        if ambiguous:
+            return Plan(action="clarify", message="请指定要作为切缝的一个见证点。")
+        if literal is not None:
+            seam_point, seam_pick = literal, False
+        elif picked_witness:
+            seam_point, seam_pick = None, True
     if seam_pick:
-        if seam_point is not None or len(eligible) != 1:
+        if len(eligible) != 1 or (
+            seam_point is not None
+            and any(
+                abs(a - b) > 0.001
+                for a, b in zip(seam_point, eligible[0]["point_mm"], strict=True)
+            )
+        ):
             return Plan(
                 action="clarify",
                 message="请只指定一个切缝位置，或给出板面上一点的 XYZ 毫米坐标。",

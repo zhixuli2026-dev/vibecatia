@@ -311,6 +311,20 @@ def test_double_curvature_is_rejected_even_for_a_bilinear_spline():
         cut_pattern(patch, 0.01)
 
 
+def test_seam_uses_the_literal_material_coordinate_or_the_actual_picked_witness():
+    from vibecatia.developable_intent import _seam_reference
+
+    assert _seam_reference(
+        "以我刚才在视口点击的位置所在的母线作切缝，轮廓公差 0.005 mm。"
+    ) == (None, True, False)
+    assert _seam_reference("将切缝移动到经过点 (0,2,1.6) cm 的母线。") == (
+        (0.0, 20.0, 16.0),
+        False,
+        False,
+    )
+    assert _seam_reference("切缝经过点 (0,20,16) 或经过点 (20,0,16)。")[2]
+
+
 def test_continuing_a_picked_imported_face_preserves_the_source_and_the_original_witness():
     from types import SimpleNamespace
 
