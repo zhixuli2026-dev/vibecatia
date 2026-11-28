@@ -1106,7 +1106,10 @@ test("E74W real conversation carries a picked drilled STEP face through two cutt
   const id2=pattern.id;
   await label(page,"设计要求").fill("沿用刚才有两个孔的那张展开下料图，只把轮廓公差收紧到 0.003 mm。");
   await button(page,"发送").click();
-  await expect(designTurns(page).last()).toContainText("已保存 · 修订 3",{timeout:135_000});
+  await expect(designTurns(page).last().getByRole("button",{name:"确认并保存",exact:true})).toBeVisible({timeout:135_000});
+  expect((await revision(request,id,2)).document.features.at(-1)).toEqual(pattern);
+  await designTurns(page).last().getByRole("button",{name:"确认并保存",exact:true}).click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 3",{timeout:35_000});
   const next=await revision(request,id,3), a=first.measurements.developed_faces[id2], b=next.measurements.developed_faces[id2];
   expect(next.document.features.at(-1)).toEqual({...pattern,flat_tolerance_mm:.003});
   checkDrilledBlank(a); checkDrilledBlank(b);
