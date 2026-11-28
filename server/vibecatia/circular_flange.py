@@ -20,7 +20,7 @@ def _neighbors(source, edge):
     ]
 
 
-def _stock(attachment, shapes, reverse):
+def _stock(attachment, shapes, reverse, formed_only):
     if isinstance(attachment, model.FlangePickedRim):
         source = shapes[attachment.edge.source]
         edge = resolve_edge(source, attachment.edge)
@@ -59,13 +59,16 @@ def _stock(attachment, shapes, reverse):
     normal = skin.normal_at()
     t = (center - other.arc_center).dot(normal)
     _positive(t, "源板厚度")
-    prism = bd.Solid.extrude(skin, -normal * t)
-    common = source.intersect(prism)
-    shared = sum(s.volume for s in common.solids()) if common else 0
-    if max(abs(source.volume - shared), abs(prism.volume - shared)) > max(
-        1e-5, source.volume * 1e-8
-    ):
-        raise ValueError("源件厚度不均或含盲孔台阶，不能按整张等厚平板生成毛坯。")
+    if not formed_only:
+        prism = bd.Solid.extrude(skin, -normal * t)
+        common = source.intersect(prism)
+        shared = sum(s.volume for s in common.solids()) if common else 0
+        if max(abs(source.volume - shared), abs(prism.volume - shared)) > max(
+            1e-5, source.volume * 1e-8
+        ):
+            raise ValueError(
+                "源件厚度不均或含台阶，请关闭等体积毛坯估算以仅生成成形件。"
+            )
     outside = any(e.is_same(edge) for e in skin.outer_wire().edges())
     radial = (edge.position_at(0) - center).normalized()
     return (
@@ -107,16 +110,22 @@ def _wire_data(wire, minimum):
 
 def build(feature, shapes, dim):
     angle = dim(feature.angle, ANGLE)
-    if not 0 < abs(angle) < 180:
-        raise ValueError("翻边角度的绝对值须在 0° 与 180° 之间。")
+    if not 0 < abs(angle) <= 180:
+        raise ValueError("翻边角度绝对值须大于 0° 且至多为 180°。")
     bend = _positive(dim(feature.inside_radius), "翻边内弯半径")
-    leg = _positive(dim(feature.straight_length), "切点后直边长度")
-    source, skin, plane, r, t, side = _stock(feature.attachment, shapes, angle < 0)
-    if side < 0 and r <= bend + t:
+    leg = dim(feature.straight_length)
+    if leg < 0 or 0 < leg <= TOLERANCE:
+        raise ValueError("直边长度可取零，正长度须大于建模容差。")
+    if feature.formed_only and feature.unfolded:
+        raise ValueError("显示平板需要启用等体积毛坯估算。")
+    theta = radians(abs(angle))
+    source, skin, plane, r, t, side = _stock(
+        feature.attachment, shapes, angle < 0, feature.formed_only
+    )
+    if side < 0 and r - (bend + t) * sin(min(theta, pi / 2)) <= TOLERANCE:
         raise ValueError("孔口过小，翻边截面会越过中心轴。")
     normal, radial, center = plane.z_dir, plane.x_dir, plane.origin
     start = center + radial * r
-    theta = radians(abs(angle))
     tangent = radial * (side * cos(theta)) + normal * sin(theta)
 
     def at(radius, phi):
@@ -139,9 +148,9 @@ def build(feature, shapes, dim):
     contour = bd.Wire(
         [
             arcs[0],
-            bd.Edge.make_line(inner, end1),
+            *([bd.Edge.make_line(inner, end1)] if leg else []),
             bd.Edge.make_line(end1, end2),
-            bd.Edge.make_line(end2, outer),
+            *([bd.Edge.make_line(end2, outer)] if leg else []),
             arcs[1].reversed(),
             bd.Edge.make_line(at(bend + t, 0), start),
         ]
@@ -155,9 +164,13 @@ def build(feature, shapes, dim):
         or abs(formed.volume - source.volume - add.volume) > tolerance
     ):
         raise ValueError("翻边与源板的其他区域相交。")
+    if feature.formed_only:
+        return formed, None
     square = r * r + side * add.volume / (pi * t)
     if square <= TOLERANCE * TOLERANCE:
-        raise ValueError("孔口材料不足以生成正半径的等体积毛坯，请缩短翻边。")
+        raise ValueError(
+            "孔口材料不足以生成正半径的等体积毛坯，请缩短翻边，或关闭毛坯估算以仅生成成形件。"
+        )
     raw = sqrt(square)
     outer_wire, inner_wire = [
         bd.Wire.make_circle(rad, plane) for rad in (max(raw, r), min(raw, r))

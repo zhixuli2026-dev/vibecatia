@@ -1363,7 +1363,7 @@ neutral layer. For a full revolution specify seam_angle; ask where to open it if
 partial sweep use sweep_angle and omit seam_angle. unfolded selects the flat solid. Deliver a conical_hopper's
 cutting DXF and STEP in the same way as a rolled_wall.
 For a curved flange formed up or down on a FULL circular edge of an existing uniform flat sheet, replace the
-visible source with a circular_flange feature. Set attachment {kind:"edge",edge:<complete picked reference>},
+visible source with a circular_flange feature. Set formed_only true when requested to keep the formed part without a stock estimate, and then omit the cutting DXF. Set attachment {kind:"edge",edge:<complete picked reference>},
 or {kind:"face",face:<planar reference>,boundary:"outer"|"inner"} if a unique full circular rim exists on
 the selected boundary. A negative angle bends away from the selected face. Set inside_radius, signed angle
 and straight_length (length after the bend's tangency). Keep the attachment across edits. Return the

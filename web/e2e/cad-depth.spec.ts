@@ -1010,6 +1010,113 @@ test("E78I real dialogue understands the order of two picked shaft rims and rese
   for(const n of [1,2]) await expect(page.locator(".viewport-marks").getByText("边 "+n,{exact:true})).toBeVisible();
 });
 
+function circularFlangeStock(inside:boolean){
+  const profiles=inside?[{kind:"rectangle",width:100,height:90}]:[{kind:"circle",diameter:60}];
+  const tiny={kind:"circle",diameter:4,center:inside?[40,10]:[8,4]};
+  const openings=inside?[{kind:"circle",diameter:60},tiny]:[tiny];
+  return {features:[{kind:"sketch",id:"outline",profiles,openings},{kind:"extrude",id:"plate",sketch:"outline",distance:2}],outputs:["plate"]};
+}
+
+function flangeRadius(side:number,leg:number){
+  const extra=30*8*Math.PI/2+side*98/3+2*leg*(30+side*4);
+  return Math.sqrt(900+side*extra);
+}
+
+function checkFlangeFile(bytes:Buffer,inside:boolean,leg:number){
+  const entities=dxfEntities(bytes.toString("utf8"));expect(entities).toHaveLength(inside?3:2);
+  const radii:number[]=[];
+  for(const {type,attrs} of entities){
+    expect(type).toBe("LWPOLYLINE");expect(attrs["8"][0]).toBe("CUT");expect(Number(attrs["70"][0])&1).toBe(1);
+    if(attrs["10"].length===2){
+      expect(attrs["42"].map(n=>Math.abs(Number(n)))).toEqual([1,1]);
+      radii.push(Math.hypot(Number(attrs["10"][0])-Number(attrs["10"][1]),Number(attrs["20"][0])-Number(attrs["20"][1]))/2);
+    }
+  }
+  const stock=flangeRadius(inside?-1:1,leg);
+  radii.sort((a,b)=>a-b);expect(radii[0]).toBeCloseTo(2,5);expect(radii[1]).toBeCloseTo(stock,5);
+  expect(entities[0].attrs["1000"]).toEqual(["circular_flange","constant_thickness_volume",inside?"inner":"outer"]);
+  const change=(inside?26:34)/stock-1;expect(Number(entities[0].attrs["1040"][1])).toBeCloseTo(change,6);
+}
+
+async function clickFlangeRim(page:Page,inside:boolean,viewTitle:string){
+  const canvas=label(page,viewTitle);
+  await expect(canvas).toHaveAttribute("aria-busy","false");await button(page,"俯视").click();
+  if(viewTitle==="设计三维视口")await button(page,"拾取边").click();
+  const {width,height}=(await canvas.boundingBox())!;
+  const t=Math.tan(19*Math.PI/180), diagonal=Math.hypot(inside?100:60,inside?90:60,2);
+  const camera=diagonal/2/Math.sin(Math.atan(t*Math.min(1,width/height)))*1.15;
+  const pixels=(inside?30.12:29.88)*height/(2*t*(camera-1)*Math.SQRT2);
+  await canvas.click({position:{x:width/2+pixels,y:height/2+pixels}});
+}
+
+test("E78J turns a picked outer rim through a toroidal bend and delivers the old and updated volume-equivalent blanks",async({page,request})=>{
+  test.setTimeout(220_000);const {project,root}=await seed(request,"外圆翻边",circularFlangeStock(false));
+  await open(page,project.id,"零件");await button(page,"零件").click();await button(page,"更多特征").click();
+  await label(page,"特征类型").selectOption("circular_flange");await button(page,"在三维中选翻边圆边").click();
+  const hit=page.waitForResponse(r=>r.url().endsWith("/selection/edge"));await clickFlangeRim(page,false,"翻边圆边选取视口");
+  const ref=(await (await hit).json()).reference;await expect(page.getByText("已绑定实体圆边 · plate",{exact:true})).toBeVisible();
+  await button(page,"应用特征").click();const first=await save(page,project.id,2),name=first.document.outputs[0];
+  expect(first.document.features.at(-1).attachment.edge).toEqual(ref);expect(first.measurements.size[2]).toBeCloseTo(15,5);
+  async function cut(leg:number,rev:number){
+    const d=page.waitForEvent("download");await button(page,"下载展开 DXF").click();const file=await d;
+    expect(file.suggestedFilename()).toBe(name+"-r"+rev+".dxf");checkFlangeFile(await readFile((await file.path())!),false,leg);
+  }
+  await cut(10,2);await button(page,"编辑特征").click();await label(page,"切点后直边长度 mm").fill("15");
+  await button(page,"应用特征").click();const next=await save(page,project.id,3);
+  expect(next.document.features.at(-1).attachment.edge).toEqual(ref);expect(next.measurements.size[2]).toBeCloseTo(20,5);await cut(15,3);
+  const headers={Authorization:"Bearer "+requireTestDeployment()};
+  for(const rev of [2,3]){const step=await request.get(root+"/revisions/"+rev+"/export/step",{headers});expect(step.ok()).toBe(true);
+    const bytes=await step.text();expect(bytes.match(/= TOROIDAL_SURFACE/g)).toHaveLength(2);
+    const points=stepVertices(bytes);for(const r of [33,35])expect(points.some(p=>Math.abs(Math.hypot(p[0],p[1])-r)<1e-5 && Math.abs(p[2]-(rev===2?15:20))<1e-5)).toBe(true);
+  }
+  await button(page,"编辑特征").click();await label(page,"显示等体积平板毛坯").check();await button(page,"应用特征").click();
+  const flat=await save(page,project.id,4);expect(flat.measurements.volume).toBeCloseTo(next.measurements.volume,4);expect(flat.measurements.size[2]).toBeCloseTo(2,6);
+  const old=await request.get(root+"/revisions/2/sheet-metal/"+name+"/flat.dxf",{headers});checkFlangeFile(await old.body(),false,10);
+});
+
+test("E78K real conversation flanges the selected hole, preserves its companion hole and changes the straight length",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires a live model");test.setTimeout(250_000);
+  const {project,root}=await seed(request,"内孔翻边",circularFlangeStock(true));await open(page,project.id,"零件");await button(page,"设计对话").click();
+  await clickFlangeRim(page,true,"设计三维视口");await expect(label(page,"本轮参考几何")).toContainText("边");
+  async function ask(prompt:string,rev:number){
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+rev,{timeout:110_000});return data(request,root+"/revisions/"+rev);
+  }
+  const submitted=page.waitForResponse(r=>r.request().method()==="POST" && /\/design\/threads\/[a-f0-9-]+\/turns$/.test(r.url()));
+  const first=await ask("沿我选中的这个整圈孔口向上翻边90度，用这条实际选边作关联，特征 ID 用 collar。内弯半径3毫米，切点后的直边长度4毫米，保留板上另一个小孔，最后只显示加工好的整块板。请交付成形 STEP 和按等厚体积估算的下料 DXF。",2);
+  const edge=(await (await submitted).json()).context.part.selections[0].reference;
+  const feature=first.document.features.at(-1);expect(feature).toMatchObject({id:"collar",kind:"circular_flange",attachment:{kind:"edge",edge}});
+  expect(first.document.outputs).toEqual(["collar"]);
+  const next=await ask("把刚才孔口翻边在切点后的直边长度改为6毫米，沿用原先选的孔口和内弯半径，保留另一小孔。交付这版成形 STEP 和下料 DXF。",3);
+  expect(next.document.features.at(-1)).toEqual({...feature,straight_length:6});
+  for(const [i,leg] of [4,6].entries()){
+    const turn=designTurns(page).nth(i),d=page.waitForEvent("download");
+    await turn.getByRole("button",{name:"下载 collar 展开 DXF",exact:true}).click();const file=await d;
+    expect(file.suggestedFilename()).toBe("collar-r"+(i+2)+".dxf");checkFlangeFile(await readFile((await file.path())!),true,leg);
+    const step=turn.getByRole("button",{name:"下载 STEP",exact:true});await expect(step).toBeEnabled({timeout:60_000});
+    const deliver=page.waitForEvent("download");await step.click();const bytes=await readFile((await (await deliver).path())!,"utf8");
+    const points=stepVertices(bytes);expect(bytes.match(/= TOROIDAL_SURFACE/g)).toHaveLength(2);
+    for(const r of [25,27])expect(points.some(p=>Math.abs(Math.hypot(p[0],p[1])-r)<1e-5 && Math.abs(p[2]-5-leg)<1e-5)).toBe(true);
+  }
+});
+
+test("E78L keeps a long formed collar when no positive constant-volume blank fits the hole",async({page,request})=>{
+  test.setTimeout(160_000);const doc=circularFlangeStock(true);doc.features[0].openings!.pop();
+  const {project,root}=await seed(request,"孔口毛坯极限",doc);await open(page,project.id,"零件");await button(page,"零件").click();
+  await button(page,"更多特征").click();await label(page,"特征类型").selectOption("circular_flange");
+  await page.getByRole("combobox",{name:"板面边界"}).selectOption("inner");await label(page,"切点后直边长度 mm").fill("18");
+  await button(page,"应用特征").click();await button(page,"预览").click();await expect(button(page,"预览")).toBeEnabled({timeout:80_000});
+  await expect(page.getByRole("alert")).toContainText("孔口材料不足");expect((await data(request,root)).current_revision).toBe(1);
+  await button(page,"编辑特征").click();await label(page,"估算等体积毛坯").uncheck();await expect(label(page,"显示等体积平板毛坯")).toBeDisabled();
+  await button(page,"应用特征").click();const formed=await save(page,project.id,2),name=formed.document.outputs[0];
+  expect(formed.document.features.at(-1).formed_only).toBe(true);expect(formed.measurements.sheet_metal?.[name]).toBeUndefined();
+  expect(formed.measurements.size[2]).toBeCloseTo(23,5);
+  const headers={Authorization:"Bearer "+requireTestDeployment()};
+  const step=await request.get(root+"/revisions/2/export/step",{headers});expect(step.ok()).toBe(true);
+  expect((await step.text()).match(/= TOROIDAL_SURFACE/g)).toHaveLength(2);
+  const noCut=await request.get(root+"/revisions/2/sheet-metal/"+name+"/flat.dxf",{headers});expect(noCut.ok()).toBe(false);
+});
+
 test("E78 recognizes a neutral three-wall sheet, opens one bend, drills a wall and refolds it", async ({ page }) => {
   await enter(page);
   async function upload(name: string) {

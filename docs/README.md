@@ -40,7 +40,7 @@
 
 开放可展板的平面轮廓、长度公差、下料文件及图纸关联见 [0023 可展板下料](decisions/0023-developed-cutting-patterns.md)。
 
-圆柱卷壁的中性层长度、平板实体与修订交付见 [0024 卷壁下料](decisions/0024-rolled-wall-blanks.md)。锥形料斗的料口、法向厚度与圆弧交付见 [0025 锥形料斗展开](decisions/0025-conical-hopper-patterns.md)。
+圆柱卷壁的中性层长度、平板实体与修订交付见 [0024 卷壁下料](decisions/0024-rolled-wall-blanks.md)。锥形料斗的料口、法向厚度与圆弧交付见 [0025 锥形料斗展开](decisions/0025-conical-hopper-patterns.md)。圆周翻边的成形、等体积毛坯和材料适用范围见 [0026 圆周翻边](decisions/0026-circular-flange-stock.md)。
 
 ## 变更如何入档
 

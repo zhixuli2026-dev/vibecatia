@@ -1,11 +1,12 @@
-from math import cos, pi, radians, sin, sqrt
+from math import atan, cos, hypot, pi, radians, sin, sqrt
 
 import build123d as bd
 import ezdxf
 import pytest
 from OCP.BRepAdaptor import BRepAdaptor_Surface
+from vibecatia.circular_flange import build as build_flange
 from vibecatia.geometry import GeometryError, rebuild
-from vibecatia.model import Document
+from vibecatia.model import CircularFlange, Document
 from vibecatia.sheet_metal import export_flat
 
 
@@ -36,6 +37,7 @@ def built(
     leg=10,
     unfolded=False,
     sources=None,
+    formed_only=False,
 ):
     boundary = "inner" if inside else "outer"
     face = {"source": "plate", "side": "+Z"}
@@ -61,6 +63,7 @@ def built(
         "inside_radius": 3,
         "straight_length": leg,
         "unfolded": unfolded,
+        "formed_only": formed_only,
     }
     return rebuild(
         Document.model_validate(
@@ -161,6 +164,115 @@ def test_failures_and_single_rim_face_shortcut():
     with pytest.raises(GeometryError, match="不唯一"):
         built(True, True)
     with pytest.raises(GeometryError, match="角度"):
-        built(angle=180)
+        built(angle=181)
     with pytest.raises(GeometryError, match="孔口材料不足"):
         built(True, leg=100)
+    formed = built(True, leg=100, formed_only=True)
+    assert formed.shape.is_valid and not formed.flat_profiles
+    with pytest.raises(GeometryError, match="启用等体积"):
+        built(True, unfolded=True, formed_only=True)
+    assert built(angle=180, leg=0).shape.is_valid
+    with pytest.raises(GeometryError, match="直边长度"):
+        built(leg=-1)
+
+
+def test_blind_pocket_is_kept_on_a_formed_only_part():
+    sources = [
+        sketch(),
+        {"kind": "extrude", "id": "stock", "sketch": "outline", "distance": 2},
+        {
+            "kind": "sketch",
+            "id": "bore",
+            "offset": 1,
+            "profiles": [{"kind": "circle", "diameter": 4, "center": [8, 4]}],
+        },
+        {"kind": "extrude", "id": "tool", "sketch": "bore", "distance": 2},
+        {
+            "kind": "boolean",
+            "id": "plate",
+            "base": "stock",
+            "tool": "tool",
+            "operation": "cut",
+        },
+    ]
+    with pytest.raises(GeometryError, match="源件厚度不均"):
+        built(sources=sources)
+    product = built(sources=sources, formed_only=True)
+    assert not product.flat_profiles and len(product.shape.solids()) == 1
+    solid = product.shape.solids()[0]
+    assert solid.is_inside((8, 4, 0.5)) and not solid.is_inside((8, 4, 1.5))
+
+
+def test_semicircular_slot_survives_other_hole_flanging_as_exact_arcs(tmp_path):
+    hole = bd.Face(bd.Wire.make_circle(30))
+    slot = bd.SlotOverall(12, 4).faces()[0].translate((40, 0, 0))
+    cap = bd.Face.make_rect(100, 90).cut(hole).cut(slot)
+    stock = bd.Solid.extrude(cap, (0, 0, 2))
+    feature = CircularFlange.model_validate(
+        {
+            "kind": "circular_flange",
+            "id": "lip",
+            "attachment": {
+                "kind": "edge",
+                "edge": {
+                    "source": "stock",
+                    "samples": [
+                        [30 * cos(radians(a)), 30 * sin(radians(a)), 2]
+                        for a in (0, 30, 80)
+                    ],
+                },
+            },
+            "inside_radius": 3,
+            "straight_length": 4,
+        }
+    )
+    _, profile = build_flange(feature, {"stock": stock}, lambda value, *_: value)
+    path = tmp_path / "slotted.dxf"
+    export_flat(profile, path)
+    loops = list(ezdxf.readfile(path).modelspace())
+    (loop,) = [item for item in loops if len(item) == 4 and item.has_arc]
+    vertices = list(loop.get_points("xyb"))
+    area = 0
+    for (x, y, b), (xx, yy, _) in zip(vertices, vertices[1:] + vertices[:1]):
+        area += (x * yy - y * xx) / 2
+        if b:
+            rad = hypot(xx - x, yy - y) * (1 + b * b) / (4 * abs(b))
+            assert rad == pytest.approx(2)
+            angle = 4 * atan(b)
+            area += rad * rad * (angle - sin(angle)) / 2
+    assert abs(area) == pytest.approx(32 + 4 * pi)
+
+
+def test_oblique_stock_bend_and_small_hole_with_shallow_angle():
+    plane = bd.Plane(origin=(3, 5, 7), x_dir=(1, 1, 0), z_dir=(1, -1, 2))
+    cap = bd.Face(bd.Wire.make_circle(30, plane), [bd.Wire.make_circle(3.5, plane)])
+    stock = bd.Solid.extrude(cap, plane.z_dir * 2)
+    top = plane.origin + plane.z_dir * 2
+    feature = CircularFlange.model_validate(
+        {
+            "kind": "circular_flange",
+            "id": "flange",
+            "attachment": {
+                "kind": "face",
+                "face": {
+                    "source": "plate",
+                    "normal": tuple(plane.z_dir),
+                    "plane_distance": top.dot(plane.z_dir),
+                },
+                "boundary": "inner",
+            },
+            "inside_radius": 3,
+            "angle": 4,
+            "straight_length": 0.1,
+        }
+    )
+    solid, profile = build_flange(feature, {"plate": stock}, lambda v, *_: v)
+    report = profile["circular_flange"]
+    assert solid.is_valid and report["source_thickness_mm"] == pytest.approx(2)
+    tip = bd.Vector(*report["tip_mm"]) - top
+    assert tip.dot(plane.z_dir) == pytest.approx(
+        3 - 4 * cos(radians(4)) + 0.1 * sin(radians(4))
+    )
+    assert (tip - plane.z_dir * tip.dot(plane.z_dir)).length == pytest.approx(
+        3.5 - 4 * sin(radians(4)) - 0.1 * cos(radians(4))
+    )
