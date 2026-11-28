@@ -11,6 +11,7 @@ async function requestJson(request: APIRequestContext, path: string, data?: unkn
 }
 
 test("E10 copies a subassembly and swaps a source while preserving its named mate", async ({ page, request }) => {
+  test.setTimeout(240_000);
   const uid = randomUUID().slice(0, 8);
   const create = (name: string) => requestJson(request, "/api/projects", { name: name + " " + uid });
   const project = await create("E10 总装");
@@ -86,8 +87,16 @@ test("E10 copies a subassembly and swaps a source while preserving its named mat
   await choose.selectOption("part:" + source.id);
   await version.selectOption("3");
   await button(page, "替换选中组件").click();
+  const submission = page.waitForResponse(response => response.request().method() === "POST" &&
+    (response.url().endsWith(root + "/preview-jobs") || response.url().endsWith(path + "/preview")));
   await button(page, "预览装配").click();
-  await expect(page.getByRole("alert").filter({ hasText: /connect/ })).toBeVisible({ timeout: 35_000 });
+  const response = await submission;
+  if (response.status() === 202) {
+    const job = await response.json();
+    await expect.poll(async () => (await requestJson(request, root + "/preview-jobs/" + job.id)).status,
+      {timeout: 120_000, intervals: [800, 1500]}).toBe("failed");
+  }
+  await expect(page.getByRole("alert").filter({ hasText: /connect/ })).toBeVisible();
   expect((await requestJson(request, path)).current_revision).toBe(3);
   expect((await requestJson(request, path + "/revisions/1")).document.instances[1].source.revision).toBe(1);
 });

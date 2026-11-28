@@ -10,7 +10,9 @@ import build123d as bd
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid
 from OCP.BRepClass3d import BRepClass3d
 
-from . import assembly_model as spec, model, project_package as packages
+from . import assembly_model as spec
+from . import model
+from . import project_package as packages
 from .geometry import rebuild
 from .topology import resolve_face
 
@@ -30,7 +32,7 @@ def resolve_path(assembly, definitions, parts, placements, path):
                 raise ValueError("交付路径通过了零件末端。")
             doc = definitions[source][1]
             if not isinstance(doc, model.Document):
-                raise ValueError("此实例的上下文加工缺少可验证的外形特征，请选择具有原生外形的零件。")
+                raise ValueError("此实例的上下文加工缺少可验证的外形特征，请选择具有原生外形的零件。")  # noqa: TRY004 -- invalid release selection
             return doc, parts[source], pose
         assembly = definitions[source][1]
     raise ValueError("请选择具体叶零件，并明确要交付的外形特征。")
@@ -81,7 +83,7 @@ def filtered_document(rule, original, result, exterior, asset):
         if not isinstance(mark, (model.SurfaceToleranceMark, model.DatumMark)) or not isinstance(
             mark.reference, model.PlanarFaceReference
         ):
-            raise ValueError("指定标注须为独立的平面基准、平面度或面轮廓度。")
+            raise ValueError("指定标注须为独立的平面基准、平面度或面轮廓度。")  # noqa: TRY004 -- invalid release selection
         face = resolve_face(result.features[mark.reference.source], mark.reference)
         n = face.normal_at()
         _, point, _ = face.distance_to_with_closest_points(bd.Vertex(face.center()))

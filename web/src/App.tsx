@@ -127,6 +127,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const [manualSelection, setManualSelection] = useState<PartHandoff["selections"]>([]);
   const [handoff, setHandoff] = useState<PartHandoff>();
   const [assemblyHandoff, setAssemblyHandoff] = useState<AssemblyHandoff>();
+  const [openingAssembly, setOpeningAssembly] = useState(false);
   const openedAssembly = useRef<AssemblyHandoff | undefined>(undefined);
   const [sketchEdge, setSketchEdge] = useState<EdgeSelection["reference"]>();
   const [previewRequests, setPreviewRequests] = useState(0);
@@ -719,7 +720,8 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
         {workspace === "part" && (isLoading ? "执行中" : isPreview ? (previewedProposal ? "Agent 方案预览" : "未提交的预览") :
           dirty ? "有未提交修改" : branchMode ? `已保存 · 分支版本 ${branchMode.version}` : revision ? "已保存 · 修订 " + revision : "")}
       </span>
-      {workspace !== "conversation" && <button onClick={() => navigateTo("conversation")} disabled={isLoading || !!branchMode}>设计对话</button>}
+      {workspace !== "conversation" && <button onClick={() => navigateTo("conversation")}
+        disabled={isLoading || !!branchMode || (workspace === "assembly" && openingAssembly)}>设计对话</button>}
       <button onClick={disconnect} disabled={isLoading}>断开连接</button>
       <button onClick={() => setSearching(true)}>命令搜索</button>
     </header>
@@ -862,7 +864,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
       </nav>}
       {workspaceProject && assemblyVisited && <div className="assembly-pane" hidden={workspace !== "assembly"}>
         <AssemblyWorkbench key={workspaceProject} token={token} projectId={workspaceProject} initialAssembly={initialAssembly} editable={canEditProject}
-          queued={queuedExports} visible={workspace === "assembly"} onPreview={announcePreview}
+          queued={queuedExports} visible={workspace === "assembly"} onPreview={announcePreview} onOpening={setOpeningAssembly}
           onOpenPart={part => openDesignDocument(workspaceProject, { kind: "part", id: part.id, name: part.name })}
           onOpened={(document, displayed = document.current_revision, path) => {
             openedAssembly.current = displayed ? { projectId: workspaceProject, revision: displayed, path,

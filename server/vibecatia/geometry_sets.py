@@ -102,7 +102,10 @@ def apply(features, groups, edit):
             or edit.before == edit.feature
             or edit.before not in indexed[edit.destination].members
         ):
-            raise ValueError("插入位置须为目标集中的其他成员。")
+            members = indexed[edit.destination].members if edit.destination else []
+            anchors = "、".join(key for key in members if key != edit.feature)
+            raise ValueError(f"将 {edit.feature} 移入 {edit.destination} 时，{edit.before} 不能作为插入位置。"
+                             f"可选的前置位置为 {anchors or '无'}，留空会追加到末尾。")
         for group in groups:
             members = [key for key in group.members if key != edit.feature]
             if group.id == edit.destination:

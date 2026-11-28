@@ -1,8 +1,8 @@
 from uuid import uuid4
 
 import pytest
-
-from vibecatia import agent, geometry_sets as sets, model, project_package
+from vibecatia import agent, model, project_package
+from vibecatia import geometry_sets as sets
 from vibecatia.geometry import rebuild
 from vibecatia.topology import resolve_edge, resolve_face
 
@@ -91,3 +91,24 @@ def test_invalid_dependency_or_parent_loop_is_atomic_and_rejected_on_direct_save
     plan = agent.Plan(action="change", message="移动主面", commands=[move("main", "finish", "trim")])
     changed = agent.apply_plan(agent.Draft.model_validate(snapshot), plan)
     assert changed.geometry_sets == sets.preview(original, plan.commands[0])["document"].geometry_sets
+
+
+def test_followup_move_resolves_confirmed_member_in_the_focused_part(monkeypatch):
+    draft = agent.Draft.model_validate(panel().model_dump())
+    previous = {"feature": "main", "destination": "finish", "before": "trim"}
+    unrelated = {"feature": "wrong", "destination": "wrong", "before": "wrong"}
+    def choose(self, instructions, schema, context):
+        assert context["last_confirmed_move"] == previous
+        return schema(action="move", message="移动侧壁", feature="wall", before="@moved", destination="@destination")
+
+    monkeypatch.setattr(agent.ModelService, "complete", choose)
+    service = agent.ModelService("http://unused.invalid", "test")
+    plan = service.generate(draft, "将侧壁移入刚才的有序集", None, conversation={
+        "focused_part": {"id": "current", "revision": 4},
+        "history": [
+            {"document": {"id": "current"}, "confirmed_revision": 2, "geometry_moves": [previous]},
+            {"document": {"id": "current"}, "confirmed_revision": None, "geometry_moves": [unrelated]},
+            {"document": {"id": "other"}, "confirmed_revision": 3, "geometry_moves": [unrelated]},
+        ],
+    })
+    assert plan.commands == [move("wall", "finish", "main")]

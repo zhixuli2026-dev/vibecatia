@@ -91,9 +91,10 @@ function nextInstance(instances: Instance[]) {
   return `component${number}`;
 }
 
-export function AssemblyWorkbench({ token, projectId, initialAssembly, editable = true, queued = false, visible = true, onPreview, onOpened, onOpenPart }: {
+export function AssemblyWorkbench({ token, projectId, initialAssembly, editable = true, queued = false, visible = true, onPreview, onOpened, onOpening, onOpenPart }: {
   token: string; projectId: string; initialAssembly?: string; editable?: boolean; queued?: boolean; visible?: boolean;
   onPreview?: () => void; onOpened?: (document: Assembly, revision?: number, path?: string) => void; onOpenPart?: (part: Project) => void;
+  onOpening?: (pending:boolean) => void;
 }) {
   const api = useMemo(() => new Api(token), [token]);
   const root = "/projects/" + projectId + "/assemblies";
@@ -288,14 +289,20 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
 
   async function open(id: string) {
     const path = root + "/" + id;
-    const document = await api.json<Assembly>(path);
+    onOpening?.(true);
+    let document:Assembly;
+    try {
+      document = await api.json<Assembly>(path);
+      onOpened?.(document);
+    } finally {
+      onOpening?.(false);
+    }
     setActive(document);
     setDeliveryUpdates(0);
     sceneSelection.reset();
     setChosen("");
     setSourceRevisions([]);
     setSourceRevision(0);
-    onOpened?.(document);
     await load(path, document.current_revision ? await api.json<Revision>(path + `/revisions/${document.current_revision}`) : null, false);
   }
 

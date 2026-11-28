@@ -260,7 +260,9 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const latestKnownRevision = Math.max(currentWorkbench, savedInThread);
   const needsSavedView = !focusRevision && !view?.inspectionPreview && !view?.proposal &&
     latestKnownRevision > (view?.destination?.id === focusId ? view?.savedNumber ?? 0 : 0);
-  const switchingDocument = !!chosen && (viewBusy || view?.destination?.id !== chosen.id);
+  const pendingAssembly = active && assemblyHandoff && projectId === assemblyHandoff.projectId &&
+    appliedAssembly.current !== assemblyHandoff;
+  const switchingDocument = !!pendingAssembly || (!!chosen && (viewBusy || view?.destination?.id !== chosen.id));
 
   const refresh = useCallback(async (threadId: string) => {
     const ticket = ++update.current;

@@ -643,13 +643,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             clarification = {"request": prior["prompt"], "question": prior["plan"]["message"]}
 
         feedback = None
+        rejected_command = None
         for attempt in range(3):
+            plan = None
             try:
                 if attempt == 0 and prepared is not None:
                     plan = prepared
                 else:
                     extra = {"conversation": context} if context is not None else {}
-                    plan = service.generate(draft, request.prompt, request.selected_feature, feedback, clarification,
+                    correction = {"diagnostic": feedback, "rejected_command": rejected_command} if rejected_command else feedback
+                    plan = service.generate(draft, request.prompt, request.selected_feature, correction, clarification,
                                             selected_face=request.selected_face, selected_edge=request.selected_edge,
                                             part_only=True, **extra)
                 if plan.action == "compare":
@@ -675,10 +678,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(503, {"code": "model_unavailable", "message": str(error)}) from error
             except agent.InvalidPlan as error:
                 feedback = str(error)
+                rejected_command = None
             except HTTPException as error:
                 if error.status_code != 422:
                     raise
                 feedback = error.detail
+                failing = feedback.get("feature") if isinstance(feedback, dict) else None
+                rejected_command = next((cmd.model_dump(mode="json") for cmd in (plan.commands if plan else ())
+                                         if failing and getattr(getattr(cmd, "feature", None), "id", None) == failing), None)
             else:
                 trace = plan.model_dump(mode="json")
                 describe_intersections(trace, measurements)
@@ -962,10 +969,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if plan["action"] == "compare":
             candidates = [{**option, "destination": destination} for option in plan["alternatives"]]
         formats = plan.get("delivery_formats", []) or ([plan["format"]] if plan.get("format") else [])
+        geometry_moves = [cmd for cmd in plan.get("commands", ()) if cmd.get("kind") == "move_geometry_member"]
         return {
             "action": plan["action"], "message": plan["message"], "base_revision": proposal["base_revision"],
             "measurements": measured, "candidates": candidates, "destination": destination,
             "formats": list(dict.fromkeys(formats)), "basis": plan.get("basis", []),
+            **({"geometry_moves": geometry_moves} if geometry_moves else {}),
             **({"confirmation_note": plan["confirmation_note"]} if plan.get("confirmation_note") else {}),
         }
 
@@ -1022,6 +1031,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if snapshot["selections"]:
                     fields["selected_instance"] = snapshot["selections"][0]["path"][0]
             specialist_context = {key: value for key, value in context.items() if key not in ("catalog", "standard_parts")}
+            specialist_context["destination"] = {"kind": target.kind, "id": str(row["id"]),
+                                                "name": row["name"], "revision": row["current_revision"]}
             specialist_context["selected_standard_sources"] = library
             specialist_context[f"{target.kind}_request"] = target.instruction if coordinated and target.kind == "drawing" else turn["prompt"]
             options = {}
@@ -1090,6 +1101,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             entry = {"prompt": item["prompt"], "selection": item["context"], "state": item["state"],
                      "assistant": result.get("message"), "document": result.get("destination"),
                      "confirmed_revision": (result.get("commit") or {}).get("revision")}
+            if entry["confirmed_revision"] and result.get("geometry_moves"):
+                entry["geometry_moves"] = result["geometry_moves"]
             if run_id := result.get("analysis_run"):
                 run = analysis_api.public_run(repository().export_job(turn["owner"], UUID(result["destination"]["id"]),
                                                                       UUID(run_id), analysis=True))

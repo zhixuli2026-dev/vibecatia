@@ -49,6 +49,7 @@ def test_defect_identifies_its_feature():
     assert exc.value.feature == "mounting_holes"
     assert "(100, 100, 0) mm" in str(exc.value)
     assert "(0, 0, 1)" in str(exc.value)
+    assert "X [-40, 40], Y [-25, 25], Z [0, 6]" in str(exc.value)
 
 
 def test_multiple_profiles_and_blind_hole():

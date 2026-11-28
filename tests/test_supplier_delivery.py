@@ -1,11 +1,10 @@
-from pathlib import Path
 from uuid import uuid4
 from zipfile import ZipFile
 
 import build123d as bd
 import pytest
-
-from vibecatia import assembly, model, project_package as packages
+from vibecatia import assembly, model
+from vibecatia import project_package as packages
 from vibecatia.assembly_model import Assembly, PartSource
 from vibecatia.package_process import calculate
 from vibecatia.supplier_model import SupplierRequest

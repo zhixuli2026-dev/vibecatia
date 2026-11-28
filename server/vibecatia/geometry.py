@@ -369,9 +369,13 @@ def _holes(feature: model.Holes, body: bd.Shape, plane: bd.Plane, dim, threads, 
             world = plane.from_local_coords(bd.Vector(dim(x), dim(y), 0))
             coordinates = ", ".join(f"{value:.6g}" for value in world)
             direction = ", ".join(f"{value:.6g}" for value in plane.z_dir)
+            extent = body.bounding_box()
+            intervals = ", ".join(f"{axis} [{a:.6g}, {b:.6g}]" for axis, a, b in
+                                  zip("XYZ", extent.min, extent.max, strict=True))
             raise ValueError(f"孔没有切除 {feature.body} 的材料。"
                              f"孔心全局坐标为 ({coordinates}) mm，基准法向为 ({direction})。"
-                             "请核对所属零件、草图轴向、孔心坐标与切削深度。")
+                             f"当前实体包围范围为 {intervals} mm。面支撑的 offset 是相对面的附加距离，"
+                             "请核对孔心坐标、切削深度和零件厚度方向。贯穿孔可省略 depth。")
         if recess:
             seated = cut.cut(center * recess)
             if seated is None or not seated.solids() or seated.volume >= cut.volume - 1e-9:

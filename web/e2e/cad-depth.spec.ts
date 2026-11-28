@@ -1556,7 +1556,14 @@ test("E93B real conversation restricts an existing supplier release then renames
   test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");test.setTimeout(330_000);
   const {project,assembly,path}=await supplierFrame(request,true);
   const original=(await data(request,path+"/revisions/1")).document;
-  await open(page,project.id,"装配");await label(page,"打开装配").selectOption(assembly.id);await button(page,"设计对话").click();
+  await open(page,project.id,"装配");
+  let releaseMetadata!:()=>void;
+  const gate=new Promise<void>(resolve=>{releaseMetadata=resolve;});
+  await page.route("**"+path,async route=>{await gate;await route.continue();},{times:1});
+  const loading=page.waitForRequest(r=>new URL(r.url()).pathname===path);
+  await label(page,"打开装配").selectOption(assembly.id);await loading;
+  try {await expect(button(page,"设计对话")).toBeDisabled();} finally {releaseMetadata();}
+  await button(page,"设计对话").click();
   async function ask(prompt:string,n:number){
     await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
     await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:145_000});
@@ -1643,6 +1650,9 @@ test("E94B real conversation organizes the selected surface then uses the previo
   }
   const one=await ask("把我选中的曲面特征移到名为修边的有序几何集，放在 trim 成员之前。只调整分组，保留原几何和发布接口，直接保存。",2);
   expect(one.document.geometry_sets[2].members).toEqual(["main","trim","solid"]);
+  const thread=await label(page,"打开设计对话").inputValue();
+  const turn=(await data(request,"/api/design/threads/"+thread)).turns.at(-1);
+  expect(turn.result.geometry_moves).toEqual([{kind:"move_geometry_member",feature:"main",destination:"finish",before:"trim"}]);
   const two=await ask("把同样复用骨架导线的另一个曲面 wall 也移进刚才那个有序集，排在刚移动的曲面前面。别改造型或发布接口，直接保存。",3);
   expect(two.document.geometry_sets[2].members).toEqual(["wall","main","trim","solid"]);
   expect(two.document.features.map((f:{id:string})=>f.id)).toEqual(["rail","wall","main","trim","solid"]);

@@ -385,7 +385,7 @@ test("E32 pins an oblique face for a blind hole and measures the angle between t
   await expect(result.getByText("90 °", { exact: true })).toBeVisible({ timeout: 85_000 });
   await page.reload();
   await expect(designTurns(page)).toHaveCount(2);
-  const thread = await (await page.request.get("/api/design/threads/" + first.thread_id, { headers: auth })).json();
+  const thread = await (await page.request.get("/api/design/threads/" + first.thread_id, { headers: auth, maxRetries: 2 })).json();
   expect(thread.turns[0].context.part.selections).toEqual([selected]);
   expect(thread.turns[1].result.measurements.geometric_checks[0].value).toBeCloseTo(90, 7);
   const oldGeometry = page.waitForResponse(reply => reply.url().endsWith(`/api/projects/${id}/revisions/1/export/glb`));
@@ -453,7 +453,11 @@ test("E31 retries a STEP attachment and carries its picked face through edits to
   const input = page.getByLabel("设计附件文件", { exact: true });
   await input.setInputFiles({ name: "source.step", mimeType: "application/octet-stream", buffer: Buffer.from("invalid file") });
   await expect(page.getByRole("alert")).toContainText("缺少有效的 STEP 文件头");
+  const imported = page.waitForResponse(r => r.request().method() === "POST" &&
+    r.url().includes(taskPath + "/attachments/step?"), {timeout: 75_000});
   await input.setInputFiles({ name: "source.step", mimeType: "application/octet-stream", buffer: bytes });
+  const importedResponse = await imported;
+  expect(importedResponse.ok(), await importedResponse.text()).toBe(true);
   await expect(button(page, "查看 source.step")).toBeVisible();
   await expect(page.getByRole("heading", { name: "source.step · 修订 1" })).toBeVisible();
   const attached = await (await page.request.get(taskPath, { headers: auth })).json();
@@ -494,7 +498,9 @@ test("E31 retries a STEP attachment and carries its picked face through edits to
   expect((await row.json()).document.source).toMatchObject({ kind: "part", project_id: attachment.part_id, revision: 3 });
   await page.reload();
   await expect(button(page, "查看 source.step")).toBeVisible();
-  await expect(page.getByRole("img", { name: "工程图纸预览" })).toBeVisible();
+  const sheet = page.getByRole("group", { name: "工程图纸预览" });
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toContainText("STEP 安装底座图");
 });
 
 test("E04 switches between real modelling and the same dialogue and reverts to the previous geometry", async ({ page }) => {

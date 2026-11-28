@@ -347,6 +347,9 @@ using the document name supplied in the request and matched against the saved ca
 For new sources, use only the catalog or sources already in the draft. Do not guess IDs or paths.
 For a catalog part, copy kind, project_id and revision from catalog.parts. For a nested assembly,
 copy kind, assembly_id and revision from catalog.assemblies. Preserve the discriminator and ID key.
+conversation.destination identifies the existing destination document being populated, including a new empty
+subassembly at revision zero. To build that subassembly out of saved parts, use set_instance for each part.
+An empty catalog.assemblies is valid: that list is needed only for an instance whose source is itself an assembly.
 Each conversation.selected_standard_sources entry is a verified mapping from the requested standard
 specification to its pinned source. Copy its source object directly for every matching occurrence.
 The mapping is already resolved by the catalog service, so no further confirmation of the source ID is needed.
