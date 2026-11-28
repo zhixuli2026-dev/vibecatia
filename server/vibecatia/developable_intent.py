@@ -44,17 +44,31 @@ def _explicit_pattern_creation(request):
     )
 
 
-def native_cut_plan(draft, request, plan):
-    """Keep a native sheet's rail edits and its cutting DXF on the same feature."""
-    from .agent import AddFeature, ReplaceFeature
+def cutting_output_plan(draft, request, plan):
+    """Keep a requested cutting DXF associated with its sheet and preserve the part outputs."""
+    from .agent import AddFeature, Plan, ReplaceFeature, SetOutputs
 
-    if len(plan.commands) != 1 or not isinstance(plan.commands[0], AddFeature):
+    additions = [c for c in plan.commands if isinstance(c, AddFeature)]
+    if len(additions) != 1 or not isinstance(additions[0].feature, model.SurfaceDevelop):
         return plan
-    pattern = plan.commands[0].feature
+    pattern = additions[0].feature
+    if not _explicit_pattern_creation(request) or re.search(
+        r"(?:设为|设成|作为|加入|添加到|新增|显示为)(?:三维|零件|实体|模型|的)*输出|"
+        r"(?:show|include|add|set)\b[^.!?]{0,42}\b(?:3d|part|model) outputs?", request, re.I
+    ):
+        return plan
+    if len(plan.commands) > 1:
+        outputs = [c for c in plan.commands if isinstance(c, SetOutputs)]
+        if (
+            len(plan.commands) != 2 or len(outputs) != 1
+            or outputs[0].outputs not in (draft.outputs, [*draft.outputs, pattern.id])
+        ):
+            return plan
+        # A derived cut file is exported on its own endpoint. Adding it to model
+        # outputs would export a duplicate face alongside the original STEP solid.
+        plan = plan.model_copy(update={"commands": additions})
     if (
-        not isinstance(pattern, model.SurfaceDevelop)
-        or pattern.seam_point is not None
-        or not _explicit_pattern_creation(request)
+        pattern.seam_point is not None
         or pattern.id.casefold() in request.casefold()
         or re.search(r"独立|单独|另[行存建]|副本|命名|取名|新特征|separate|independent|copy|named|new feature", request, re.I)
     ):
@@ -65,7 +79,6 @@ def native_cut_plan(draft, request, plan):
     settings = sheet.developable.model_copy(update={"flat_tolerance_mm": pattern.flat_tolerance_mm})
     updated = sheet.model_copy(update={"developable": settings})
     if updated == sheet:
-        from .agent import Plan
         return Plan(action="inspect", message=plan.message, basis=plan.basis)
     return plan.model_copy(update={
         "commands": [ReplaceFeature(kind="replace_feature", feature=updated)],

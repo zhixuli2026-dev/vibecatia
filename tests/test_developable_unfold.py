@@ -156,7 +156,7 @@ def test_a_planar_strip_winding_past_one_turn_cannot_be_issued_as_a_simple_cut()
 
 def test_general_planner_keeps_a_native_flat_pattern_on_its_existing_rails():
     from vibecatia.agent import AddFeature, Draft, Plan, apply_plan
-    from vibecatia.developable_intent import native_cut_plan
+    from vibecatia.developable_intent import cutting_output_plan
     from vibecatia.model import SurfaceDevelop
 
     plate = feature(start="free_first", end="free_second", max_gaussian_per_mm2=1e-9)
@@ -167,14 +167,32 @@ def test_general_planner_keeps_a_native_flat_pattern_on_its_existing_rails():
     plan = Plan(action="change", message="展开", commands=[AddFeature(kind="add_feature", feature=derived)],
                 construction_roots=[derived.id])
     request = "给选中的面生成二维下料展开图，保留释放端和边界。"
-    result = apply_plan(draft, native_cut_plan(draft, request, plan))
+    result = apply_plan(draft, cutting_output_plan(draft, request, plan))
     assert result.features[:-1] == draft.features[:-1] and result.outputs == draft.outputs
     assert result.features[-1] == plate.model_copy(update={
         "developable": plate.developable.model_copy(update={"flat_tolerance_mm": .005})
     })
-    assert native_cut_plan(result, request, plan).action == "inspect"
+    assert cutting_output_plan(result, request, plan).action == "inspect"
     for independent in ("生成独立下料图", "生成下料图，命名 blank_flat"):
-        assert native_cut_plan(draft, independent, plan) == plan
+        assert cutting_output_plan(draft, independent, plan) == plan
+
+
+def test_cutting_a_step_face_keeps_a_standalone_dxf_out_of_the_solid_output():
+    from vibecatia.agent import AddFeature, Draft, Plan, SetOutputs, apply_plan
+    from vibecatia.developable_intent import cutting_output_plan
+    from vibecatia.model import SurfaceDevelop
+
+    face = {"id": "panel", "kind": "surface_control_net", "degrees": [1, 1],
+            "poles": [[[0, 0, 0], [0, 1, 0]], [[1, 0, 0], [1, 1, 0]]]}
+    draft = Draft(features=[face], outputs=["panel"])
+    feature = SurfaceDevelop(kind="surface_develop", id="flat_panel", surface="panel")
+    added = AddFeature(kind="add_feature", feature=feature)
+    outputs = SetOutputs(kind="set_outputs", outputs=["panel", "flat_panel"])
+    plan = Plan(action="change", message="展开", commands=[added, outputs])
+    request = "按实际修剪边出展开下料 DXF，保留导入零件。"
+    result = apply_plan(draft, cutting_output_plan(draft, request, plan))
+    assert result.features[-1] == feature and result.outputs == ["panel"]
+    assert cutting_output_plan(draft, request + "也把展开面加入三维输出。", plan) == plan
 
 
 def test_cut_pattern_planner_preserves_unrequested_inputs_and_reads_saved_patterns():

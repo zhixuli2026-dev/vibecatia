@@ -528,8 +528,8 @@ class ModelService:
         instructions, schema = (PART_INSTRUCTIONS, PartPlan) if part_only else (INSTRUCTIONS, Plan)
         plan = self.complete(instructions, schema, user_input)
         if context.get("focused_part") and len(context.get("references", [])) <= 1:
-            from .developable_intent import native_cut_plan
-            return native_cut_plan(draft, request, plan)
+            from .developable_intent import cutting_output_plan
+            return cutting_output_plan(draft, request, plan)
         return plan
 
     def complete(self, instructions, schema, user_input):
