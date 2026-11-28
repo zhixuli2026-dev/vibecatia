@@ -544,10 +544,16 @@ def _patch_from_rows(rows, fractions, closed=False):
 
 def blend(shapes, feature):
     first, second = (one_edge(shapes, boundary) for boundary in (feature.first, feature.second))
+    if feature.spine:
+        from . import spine_blend
+        return spine_blend.build(shapes,feature,(first,second))
     return _bridge(first, second, feature)
 
 
-def coupling_report(face, feature):
+def coupling_report(face, feature, shapes=None):
+    if feature.spine:
+        from . import spine_blend
+        return spine_blend.report(shapes,feature,face)
     geometry = BRep_Tool.Surface_s(face.wrapped)
     periodic = geometry.IsVPeriodic()
     if not (periodic or feature.coupling_points or feature.first_law or feature.second_law):

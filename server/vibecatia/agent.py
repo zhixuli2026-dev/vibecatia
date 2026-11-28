@@ -992,6 +992,10 @@ the approximate cursor point_mm. Otherwise use the coordinates supplied by the u
 The pair locates the section at which the two loops start. Subsequent coupling fractions advance from
 those points. For cyclic tension use cosine_cycle and end, the value halfway around; returning to the
 seam restores the starting tension. Keep the other closing point when editing only one side.
+For a ruled blend coupled by planes normal to a spine, set spine to {use:"curve",source:curve_id},
+{use:"first"} or {use:"second"}. Use unit tensions. Remove manual coupling_points, closing_points
+and tension laws in this mode. The spine and both rails must be open and each station must cut each
+rail once. Keep the rail references, continuity requirements and other outputs when switching spines.
 Preserve all other coupling points, orientation, continuity and support selections when tuning one value.
 For separate near-linear edges with an explicit maximum shape movement,
 surface_heal uses fixed, moving and maximum_displacement; fixed preserves the original reference.

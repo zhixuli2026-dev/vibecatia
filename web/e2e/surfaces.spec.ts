@@ -526,6 +526,79 @@ test("E74G creates a closed G2 bridge in conversation using both snapped 3D pick
   }
 });
 
+async function spineRails(page:Page) {
+  await enter(page);
+  const id=await part(page,"E74 脊线连接带");
+  const fixtures=[
+    {id:"left",points:[[0,0,0],[0,10,0],[0,20,8]]},
+    {id:"right",points:[[10,0,3],[10,20/3,3],[10,40/3,3],[10,20,9]]},
+    {id:"straight",points:[[4,0,2],[4,20,2]]},
+    {id:"bowed",points:[[4,0,2],[4,5,2],[7,10,2],[4,15,2],[4,20,2]]},
+    {id:"shortguide",points:[[4,2,2],[4,18,2]]},
+  ].map(c=>({...c,kind:"curve",curve_type:c.points.length>2?"bezier":"polyline"}));
+  const response=await page.request.post(`/api/projects/${id}/revisions`,{
+    headers:{Authorization:"Bearer "+requireTestDeployment()},
+    data:{base_revision:0,command_id:randomUUID(),document:{features:fixtures,outputs:["left","right","straight"]}},
+  });
+  expect(response.ok(),await response.text()).toBe(true);
+  await reopen(page,id);
+  return id;
+}
+
+async function addSpineStrip(page:Page) {
+  return command(page,"surface_blend",async()=>{
+    await option(page,"第一边来源","left"); await option(page,"第一边定位","all");
+    await option(page,"第二边来源","right"); await option(page,"第二边定位","all");
+    await option(page,"第一边连续性","g0"); await option(page,"第二边连续性","g0");
+    await option(page,"截面配对","spine"); await option(page,"脊线取自","curve");
+    await option(page,"脊线曲线","straight");
+  },true);
+}
+
+test("E74H reconstructs ruled sections in spine-normal planes and recovers an incomplete guide",async({page,request})=>{
+  test.setTimeout(260_000);
+  const id=await spineRails(page);
+  const strip=await addSpineStrip(page);
+  const straight=await save(page,id,2);
+  const station=straight.measurements.coupled_blends[strip].stations[1];
+  expect(station.spine_ratio).toBe(.25);expect(station.plane_error_mm).toBeLessThan(1e-7);
+  close(station.section_mm[0][2],.5);close(station.section_mm[16][2],3+6*.25**3);
+  await button(page,"定位截面 脊线 25%").click();
+  await edit(page,strip,async()=>{await option(page,"脊线曲线","shortguide");});
+  await button(page,"预览").click();await expect(page.getByRole("alert")).toContainText("未覆盖整条边界",{timeout:85_000});
+  await edit(page,strip,async()=>{await option(page,"脊线曲线","bowed");});
+  const curved=await save(page,id,3);
+  const next=curved.measurements.coupled_blends[strip].stations[1];
+  expect(next.section_mm[0][1]).not.toBeCloseTo(station.section_mm[0][1],2);
+  expect(next.plane_error_mm).toBeLessThan(.001);
+  const step=await request.get(`/api/projects/${id}/revisions/3/export/step`,{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(step.ok()).toBe(true);expect(await step.text()).toContain("ADVANCED_FACE");
+  expect((await revision(request,id,2)).document.features.at(-1).spine.source).toBe("straight");
+});
+
+test("E74I real conversation changes a selected ruled bridge to a bowed spine and restores just the guide",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const id=await spineRails(page);
+  const strip=await addSpineStrip(page);
+  const original=await save(page,id,2);
+  await page.locator(".feature-list").getByText(strip,{exact:true}).click();
+  await button(page,"设计对话").click();
+  async function changeSpine(prompt:string,n:number) {
+    await label(page,"校验通过后直接保存").check(); await label(page,"设计要求").fill(prompt);
+    await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:130_000});
+    return revision(request,id,n);
+  }
+  const next=await changeSpine("选中这张按脊线法平面配对的直纹桥接面，把脊线从 straight 换成现有曲线 bowed，其余边界、条件和可见输出都保留。",3);
+  expect(next.document.features.at(-1)).toEqual({...original.document.features.at(-1),spine:{use:"curve",source:"bowed"}});
+  const restored=await changeSpine("仍用刚才那张桥接，只把脊线换回最初的 straight。",4);
+  expect(restored.document).toEqual(original.document);
+  expect(restored.measurements.coupled_blends[strip]).toEqual(original.measurements.coupled_blends[strip]);
+  expect(next.measurements.coupled_blends[strip].stations[1].section_mm[0][1]).not.toBeCloseTo(
+    restored.measurements.coupled_blends[strip].stations[1].section_mm[0][1],2);
+});
+
 test("E53 distinguishes G2 from G3 and constructs a measured G3 bridge to two exact edges", async ({ page }) => {
   await enter(page);
   const id = await part(page, "E53 曲率变化率");

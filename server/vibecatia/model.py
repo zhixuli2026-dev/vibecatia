@@ -1545,12 +1545,24 @@ class BlendClosingPoints(Record):
     second: Vector
 
 
+class BlendSpine(Record):
+    use: Literal["first", "second", "curve"] = "first"
+    source: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def curve_reference(self):
+        if (self.use == "curve") != (self.source is not None):
+            raise ValueError("外部脊线须指定一条曲线，使用边界作为脊线时只需指定第一边或第二边。")
+        return self
+
+
 class SurfaceBlend(Record):
     kind: Literal["surface_blend"]
     id: Identifier
     first: BlendBoundary
     second: BlendBoundary
     closing_points: BlendClosingPoints | None = Field(default=None, exclude_if=lambda value: value is None)
+    spine: BlendSpine | None = Field(default=None, exclude_if=lambda value: value is None)
     tension_first: Annotated[FiniteFloat, Field(gt=0, le=3)] = 1
     tension_second: Annotated[FiniteFloat, Field(gt=0, le=3)] = 1
     first_law: BlendTensionLaw | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1570,6 +1582,15 @@ class SurfaceBlend(Record):
         if any(b.first <= a.first or b.second <= a.second for a,b in zip(pairs,pairs[1:])):
             raise ValueError("两条边上的弧长比例都应由小到大排列，对应点不能重合或交叉。")
         return pairs
+
+    @model_validator(mode="after")
+    def spine_conditions(self):
+        if self.spine and (self.coupling_points or self.first_law or self.second_law or
+                           self.tension_first != 1 or self.tension_second != 1):
+            raise ValueError("脊线法平面决定直纹截面。请选择单一配对方式并使用单位张力。")
+        if self.spine and self.kind != "surface_blend":
+            raise ValueError("脊线配对仅适用于曲面桥接。")
+        return self
 
 
 class SurfaceMatch(SurfaceBlend):
@@ -2024,7 +2045,8 @@ def references(feature: Feature) -> tuple[str, ...]:
         outer = (feature.curve,) if feature.curve else tuple(item.source for item in feature.boundaries)
         return (*outer, *feature.inner_curves, *feature.passing_curves)
     if isinstance(feature, SurfaceBlend):
-        return (feature.first.source, feature.second.source)
+        sources = (feature.first.source,feature.second.source)
+        return (*sources,feature.spine.source) if feature.spine and feature.spine.source else sources
     if isinstance(feature, SurfaceCornerPatch):
         supports = (item.source for item in (feature.u_min, feature.u_max, feature.v_min, feature.v_max))
         return tuple(dict.fromkeys((*supports, *(feature.retention.sources if feature.retention else ()))))

@@ -421,6 +421,12 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 
 `tension_first` 和 `tension_second` 给出起端张力。`first_law`、`second_law` 可各自指定 `kind` 与末端张力 `end`。`linear` 沿各自边的弧长线性变化，`smoothstep` 使用端点斜率为零的三次 S 形规律。省略规律时张力恒定。测量报告 `coupled_blends` 为每个指定截面及两个端部保存实算的 17 个 XYZ 点，以及横向参数在两端的一阶导数长度。接口继续按各支撑要求检查位置、切向和曲率。 [几何实现](../../server/vibecatia/surface_editing.py) · [STEP 工件](../../tests/test_bridge_coupling.py)
 
+### 按脊线法平面配对
+
+`surface_blend.spine` 取 `{"use":"first"}`、`{"use":"second"}` 或 `{"use":"curve","source":"guide"}`。前两项直接使用已选边界为脊线，后一项关联工程内的曲线特征。脊线及两条边界均为开放单边，首末法平面分别穿过两条边界的端点。每个截面连接该处法平面与两条边界的交点。出现多个交点、缺少交点或脊线过短时，重建给出诊断。设置脊线后须移除手工对应点和张力规律，两侧张力均为 1。
+
+脊线桥接报告位于 `coupled_blends[特征名]`，含 `mode:"spine"`。五个截面的 `spine_ratio` 为沿脊线量取的弧长比例。`spine_point_mm`、`normal`、`section_mm`、`plane_error_mm` 分别给出法平面原点、单位法向、截面实际坐标及截面最大采样离面偏差。边界可以保持 G1、G2 或 G3 条件，重建校验直纹面实际达到的等级。 [脊线工件](../../tests/test_spine_blend.py)
+
 ## 混合零件中的嵌套几何集
 
 确认过的对话变更会记录移动特征、目标集合和当时的前插成员。下一条消息引用“刚才移动的曲面”时可以区分被移动的对象和用于定位顺序的另一个成员。

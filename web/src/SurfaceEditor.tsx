@@ -388,6 +388,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         const candidates = matching ? surfaces : [...new Set([...surfaces, ...curves])];
         const pairs = (feature.coupling_points ?? []) as {first:number;second:number}[];
         const closing = feature.closing_points as {first:Point3;second:Point3} | undefined;
+        const spine = feature.spine as {use:"first"|"second"|"curve";source?:string} | undefined;
         function tensionLaw(side:"first"|"second", title:string) {
           const key=side+"_law";
           const law=feature[key] as {kind:"linear"|"smoothstep"|"cosine_cycle";end:number} | undefined;
@@ -402,7 +403,23 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         }
         return <>{boundary(matching ? "固定边" : "第一边", feature.first as Boundary, value => change("first", value), candidates)}
         {boundary(matching ? "待匹配边" : "第二边", feature.second as Boundary, value => change("second", value), candidates)}
-        {!matching && <fieldset><legend>闭合轮廓起缝</legend>
+        {!matching && <label>截面配对<select aria-label="截面配对" value={spine?"spine":"arc"}
+          onChange={e=>e.target.value==="arc" ? change("spine",undefined) :
+            setFeature({...feature,spine:{use:"first"},closing_points:undefined,coupling_points:undefined,
+              first_law:undefined,second_law:undefined,tension_first:1,tension_second:1,reverse_second:undefined})}>
+          <option value="arc">按边界弧长</option><option value="spine">按脊线法平面</option>
+        </select></label>}
+        {spine && <fieldset><legend>脊线</legend>
+          <label>脊线取自<select aria-label="脊线取自" value={spine.use}
+            onChange={e=>change("spine",e.target.value==="curve"?{use:"curve",source:curves.at(-1)}:{use:e.target.value})}>
+            <option value="first">第一边</option><option value="second">第二边</option>
+            <option value="curve" disabled={!curves.length}>独立曲线</option>
+          </select></label>
+          {spine.use==="curve" && <label>脊线曲线<select aria-label="脊线曲线" value={spine.source}
+            onChange={e=>change("spine",{use:"curve",source:e.target.value})}>{options(curves)}</select></label>}
+          <p>每个截面连接法平面与两条边的交点。脊线两端的法平面须覆盖两边端部。</p>
+        </fieldset>}
+        {!matching && !spine && <fieldset><legend>闭合轮廓起缝</legend>
           <label><input type="checkbox" checked={!!closing} onChange={e=>change("closing_points",
             e.target.checked ? {first:[0,0,0],second:[0,0,0]} : undefined)}/>指定起缝点</label>
           {closing && (["first","second"] as const).map((side,i)=>{
@@ -431,7 +448,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
           </select></label>
           {decimal("maximum_deviation", "匹配带最大允许偏差 mm", 0.5, 0.000001, 10)}
         </>}
-        <label>第二边方向<select aria-label="第二边方向" value={feature.reverse_second == null ? "auto" : String(feature.reverse_second)}
+        {!spine && <><label>第二边方向<select aria-label="第二边方向" value={feature.reverse_second == null ? "auto" : String(feature.reverse_second)}
           onChange={event => change("reverse_second", event.target.value === "auto" ? undefined : event.target.value === "true")}>
           <option value="auto">自动配对</option><option value="false">正向</option><option value="true">反向</option>
         </select></label>
@@ -450,7 +467,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
             const last=pairs.at(-1);
             change("coupling_points",[...pairs,{first:((last?.first ?? 0)+1)/2,second:((last?.second ?? 0)+1)/2}]);
           }}>添加对应点</button>
-        </fieldset>
+        </fieldset></>}
         {decimal("position_tolerance", "桥接位置容差 mm", 0.001, 0.000001, 0.1)}
         {decimal("angle_tolerance", "桥接角度容差 °", 0.1, 0.000001, 10)}
         {decimal("curvature_tolerance", "桥接曲率容差 1/mm", 0.001, 0.000001, 1)}
@@ -690,7 +707,8 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
     const features = existing ? document.features.map(item => item.id === existing.id ? feature : item) : [...document.features, feature];
     const sources = [feature.kind === "surface_match" ? undefined : feature.first, feature.second, feature.boundary, feature.moving,
       ...((feature.boundaries ?? []) as Boundary[])].map(item => typeof item === "object" && item ? (item as Boundary).source : item);
-    const inputs = [feature.curve, feature.path, feature.guide, feature.surface, feature.tool, ...sources,
+    const spine = feature.spine as {source?:string} | undefined;
+    const inputs = [feature.curve, feature.path, feature.guide, spine?.source, feature.surface, feature.tool, ...sources,
       ...((feature.sections ?? feature.surfaces ?? []) as string[]), ...((feature.guides ?? []) as string[]),
       ...((feature.inner_curves ?? []) as string[]), ...((feature.passing_curves ?? []) as string[])];
     const retention = feature.retention as PanelRetention | undefined;

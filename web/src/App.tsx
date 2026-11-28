@@ -1120,10 +1120,12 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           {measurements?.coupled_blends?.[selected] && <section className="measurements" aria-label="桥接对应截面">
             <h2>桥接对应截面</h2>
             <dl>{measurements.coupled_blends[selected].stations.map(station=>{
-              const title=measurements.coupled_blends?.[selected]?.periodic && station.first_ratio===0 ? "起缝" :
+              const title="spine_ratio" in station ? "脊线 "+number.format(station.spine_ratio*100)+"%" :
+                measurements.coupled_blends?.[selected]?.periodic && station.first_ratio===0 ? "起缝" :
                 number.format(station.first_ratio*100)+"% → "+number.format(station.second_ratio*100)+"%";
-              return <div key={station.first_ratio}><dt>{title}</dt><dd>
+              return <div key={title}><dt>{title}</dt><dd>
                 <button onClick={()=>markFeature(station.section_mm[8],title,[station.section_mm])}>定位截面 {title}</button>
+                {"plane_error_mm" in station && <small>截面离面偏差 {number.format(station.plane_error_mm)} mm</small>}
               </dd></div>;
             })}</dl>
           </section>}

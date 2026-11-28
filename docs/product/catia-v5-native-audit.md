@@ -111,9 +111,11 @@ E70 已通过无历史板件的孔与矩形盲腔识别。双浏览器完成分�
 | 有分支的细分造型 | 已验证选中单段笼棱并在后续对话调整折痕，保留三个固定端口。独立 STEP 回读检查共享边、光滑接缝和分叉顶点附近的法向。旧版可恢复，再从指定面挤出第四端口。 |
 | 多组件协同拆装 | 已验证三件装配、两段维修过程，定位相撞实例、段号和段内进度。纠正导销后复查整段净距下界，回读原修订仍能定位碰撞。 |
 
-这三组扩展工件均已有手工操作、真实模型对话和独立几何或轨迹验证。E74C/D 验证了两条开放支撑边上不同弧长位置的人工对应、两侧分别变张力、G2 接合、缝合和 STEP 回读。E74E/F/G 扩展至闭合单边，在偏心接管上验证了从三维视口拾取起缝点、单独移动一端、周期张力和圆管交付；独立椭圆工件验证了跨参数起点的弧长对应。跨多个支撑面的边链和脊线驱动配对仍需专门工件。 [开放边实测](../quality/implementation-status.md#按弧长配对的变张力桥接) · [闭合边实测](../quality/implementation-status.md#偏心接管的闭合桥接) · [原生桥接工作流](https://catiahelp.azurewebsites.net/English/GsdUserMap/gsd-t-Surfaces-Blend.htm) · [分支笼适用条件](../decisions/0015-branched-subdivision.md) · [拆装轨迹计算条件](../decisions/0011-rigid-service-paths.md)
+这三组扩展工件均已有手工操作、真实模型对话和独立几何或轨迹验证。E74C/D 验证了两条开放支撑边上不同弧长位置的人工对应、两侧分别变张力、G2 接合、缝合和 STEP 回读。E74E/F/G 扩展至闭合单边，在偏心接管上验证了从三维视口拾取起缝点、单独移动一端、周期张力和圆管交付；独立椭圆工件验证了跨参数起点的弧长对应。开放边的脊线配对已由 E74H/I 扩展，跨支撑面的边链仍待验收。 [开放边实测](../quality/implementation-status.md#按弧长配对的变张力桥接) · [闭合边实测](../quality/implementation-status.md#偏心接管的闭合桥接) · [原生桥接工作流](https://catiahelp.azurewebsites.net/English/GsdUserMap/gsd-t-Surfaces-Blend.htm) · [分支笼适用条件](../decisions/0015-branched-subdivision.md) · [拆装轨迹计算条件](../decisions/0011-rigid-service-paths.md)
 
 ## 本轮验证证据
+
+E74H/I 验证了开放单边之间的脊线配对，可使用第一边、第二边或另一条曲线为脊线。直脊线、弯曲脊线、轴向与径向截线、退化诊断、支撑连续性及换回原脊线均有工件。闭合脊线的多交点跟踪、跨多个支撑面的复合边链和可展面约束仍有缺口。 [直纹桥接实测](../quality/implementation-status.md#脊线法平面驱动的直纹桥接) · [法平面建模决策](../decisions/0018-spine-plane-bridges.md)
 
 - 查询运行中服务的公开 OpenAPI，并在同一 Linux API 镜像内直接运行文档验证器。六组有效输入均被接受；添加孔螺距、阶梯剖视类型、柔性实例字段、螺旋曲线类型、同轮双文档选区、65 个直接实例这六个对照输入均被拒绝。通过源码确认剖切方向、展开组件总数和周期曲面限制。此处的拒绝是当前功能边界。
 - Windows 开发环境实跑 40 条既有回归，覆盖约束曲线草图、实体特征、曲面构造/修复、装配定位及图纸回读。隔离 Linux Compose 上，Chromium 与 Firefox 分别通过 E29、E40、E62A/B，共 6 条。E29 查找 120 个叶实例中的重复件并检验超限反馈，E40 修复接缝并量测连续性，E62 验证工程包复原、改型与重出图。 [装配用例](../../web/e2e/assembly-occurrences.spec.ts) · [缝合用例](../../web/e2e/surfaces.spec.ts) · [工程包用例](../../web/e2e/cad-depth.spec.ts)

@@ -607,7 +607,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                 shape, region_deformations[feature.id] = surface_region_deform.deform(shapes[feature.surface], feature)
             else:
                 shape = _build(feature, shapes, datums, dim, sources)
-                if feature.kind == "surface_blend" and (report := surface_operations.surface_editing.coupling_report(shape,feature)):
+                if feature.kind == "surface_blend" and (report := surface_operations.surface_editing.coupling_report(shape,feature,shapes)):
                     coupled_blends[feature.id] = report
             if isinstance(shape, bd.ShapeList):
                 shape = bd.Compound(children=list(shape))
