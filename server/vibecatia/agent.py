@@ -738,6 +738,8 @@ housing's appearance, a material binding, camera or light, delegate to the focus
 render_scenes, including requests referring to the scene from the previous turn. Pass the requested field
 and its value to the assembly planner; use the saved instance and scene IDs to identify it.
 Delegate operator reach, posture and visibility study changes to the assembly that owns reach_studies.
+Delegate changes to the approved component list, external aliases, released interfaces or manufacturing
+marks of a supplier package to its owning assembly. Consult the saved supplier_releases for follow-ups.
 Use reach_results to identify the component implicated in arm collision or sight obstruction on follow-ups.
 Delegate general mechanisms with closure joints and follower limits to the assembly specialist for the saved assembly.
 Delegate slider impact, contact with thermal response, and contact reruns to the assembly specialist for the saved

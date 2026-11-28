@@ -41,6 +41,11 @@ class SetReachStudy(model.Record):
     study: assembly.ReachStudy
 
 
+class SetSupplierRelease(model.Record):
+    kind: Literal["set_supplier_release"]
+    release: assembly.SupplierRelease
+
+
 class SetToleranceStack(model.Record):
     kind: Literal["set_tolerance_stack"]
     stack: assembly.ToleranceStack
@@ -74,12 +79,12 @@ class SetDrilling(model.Record):
 class Remove(model.Record):
     kind: Literal["remove_instance", "remove_mate", "remove_mechanism", "remove_tolerance_stack", "remove_route",
                   "remove_harness_circuit", "remove_schematic", "remove_manufacturing_mark", "remove_drilling", "remove_service_path",
-                  "remove_render_scene", "remove_reach_study"]
+                  "remove_render_scene", "remove_reach_study", "remove_supplier_release"]
     id: model.Identifier
 
 
 Command = Annotated[SetInstance | SetMate | SetMechanism | SetToleranceStack | SetRoute | SetHarnessCircuit | SetSchematic |
-                    SetManufacturingMark | SetDrilling | SetServicePath | SetRenderScene | SetReachStudy | Remove,
+                    SetManufacturingMark | SetDrilling | SetServicePath | SetRenderScene | SetReachStudy | SetSupplierRelease | Remove,
                     Field(discriminator="kind")]
 
 
@@ -97,6 +102,7 @@ class Plan(model.Record):
 
 
 class Draft(model.Record):
+    supplier_releases: Annotated[list[assembly.SupplierRelease],Field(max_length=16)] = Field(default_factory=list)
     reach_studies: Annotated[list[assembly.ReachStudy], Field(max_length=12)] = Field(default_factory=list)
     render_scenes: Annotated[list[assembly.RenderScene], Field(max_length=16)] = Field(default_factory=list)
     instances: Annotated[list[assembly.Instance], Field(max_length=assembly.MAX_DIRECT_INSTANCES)] = Field(default_factory=list)
@@ -146,6 +152,7 @@ def apply(draft, plan):
     paths = {item.id: item for item in draft.service_paths}
     scenes = {item.id: item for item in draft.render_scenes}
     reach = {item.id: item for item in draft.reach_studies}
+    suppliers = {item.id:item for item in draft.supplier_releases}
     stacks = {item.id: item for item in draft.tolerance_stacks}
     routes = {item.id: item for item in draft.routes}
     circuits = {item.id: item for item in draft.harness_circuits}
@@ -153,13 +160,13 @@ def apply(draft, plan):
     marks = {item.id: item for item in draft.manufacturing_marks}
     holes = {item.id: item for item in draft.drilling}
     original = (draft.instances, draft.mates, draft.mechanisms, draft.tolerance_stacks, draft.routes, draft.harness_circuits,
-                draft.schematics, draft.manufacturing_marks, draft.drilling, draft.service_paths, draft.render_scenes,draft.reach_studies)
-    if tuple(map(len, (instances, mates, mechanisms, stacks, routes, circuits, schematics, marks, holes, paths, scenes,reach))) != tuple(map(len, original)):
+                draft.schematics, draft.manufacturing_marks, draft.drilling, draft.service_paths, draft.render_scenes,draft.reach_studies,draft.supplier_releases)
+    if tuple(map(len, (instances, mates, mechanisms, stacks, routes, circuits, schematics, marks, holes, paths, scenes,reach,suppliers))) != tuple(map(len, original)):
         raise agent.InvalidPlan("The draft has duplicate assembly identifiers.")
     removals = {"remove_instance": instances, "remove_mate": mates, "remove_mechanism": mechanisms,
                 "remove_tolerance_stack": stacks, "remove_route": routes, "remove_harness_circuit": circuits,
                 "remove_schematic": schematics, "remove_manufacturing_mark": marks, "remove_drilling": holes, "remove_service_path": paths,
-                "remove_render_scene":scenes, "remove_reach_study":reach}
+                "remove_render_scene":scenes, "remove_reach_study":reach,"remove_supplier_release":suppliers}
     for command in plan.commands:
         if isinstance(command, SetInstance):
             instances[command.instance.id] = command.instance
@@ -173,6 +180,8 @@ def apply(draft, plan):
             scenes[command.scene.id] = command.scene
         elif isinstance(command, SetReachStudy):
             reach[command.study.id] = command.study
+        elif isinstance(command,SetSupplierRelease):
+            suppliers[command.release.id]=command.release
         elif isinstance(command, SetToleranceStack):
             stacks[command.stack.id] = command.stack
         elif isinstance(command, SetRoute):
@@ -198,13 +207,13 @@ def apply(draft, plan):
                                      routes=list(routes.values()), harness_circuits=list(circuits.values()),
                                      schematics=list(schematics.values()), manufacturing_marks=list(marks.values()),
                                      annotation_views=draft.annotation_views, drilling=list(holes.values()),render_scenes=list(scenes.values()),
-                                     reach_studies=list(reach.values()),
+                                     reach_studies=list(reach.values()),supplier_releases=list(suppliers.values()),
                                      default_representation=draft.default_representation)
     except ValidationError as error:
         raise agent.InvalidPlan(agent._validation_message(error)) from error
     if (document.instances, document.mates, document.mechanisms, document.tolerance_stacks,
             document.routes, document.harness_circuits, document.schematics, document.manufacturing_marks, document.drilling, document.service_paths,
-            document.render_scenes, document.reach_studies) == original:
+            document.render_scenes, document.reach_studies, document.supplier_releases) == original:
         raise agent.InvalidPlan("The commands leave the assembly unchanged.")
     return document
 
@@ -286,6 +295,10 @@ instance IDs. Port axes point out from each connector, with reversed true when t
 points inward. Use via only for explicit guide points. The server can calculate and validate an obstacle
 bypass when via is omitted. Copy diameters, radius and lead lengths from the user's constraints, and ask
 for missing port, wall or wire details. Use remove_route for explicit removal.
+Use set_supplier_release only to author explicitly approved supplier content. Keep omitted occurrences,
+interfaces and marks excluded. Each component has a public alias, exact occurrence path, explicitly approved
+exterior feature and dictionaries mapping the public aliases to the internal interface/mark IDs. When removing
+one field, keep all other approved values and do not change internal assembly instances or source models.
 Use set_reach_study to edit a saved operator reach and line-of-sight study. Use set_instance when asked to
 move an obstructing part. Keep the pinned target, other positions and all unmentioned operator dimensions
 and limits. A saved reach report distinguishes joint limits, arm motion collisions and eye sight occlusion.

@@ -15,6 +15,7 @@ from pydantic import Field
 from . import agent, assembly_agent, assembly_context, assembly_envelope, assembly_model as spec, assembly_revision_update, inspection_model, model, product_variants, schematic
 from .artifacts import MEDIA_TYPES
 from .appearance_model import RenderRequest
+from .supplier_model import SupplierRequest
 from .documents import DocumentStore
 from .repository import MissingDocument, MissingProject, MissingRevision, ProjectAccessDenied, RevisionConflict
 from .worker import evaluate_assembly, export_part_occurrence
@@ -423,6 +424,19 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
             return JSONResponse({"assembly_id": str(assembly_id), "revision": revision,
                                  "diagram": diagram.model_dump(mode="json"), "measurements": report}, headers=headers)
         return Response(schematic.svg(report, revision), media_type="image/svg+xml", headers=headers)
+
+    @api.get("/{assembly_id}/revisions/{revision}/supplier/{release_id}.vibecatia")
+    def download_supplier_release(project_id:UUID, assembly_id:UUID, revision:Revision, release_id:model.Identifier,
+                                  owner:str=Depends(authenticate)):
+        document=revision_document(owner,project_id,assembly_id,revision)
+        if not any(r.id==release_id for r in document.supplier_releases):
+            raise HTTPException(404,"此修订没有指定的供应商交付清单。")
+        with TemporaryDirectory(prefix="vibecatia-outer-package-") as directory:
+            path=Path(directory)/"delivery.vibecatia"
+            calculate(owner,project_id,assembly_id,document,path,"supplier",
+                      SupplierRequest(assembly_id=assembly_id,revision=revision,release=release_id))
+            return Response(path.read_bytes(),media_type="application/zip",
+                            headers={"Content-Disposition":'attachment; filename="delivery.vibecatia"'})
 
     @api.get("/{assembly_id}/revisions/{revision}/reach/{study_id}.json")
     def ergonomic_report(project_id: UUID, assembly_id: UUID, revision: Revision, study_id: model.Identifier,

@@ -1487,6 +1487,94 @@ test("E92B real conversation installs the one matching company screw and upgrade
   expect(two.measurements.bom.find((r:{part_number:string})=>r.part_number==="CAB-626-B").catalog_origin.edition).toBe(2);
 });
 
+async function supplierFrame(request:APIRequestContext, configured=false) {
+  const cover={parameters:{SECRET_WALL:2},features:[
+    {id:"SECRET_PROFILE",kind:"sketch",profiles:[{kind:"rectangle",width:40,height:26}]},
+    {id:"SECRET_OUTER",kind:"extrude",sketch:"SECRET_PROFILE",distance:18},
+    {id:"SECRET_HOLLOW",kind:"shell",body:"SECRET_OUTER",opening:"+Z",thickness:{parameter:"SECRET_WALL"}}
+  ],outputs:["SECRET_HOLLOW"],publications:{SECRET_TOP:{kind:"plane",reference:{source:"SECRET_OUTER",side:"-Z"}},
+    SECRET_AXIS:{kind:"axis",origin:[3,4,2],direction:"X"}},manufacturing_marks:[
+    {id:"SECRET_TOL",kind:"flatness",reference:{source:"SECRET_HOLLOW",side:"-Y"},value_mm:.06},
+    {id:"SECRET_HIDDEN",kind:"flatness",reference:{source:"SECRET_HOLLOW",side:"+X"},value_mm:.02}]};
+  const {project,root}=await seed(request,"E93 SECRET HOUSING",cover);
+  const motor=await data(request,root+"/parts",{id:randomUUID(),name:"SECRET MOTOR"});
+  await data(request,"/api/projects/"+motor.id+"/revisions",{base_revision:0,command_id:randomUUID(),document:plate(10,12,7)});
+  const assembly=await data(request,root+"/assemblies",{name:"SECRET ASSEMBLY"}),path=root+"/assemblies/"+assembly.id;
+  const components=[{path:["SECRET_COVER"],alias:"Housing",exterior:"SECRET_OUTER",publications:{Mount:"SECRET_TOP",Drive:"SECRET_AXIS"},marks:{FlatA:"SECRET_TOL"}}];
+  await data(request,path+"/revisions",{base_revision:0,command_id:randomUUID(),document:{
+    instances:[{id:"SECRET_COVER",name:"SECRET COVER",fixed:true,source:{kind:"part",project_id:project.id,revision:1},translation:[12,-6,4]},
+    {id:"SECRET_MOTOR",name:"SECRET MOTOR",fixed:true,source:{kind:"part",project_id:motor.id,revision:1}}],
+    supplier_releases:configured?[{id:"delivery1",title:"VendorAssembly",components}]:[]}});
+  return {project,root,motor,assembly,path};
+}
+
+test("E93 exports two real project packages and verifies the independent supplier and editable internal recipients",async({page,request})=>{
+  test.setTimeout(220_000);
+  const {project,root,motor,assembly,path}=await supplierFrame(request);
+  await open(page,project.id,"装配");await label(page,"打开装配").selectOption(assembly.id);
+  await page.getByText("供应商交付",{exact:true}).click();
+  await button(page,"新建交付清单").click();await label(page,"对外项目名称").fill("VendorAssembly");
+  await label(page,"候选组件路径").selectOption("SECRET_COVER");await button(page,"纳入选中组件").click();
+  await label(page,"SECRET_COVER 对外组件名").fill("Housing");await label(page,"SECRET_COVER 批准外形特征").selectOption("SECRET_OUTER");
+  await label(page,"允许接口 SECRET_TOP").check();await label(page,"SECRET_TOP 公开接口名").fill("Mount");await label(page,"SECRET_TOP 公开接口名").press("Tab");
+  await label(page,"允许标注 SECRET_TOL").check();await label(page,"SECRET_TOL 公开标注名").fill("FlatA");await label(page,"SECRET_TOL 公开标注名").press("Tab");
+  await button(page,"应用交付清单").click();await button(page,"保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 2",{exact:true})).toBeVisible();
+  async function download(name:string){
+    const event=page.waitForEvent("download");await button(page,name).click();
+    return readFile((await (await event).path())!);
+  }
+  const supplier=await download("下载供应商包 delivery1"),internal=await download("下载内部完整工程包");
+  const members=unzipSync(supplier),decoded=Object.values(members).map(bytes=>Buffer.from(bytes as Uint8Array).toString()).join("");
+  expect(Object.keys(members)).toHaveLength(2);
+  for(const secret of ["SECRET",project.id,motor.id,assembly.id,"delivery1"])expect(decoded).not.toContain(secret);
+  expect(decoded).toContain("MANIFOLD_SOLID_BREP");expect(decoded).toContain("FlatA");
+  async function receive(bytes:Buffer){
+    const res=await request.post("/api/projects/import-package",{headers:{Authorization:"Bearer "+requireTestDeployment(),"Content-Type":"application/octet-stream"},data:bytes});
+    expect(res.ok(),await res.text()).toBe(true);const project=await res.json(),root="/api/projects/"+project.id;
+    const [assembly]=await data(request,root+"/assemblies");return {root,path:root+"/assemblies/"+assembly.id,assembly};
+  }
+  const vendor=await receive(supplier),inside=await receive(internal);
+  const assemblyDoc=(await data(request,vendor.path+"/revisions/1")).document;
+  expect(assemblyDoc.instances.map((i:{id:string})=>i.id)).toEqual(["Housing"]);
+  const [housing]=assemblyDoc.instances,leaf=await data(request,"/api/projects/"+housing.source.project_id+"/revisions/1");
+  expect(housing.translation).toEqual([12,-6,4]);expect(leaf.document.parameters).toEqual({});
+  expect(Object.keys(leaf.document.publications)).toEqual(["Mount"]);expect(leaf.document.manufacturing_marks.map((m:{id:string})=>m.id)).toEqual(["FlatA"]);
+  expect(leaf.measurements.volume).toBeCloseTo(18720);expect(leaf.measurements.manufacturing_marks[0].value_mm).toBeCloseTo(.06);
+  const mate=await data(request,vendor.path+"/revisions",{base_revision:1,command_id:randomUUID(),document:{...assemblyDoc,
+    instances:[housing,{...housing,id:"Peer",name:"Peer",fixed:false,translation:[12,-6,52]}],mates:[{id:"seat",kind:"plane",
+      first:{instance:"Housing",publication:"Mount"},second:{instance:"Peer",publication:"Mount"},gap:30,opposite:false}]}});
+  expect(Math.abs(mate.measurements.placements.Peer.translation[2]-4)).toBeCloseTo(30);
+  const privateRev=await data(request,inside.root+"/revisions/1");
+  expect(privateRev.document.parameters.SECRET_WALL).toBe(2);expect((await data(request,inside.path+"/revisions/2")).document.instances).toHaveLength(2);
+  const revised=await data(request,inside.root+"/revisions",{base_revision:1,command_id:randomUUID(),document:{...privateRev.document,parameters:{SECRET_WALL:3}}});
+  expect(revised.measurements.volume).toBeGreaterThan(privateRev.measurements.volume);
+  expect((await data(request,root)).current_revision).toBe(1);expect((await data(request,path+"/revisions/2")).document.instances).toHaveLength(2);
+});
+
+test("E93B real conversation restricts an existing supplier release then renames its one approved mark",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");test.setTimeout(330_000);
+  const {project,assembly,path}=await supplierFrame(request,true);
+  const original=(await data(request,path+"/revisions/1")).document;
+  await open(page,project.id,"装配");await label(page,"打开装配").selectOption(assembly.id);await button(page,"设计对话").click();
+  async function ask(prompt:string,n:number){
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:145_000});
+    return (await data(request,path+"/revisions/"+n)).document;
+  }
+  const one=await ask("请编辑当前已保存的供应商交付清单 delivery1，移除公开接口 Drive。保留原来的 Housing 外形、Mount 接口和 FlatA 标注，内部装配不动，直接保存。",2);
+  const two=await ask("把刚才那份清单里唯一保留的公开标注从 FlatA 改叫 FlatB。只改对外名称，仍取原制造标注；保持上轮的接口和组件设置，直接保存。",3);
+  const base=original.supplier_releases[0].components[0],current=two.supplier_releases[0].components[0];
+  expect(one.supplier_releases[0].components).toEqual([{...base,publications:{Mount:"SECRET_TOP"}}]);
+  expect(current).toEqual({...base,publications:{Mount:"SECRET_TOP"},marks:{FlatB:"SECRET_TOL"}});
+  expect(two.instances).toEqual(original.instances);
+  for(const [rev,mark] of [[2,"FlatA"],[3,"FlatB"]] as const){
+    const res=await request.get(path+"/revisions/"+rev+"/supplier/delivery1.vibecatia",{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+    expect(res.ok(),res.statusText()).toBe(true);const text=Buffer.from(unzipSync(await res.body())["manifest.json"]).toString();
+    expect(text).toContain(mark);expect(text).not.toContain("SECRET");expect(text).not.toContain("Drive");
+  }
+});
+
 async function pickShaftRim(page:Page, radius:4|6) {
   const viewport=label(page,"CAD 三维视口");
   await expect(viewport).toHaveAttribute("aria-busy","false");

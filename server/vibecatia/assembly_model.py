@@ -12,6 +12,7 @@ from .model import (AxisName, DatumMark, EdgeReference, FaceSide, HoleSeat, Iden
 from .schematic_model import Schematic
 from .appearance_model import RenderScene
 from .ergonomics_model import ReachStudy
+from .supplier_model import SupplierRelease
 
 
 MAX_DIRECT_INSTANCES = 512
@@ -444,6 +445,7 @@ class Assembly(Record):
     instances: Annotated[list[Instance], Field(min_length=1, max_length=MAX_DIRECT_INSTANCES)]
     render_scenes: Annotated[list[RenderScene], Field(max_length=16)] = Field(default_factory=list, exclude_if=lambda value: not value)
     reach_studies: Annotated[list[ReachStudy], Field(max_length=12)] = Field(default_factory=list, exclude_if=lambda value: not value)
+    supplier_releases: Annotated[list[SupplierRelease],Field(max_length=16)] = Field(default_factory=list,exclude_if=lambda v:not v)
     default_representation: Literal["exact", "envelope"] | None = Field(default=None, exclude_if=lambda value: value is None)
     drilling: Annotated[list[AssemblyHole], Field(max_length=48)] = Field(default_factory=list, exclude_if=lambda value: not value)
     mates: Annotated[list[Mate], Field(max_length=96)] = Field(default_factory=list, exclude_if=lambda value: not value)
@@ -481,6 +483,10 @@ class Assembly(Record):
         for study in self.reach_studies:
             if not {study.target_instance, *study.obstacles} <= identifiers:
                 raise ValueError(f"人因检查 {study.id} 含未找到的装配实例。")
+        if len({r.id for r in self.supplier_releases}) != len(self.supplier_releases):
+            raise ValueError("供应商交付方案 ID 必须唯一。")
+        if any(c.path[0] not in identifiers for r in self.supplier_releases for c in r.components):
+            raise ValueError("供应商交付清单引用了不存在的组件。")
         for item in self.instances:
             for name, drive in item.mate_drives.items():
                 if isinstance(drive, ExternalPlaneDrive) and (drive.target.instance not in identifiers or drive.target.instance == item.id):

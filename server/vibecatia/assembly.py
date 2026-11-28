@@ -10,6 +10,7 @@ import build123d as bd
 from . import assembly_model as spec, assembly_pmi, contact_simulation, flexible_assembly, inspection_model, kinematics, model, routing, schematic, tolerance_analysis
 from .assembly_solver import solve
 from .appearance_model import RenderRequest
+from .supplier_model import SupplierRequest
 from .conversation import BoundarySelection, FaceSelection
 from .geometry import GeometryError, Result, rebuild
 from .nonlinear_contact_model import NonlinearContact
@@ -127,7 +128,7 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
              path: Path | None = None, format: model.Format = "step",
              pair: spec.InterferencePair | inspection_model.Section | inspection_model.Motion | inspection_model.MotionPose | inspection_model.Occurrence |
              inspection_model.Mechanism | inspection_model.MechanismPose | spec.ServicePath | spec.ContactRun | NonlinearContact | spec.DragTarget | spec.Explosion |
-             spec.ManufacturingGeometryPick | FaceSelection | BoundarySelection | RenderRequest | None = None,
+             spec.ManufacturingGeometryPick | FaceSelection | BoundarySelection | RenderRequest | SupplierRequest | None = None,
              label: str = "VibeCATIA Assembly"):
     try:
         authored, authored_definitions = document, definitions
@@ -137,7 +138,8 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
         pick = isinstance(pair, spec.ManufacturingGeometryPick)
         step_output = path is not None and format == "step" and not isinstance(pair, spec.Explosion)
         contextual = isinstance(pair, (FaceSelection, BoundarySelection))
-        exported = ({}, {}) if pick or contextual or step_output or work.driven_paths else None
+        has_deliveries = bool(document.supplier_releases) and pair is None and path is None
+        exported = ({}, {}) if pick or contextual or step_output or work.driven_paths or has_deliveries or isinstance(pair,SupplierRequest) else None
         leaf_paths = {} if isinstance(pair, (inspection_model.Occurrence, inspection_model.MotionPose)) or (
             isinstance(pair, inspection_model.Motion) and (pair.moving_path or pair.obstacle_path)) else None
         tolerances = {} if pair is None or drag is not None else None
@@ -153,6 +155,12 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
                                                                  tolerance_reports=tolerances, local_shapes=local_shapes,
                                                                  route_reports=routes, route_shapes=routed, circuit_reports=circuits,
                                                                  manufacturing=manufacturing, schematic_reports=schematics, origins=work.origins)
+        if isinstance(pair,SupplierRequest):
+            from .supplier_delivery import generate
+            release=next((s for s in document.supplier_releases if s.id==pair.release),None)
+            if not release or path is None:
+                raise GeometryError(pair.release,"找不到可导出的供应商清单。")
+            return generate(release,document,definitions,exported,pair,path)
         if isinstance(pair, RenderRequest):
             from .appearance import render
             scene = next((item for item in document.render_scenes if item.id == pair.scene),None)
@@ -293,6 +301,15 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
                 except (ValueError,RuntimeError) as error:
                     raise GeometryError(study.id,str(error)) from error
             response["measurements"]["reach_studies"] = reports
+        if has_deliveries:
+            from .supplier_delivery import generate
+            reports={}
+            for release in document.supplier_releases:
+                try:
+                    reports[release.id]=generate(release,document,definitions,exported)
+                except (ValueError,RuntimeError) as error:
+                    raise GeometryError(release.id,str(error)) from error
+            response["measurements"]["supplier_releases"] = reports
         if document.service_paths and path is None:
             from .service_path import travel
             response["measurements"]["service_paths"] = {

@@ -36,6 +36,7 @@ import { SceneSelectionTools, useSceneSelection } from "./SceneSelectionTools";
 import { RenderScenes, type RenderScene } from "./RenderScenes";
 import { ReachStudies, type ReachStudy, type ReachReport } from "./ReachStudies";
 import { EnterpriseFasteners, type EnterprisePart } from "./EnterpriseFasteners";
+import { SupplierReleases, type SupplierRelease } from "./SupplierReleases";
 import { Viewport } from "./Viewport";
 
 type Assembly = { id: string; name: string; current_revision: number };
@@ -48,6 +49,7 @@ type Instance = { id: string; name: string; source: Source; translation: Point3;
 export type AssemblyDocument = { instances: Instance[]; default_representation?: Representation; mates?: Mate[]; mechanisms?: MechanismDefinition[];
   render_scenes?: RenderScene[];
   reach_studies?: ReachStudy[];
+  supplier_releases?:SupplierRelease[];
   service_paths?:ServicePath[];
   tolerance_stacks?: ToleranceStack[]; routes?: RouteDefinition[]; harness_circuits?: Circuit[]; manufacturing_marks?: AssemblyMark[];
   schematics?: Schematic[]; annotation_views?: AnnotationView[]; drilling?: AssemblyHole[] };
@@ -693,6 +695,9 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
               reports={previewed || !dirty ? measurements?.reach_studies : undefined} editable={editable && !busy}
               saved={revision>0 && !dirty && !previewed} change={reach_studies=>update({...draft,reach_studies})} show={setReachLines}
               download={id=>void run(()=>api.download(destination+"/revisions/"+revision+"/reach/"+id+".json",id+"-r"+revision+".json"))}/>
+            <SupplierReleases key={"supplier-"+destination} api={api} path={destination} project={projectId} revision={revision} plans={draft.supplier_releases ?? []}
+              saved={revision>0 && !dirty && !previewed} editable={editable && !busy} run={run}
+              change={supplier_releases=>update({...draft,supplier_releases})}/>
             {draft.instances.length >= 2 && <details className="assembly-inspector-section">
               <summary>组件爆炸视图</summary>
               <label>爆炸方向<select aria-label="爆炸方向" value={explosion.axis} disabled={busy} onChange={event => {
