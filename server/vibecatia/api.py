@@ -763,6 +763,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 resolved.append({"kind": item.kind, "source": item.source, "path": [item.source],
                                  "name": instance["name"], "document": instance["source"]})
                 continue
+            if stored["measurements"].get("drilling"):
+                document = assembly_api.spec.Assembly.model_validate(stored["document"])
+                resolved.append(document_planners["assembly_selection"](owner, scope, selection.id, document, pair=item))
+                continue
             if occurrences is None:
                 _, _, locate, _, _ = document_planners["assembly"]
                 occurrences = locate(owner, scope, selection.id, selection.revision)
@@ -800,6 +804,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(422, issue)
             resolved.append(matches[0])
         context = {"id": str(selection.id), "revision": selection.revision, "selections": resolved}
+        if drilling := stored["measurements"].get("drilling"):
+            context["drilling"] = drilling
         if marks := stored["document"].get("manufacturing_marks"):
             context["manufacturing_marks"] = marks
         if diagrams := stored["document"].get("schematics"):

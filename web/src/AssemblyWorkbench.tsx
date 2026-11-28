@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import { Api } from "./api";
 import { AssemblyMates } from "./AssemblyMates";
 import { AssemblyMateDrives } from "./AssemblyMateDrives";
+import { AssemblyDrilling, type AssemblyHole, type DrillingReports } from "./AssemblyDrilling";
 import { AssemblyAgent } from "./AssemblyAgent";
 import { AssemblyOccurrences } from "./AssemblyOccurrences";
 import { AssemblyManufacturingMarks, manufacturingMarkLabel } from "./AssemblyManufacturingMarks";
@@ -42,11 +43,12 @@ type Instance = { id: string; name: string; source: Source; translation: Point3;
   mate_drives?: Record<string, number> };
 export type AssemblyDocument = { instances: Instance[]; mates?: Mate[]; mechanisms?: MechanismDefinition[];
   tolerance_stacks?: ToleranceStack[]; routes?: RouteDefinition[]; harness_circuits?: Circuit[]; manufacturing_marks?: AssemblyMark[];
-  schematics?: Schematic[]; annotation_views?: AnnotationView[] };
+  schematics?: Schematic[]; annotation_views?: AnnotationView[]; drilling?: AssemblyHole[] };
 type Document = AssemblyDocument;
 export type AssemblyMeasurements = Omit<Measurements, "manufacturing_marks"> & { instance_count: number;
   constraints?: MateDiagnostics; placements?: Record<string, { translation: Point3; rotation: Point3 }>;
   subassembly_bom?: { assembly_id: string; revision: number; name: string; quantity: number }[];
+  drilling?: DrillingReports;
   tolerance_stacks?: Record<string, StackReport>;
   routes?: Record<string, RouteReport>;
   harness_circuits?: Record<string, CircuitReport>;
@@ -154,6 +156,8 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
   const definitions = draft.mechanisms ?? [];
   const activeMechanism = definitions.find(item => item.id === mechanismId);
   const requiredBy = [
+    ...(draft.drilling ?? []).filter(hole => [hole.guide, ...hole.targets].some(binding => binding.path[0] === selected))
+      .map(hole => "装配孔 " + hole.id),
     ...definitions.filter(item => usesComponent(item, selected)).map(item => item.name),
     ...(draft.tolerance_stacks ?? []).filter(item => item.terms.some(term => term.first.instance === selected || term.second.instance === selected))
       .map(item => item.name),
@@ -558,6 +562,10 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
             {draft.instances.length >= 2 && <AssemblyMates key={"mates-" + active.id} instances={draft.instances} mates={draft.mates ?? []}
               disabled={busy || !editable} diagnostics={previewed || !dirty ? measurements?.constraints : undefined}
               change={mates => update({ ...draft, mates })} />}
+            {!!draft.instances.length && <AssemblyDrilling key={destination + "/" + revision} api={api} endpoint={destination}
+              revision={revision} draft={draft} busy={busy} reports={previewed || !dirty ? measurements?.drilling : undefined}
+              update={editable && revision === (assemblies.find(item => item.id === active.id)?.current_revision ?? active.current_revision)
+                ? drilling => update({ ...draft, drilling }) : undefined} />}
             {draft.instances.length > 0 && <ToleranceStacks key={"stacks-" + active.id}
               components={draft.instances} items={draft.tolerance_stacks ?? []} disabled={busy || !editable}
               reports={previewed || !dirty ? measurements?.tolerance_stacks : undefined}

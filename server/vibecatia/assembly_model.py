@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import Field, FiniteFloat, StringConstraints, model_validator
 
 from .inspection_model import Mechanism
-from .model import (AxisName, DatumMark, EdgeReference, FaceSide, Identifier, OrientationMark, PlanarFaceReference, PositionMark,
+from .model import (AxisName, DatumMark, EdgeReference, FaceSide, HoleSeat, Identifier, MetricThread, OrientationMark, PlanarFaceReference, PositionMark,
                     PublicationName, Record, SurfaceToleranceMark)
 from .schematic_model import Schematic
 
@@ -41,6 +41,34 @@ class AssemblyFaceReference(Record):
     path: OccurrencePath
     part: PartSource
     geometry: PlanarFaceReference
+
+
+PositiveLength = Annotated[FiniteFloat, Field(gt=0)]
+
+
+class AssemblyHoleTarget(Record):
+    path: OccurrencePath
+    part: PartSource
+    body: Identifier
+    diameter: PositiveLength
+    depth: PositiveLength | None = None
+    seat: HoleSeat | None = None
+    thread: MetricThread | None = None
+
+
+class AssemblyHole(Record):
+    id: Identifier
+    guide: AssemblyFaceReference
+    centers: Annotated[list[tuple[FiniteFloat, FiniteFloat]], Field(min_length=1, max_length=128)]
+    targets: Annotated[list[AssemblyHoleTarget], Field(min_length=1, max_length=64)]
+
+    @model_validator(mode="after")
+    def unique_targets(self):
+        if len(set(self.centers)) != len(self.centers):
+            raise ValueError(f"装配孔 {self.id} 的孔心重复。")
+        if len({(item.path, item.body) for item in self.targets}) != len(self.targets):
+            raise ValueError(f"装配孔 {self.id} 的作用目标重复。")
+        return self
 
 
 class AssemblyEdgeReference(Record):
@@ -339,6 +367,7 @@ class AnnotationView(Record):
 
 class Assembly(Record):
     instances: Annotated[list[Instance], Field(min_length=1, max_length=64)]
+    drilling: Annotated[list[AssemblyHole], Field(max_length=48)] = Field(default_factory=list, exclude_if=lambda value: not value)
     mates: Annotated[list[Mate], Field(max_length=96)] = Field(default_factory=list, exclude_if=lambda value: not value)
     mechanisms: Annotated[list[MechanismDefinition], Field(max_length=16)] = Field(
         default_factory=list, exclude_if=lambda value: not value,
@@ -363,6 +392,12 @@ class Assembly(Record):
         identifiers = {instance.id for instance in self.instances}
         if len(identifiers) != len(self.instances):
             raise ValueError("Assembly instance identifiers must be unique")
+        if len({hole.id for hole in self.drilling}) != len(self.drilling):
+            raise ValueError("装配孔编号须各不相同。")
+        for hole in self.drilling:
+            for binding in (hole.guide, *hole.targets):
+                if binding.path[0] not in identifiers:
+                    raise ValueError(f"装配孔 {hole.id} 的实例路径 {'/'.join(binding.path)} 已失效，请重新绑定。")
         if len({mate.id for mate in self.mates}) != len(self.mates):
             raise ValueError("Assembly mate identifiers must be unique")
         for mate in self.mates:

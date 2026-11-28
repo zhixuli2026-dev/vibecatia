@@ -432,13 +432,15 @@ def _solved_occurrences(source, definitions, placements):
 
 def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, format=None):
     try:
-        root, definitions, _, _ = flexible_assembly.materialize(root, definitions)
+        work = flexible_assembly.materialize(root, definitions, assets)
+        root, definitions = work.document, work.definitions
         layouts = [drawing, *drawing.additional_pages]
         has_flat = any(view.kind == "flat_pattern" for page in layouts for view in page.views)
         has_bom = any(page.include_bom for page in layouts)
         hole_callouts = any(view.hole_callouts for page in layouts for view in page.views)
         exported = ({}, {}) if has_bom or has_flat or hole_callouts else None
         shape, _, _, _, quantities = assemble(root, definitions, assets, exported=exported)
+        quantities = work.quantities(quantities)
         bom = [{"item": number, "name": definitions[source][0], "revision": source.revision, "quantity": count}
                for number, (source, count) in enumerate(quantities.items(), 1)] if has_bom else []
         occurrences, threads = [], []
@@ -446,10 +448,10 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
             parts, placements = exported
             if has_bom or any(part.threads for part in parts.values()):
                 numbers = {part: i for i, part in enumerate(quantities, 1)}
-                for path, (names, part, pose) in _solved_occurrences(drawing.source, definitions, placements).items():
+                for path, (names, part, pose) in _solved_occurrences(root.instances[0].source, definitions, placements).items():
                     if has_bom:
                         center = pose.point(tuple(parts[part].shape.bounding_box().center()))
-                        occurrences.append((path, " / ".join(names), numbers[part], bd.Vector(center)))
+                        occurrences.append((path, " / ".join(names), numbers[work.origins.get(part, part)], bd.Vector(center)))
                     if hole_callouts:
                         threads.extend(tap.placed(pose.point, pose.rotation.apply) for tap in parts[part].threads)
         elif hole_callouts:

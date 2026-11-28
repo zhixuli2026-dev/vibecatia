@@ -9,6 +9,7 @@ import build123d as bd
 
 from . import assembly_model as spec, assembly_pmi, contact_simulation, flexible_assembly, inspection_model, kinematics, model, routing, schematic, tolerance_analysis
 from .assembly_solver import solve
+from .conversation import BoundarySelection, FaceSelection
 from .geometry import GeometryError, Result, rebuild
 from .nonlinear_contact_model import NonlinearContact
 from .topology import resolve_face
@@ -24,7 +25,7 @@ def _place(shape, pose):
 
 def build(document: spec.Assembly, definitions, assets: dict[UUID, Path], drag=None, exported=None, leaf_paths=None,
           tolerance_reports=None, local_shapes=None, route_reports=None, route_shapes=None, circuit_reports=None,
-          manufacturing=None, schematic_reports=None):
+          manufacturing=None, schematic_reports=None, origins=None):
     parts = {} if exported is None else exported[0]
     positions = {} if exported is None else exported[1]
     quantities = Counter()
@@ -39,7 +40,7 @@ def build(document: spec.Assembly, definitions, assets: dict[UUID, Path], drag=N
             try:
                 if isinstance(part, spec.PartSource):
                     if part not in parts:
-                        parts[part] = rebuild(source, assets)
+                        parts[part] = source if isinstance(source, Result) else rebuild(source, assets)
                     shape = parts[part].shape
                     published[instance.id] = parts[part].publications
                     quantities[part] += 1
@@ -61,7 +62,7 @@ def build(document: spec.Assembly, definitions, assets: dict[UUID, Path], drag=N
         if exported is not None or manufacturing is not None:
             positions[assembly_source] = poses
         if manufacturing is not None and assembly.manufacturing_marks:
-            manufacturing[assembly_source] = assembly_pmi.resolve(assembly, definitions, parts, positions, assembly_source)
+            manufacturing[assembly_source] = assembly_pmi.resolve(assembly, definitions, parts, positions, assembly_source, origins)
 
         children = {}
         leaves = {}
@@ -121,15 +122,17 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
              path: Path | None = None, format: model.Format = "step",
              pair: spec.InterferencePair | inspection_model.Section | inspection_model.Motion | inspection_model.MotionPose | inspection_model.Occurrence |
              inspection_model.Mechanism | inspection_model.MechanismPose | spec.ContactRun | NonlinearContact | spec.DragTarget | spec.Explosion |
-             spec.ManufacturingGeometryPick | None = None,
+             spec.ManufacturingGeometryPick | FaceSelection | BoundarySelection | None = None,
              label: str = "VibeCATIA Assembly"):
     try:
-        authored = document
-        document, definitions, driven_paths, subassembly_bom = flexible_assembly.materialize(document, definitions)
+        authored, authored_definitions = document, definitions
+        work = flexible_assembly.materialize(document, definitions, assets)
+        document, definitions = work.document, work.definitions
         drag = pair if isinstance(pair, spec.DragTarget) else None
         pick = isinstance(pair, spec.ManufacturingGeometryPick)
         step_output = path is not None and format == "step" and not isinstance(pair, spec.Explosion)
-        exported = ({}, {}) if pick or step_output or driven_paths else None
+        contextual = isinstance(pair, (FaceSelection, BoundarySelection))
+        exported = ({}, {}) if pick or contextual or step_output or work.driven_paths else None
         leaf_paths = {} if isinstance(pair, (inspection_model.Occurrence, inspection_model.MotionPose)) or (
             isinstance(pair, inspection_model.Motion) and (pair.moving_path or pair.obstacle_path)) else None
         tolerances = {} if pair is None or drag is not None else None
@@ -143,9 +146,12 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
         shape, instances, poses, constraints, quantities = build(document, definitions, assets, drag, exported, leaf_paths,
                                                                  tolerance_reports=tolerances, local_shapes=local_shapes,
                                                                  route_reports=routes, route_shapes=routed, circuit_reports=circuits,
-                                                                 manufacturing=manufacturing, schematic_reports=schematics)
+                                                                 manufacturing=manufacturing, schematic_reports=schematics, origins=work.origins)
         if pick:
-            return assembly_pmi.pick(document, definitions, *exported, pair)
+            return assembly_pmi.pick(document, definitions, *exported, pair, work.origins)
+        if contextual:
+            from .assembly_drilling import context_pick
+            return context_pick(work, *exported, pair)
         if isinstance(pair, NonlinearContact):
             from . import nonlinear_contact
 
@@ -235,6 +241,7 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
                 raise GeometryError("assembly", "无法写入 STEP 装配结构。")
         elif path is not None:
             output.export(path, format, selectable=instances)
+        quantities = work.quantities(quantities)
         bom = [{"project_id": str(source.project_id), "revision": source.revision,
                 "name": definitions[source][0], "quantity": count} for source, count in quantities.items()]
         def placements_of(solved):
@@ -244,10 +251,12 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
         placements = placements_of(poses)
         response = {"measurements": {**output.measurements(), "instance_count": sum(quantities.values()), "bom": bom,
                                      "placements": placements, "constraints": constraints}}
-        if driven_paths:
-            response["measurements"]["subassembly_bom"] = subassembly_bom
+        if work.drilling:
+            response["measurements"]["drilling"] = work.drilling
+        if work.driven_paths:
+            response["measurements"]["subassembly_bom"] = work.subassembly_bom
             response["measurements"]["driven_placements"] = {
-                path: placements_of(exported[1][source]) for path, source in driven_paths.items()
+                path: placements_of(exported[1][source]) for path, source in work.driven_paths.items()
             }
         if tolerances:
             response["measurements"]["tolerance_stacks"] = tolerances
@@ -258,7 +267,7 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
         if schematics:
             response["measurements"]["schematics"] = schematics
         if manufacturing and None in manufacturing:
-            response["measurements"]["manufacturing_marks"] = [item.report() for item in manufacturing[None]]
+            response["measurements"]["manufacturing_marks"] = [item.report(work.origins) for item in manufacturing[None]]
         if drag is not None:
             candidate = authored.model_copy(update={"instances": [
                 item if item.fixed else item.model_copy(update={
@@ -266,6 +275,10 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
                 }) for item in authored.instances
             ]})
             solved = placements[drag.instance]["translation"]
+            if work.drilling:
+                response = evaluate(candidate, authored_definitions, assets, path, format, label=label)
+                if "error" in response:
+                    return response
             response.update(document=candidate.model_dump(mode="json"), drag={"requested": drag.translation, "solved": solved,
                                                                               "distance_mm": dist(drag.translation, solved)})
         return response

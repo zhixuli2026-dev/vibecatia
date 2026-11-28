@@ -51,14 +51,19 @@ class SetManufacturingMark(model.Record):
     mark: assembly.AssemblyManufacturingMark
 
 
+class SetDrilling(model.Record):
+    kind: Literal["set_drilling"]
+    hole: assembly.AssemblyHole
+
+
 class Remove(model.Record):
     kind: Literal["remove_instance", "remove_mate", "remove_mechanism", "remove_tolerance_stack", "remove_route",
-                  "remove_harness_circuit", "remove_schematic", "remove_manufacturing_mark"]
+                  "remove_harness_circuit", "remove_schematic", "remove_manufacturing_mark", "remove_drilling"]
     id: model.Identifier
 
 
 Command = Annotated[SetInstance | SetMate | SetMechanism | SetToleranceStack | SetRoute | SetHarnessCircuit | SetSchematic |
-                    SetManufacturingMark | Remove,
+                    SetManufacturingMark | SetDrilling | Remove,
                     Field(discriminator="kind")]
 
 
@@ -76,6 +81,7 @@ class Plan(model.Record):
 
 class Draft(model.Record):
     instances: Annotated[list[assembly.Instance], Field(max_length=64)] = Field(default_factory=list)
+    drilling: Annotated[list[assembly.AssemblyHole], Field(max_length=48)] = Field(default_factory=list)
     mates: Annotated[list[assembly.Mate], Field(max_length=96)] = Field(default_factory=list)
     mechanisms: Annotated[list[assembly.MechanismDefinition], Field(max_length=16)] = Field(default_factory=list)
     tolerance_stacks: Annotated[list[assembly.ToleranceStack], Field(max_length=16)] = Field(default_factory=list)
@@ -118,13 +124,14 @@ def apply(draft, plan):
     circuits = {item.id: item for item in draft.harness_circuits}
     schematics = {item.id: item for item in draft.schematics}
     marks = {item.id: item for item in draft.manufacturing_marks}
+    holes = {item.id: item for item in draft.drilling}
     original = (draft.instances, draft.mates, draft.mechanisms, draft.tolerance_stacks, draft.routes, draft.harness_circuits,
-                draft.schematics, draft.manufacturing_marks)
-    if tuple(map(len, (instances, mates, mechanisms, stacks, routes, circuits, schematics, marks))) != tuple(map(len, original)):
+                draft.schematics, draft.manufacturing_marks, draft.drilling)
+    if tuple(map(len, (instances, mates, mechanisms, stacks, routes, circuits, schematics, marks, holes))) != tuple(map(len, original)):
         raise agent.InvalidPlan("The draft has duplicate assembly identifiers.")
     removals = {"remove_instance": instances, "remove_mate": mates, "remove_mechanism": mechanisms,
                 "remove_tolerance_stack": stacks, "remove_route": routes, "remove_harness_circuit": circuits,
-                "remove_schematic": schematics, "remove_manufacturing_mark": marks}
+                "remove_schematic": schematics, "remove_manufacturing_mark": marks, "remove_drilling": holes}
     for command in plan.commands:
         if isinstance(command, SetInstance):
             instances[command.instance.id] = command.instance
@@ -142,6 +149,8 @@ def apply(draft, plan):
             schematics[command.schematic.id] = command.schematic
         elif isinstance(command, SetManufacturingMark):
             marks[command.mark.id] = command.mark
+        elif isinstance(command, SetDrilling):
+            holes[command.hole.id] = command.hole
         else:
             items = removals[command.kind]
             if command.id not in items:
@@ -152,11 +161,11 @@ def apply(draft, plan):
                                      mechanisms=list(mechanisms.values()), tolerance_stacks=list(stacks.values()),
                                      routes=list(routes.values()), harness_circuits=list(circuits.values()),
                                      schematics=list(schematics.values()), manufacturing_marks=list(marks.values()),
-                                     annotation_views=draft.annotation_views)
+                                     annotation_views=draft.annotation_views, drilling=list(holes.values()))
     except ValidationError as error:
         raise agent.InvalidPlan(agent._validation_message(error)) from error
     if (document.instances, document.mates, document.mechanisms, document.tolerance_stacks,
-            document.routes, document.harness_circuits, document.schematics, document.manufacturing_marks) == original:
+            document.routes, document.harness_circuits, document.schematics, document.manufacturing_marks, document.drilling) == original:
         raise agent.InvalidPlan("The commands leave the assembly unchanged.")
     return document
 
@@ -209,6 +218,8 @@ Use action "change" with validated commands when editing components or mates. Pr
 For different working positions of repeated subassemblies, keep the same saved assembly source on both instances.
 Use mate_drives on each instance to set the source plane mate's gap in millimeters or angle mate's angle in degrees.
 Bind an actual mate ID from the pinned source; ask which mate to drive if unspecified and ambiguous.
+For assembly drilling, use set_drilling with a picked guide face, its in-plane UV centers in millimeters and each affected
+leaf occurrence path, pinned part, finished body and machining dimensions. Keep neighboring instances and master parts intact.
 For formats requested after confirming a change, use delivery_formats. For an export of a saved revision, use action "deliver" and format.
 Use the exact instance identifiers from the draft when referring to an existing component. Source revisions are pinned.
 For explicitly saving, changing or deleting a mechanism, use set_mechanism or remove_mechanism.

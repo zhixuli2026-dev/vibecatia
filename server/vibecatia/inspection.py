@@ -30,17 +30,20 @@ def _selection(features, probe):
     return body, candidates[0]
 
 
+def select_vertex(outputs, point, tolerance):
+    hit = bd.Vector(point)
+    candidates = sorted((distance, identifier, tuple(position)) for identifier, shape in outputs for vertex in shape.vertices()
+                        for position in [vertex.center()] for distance in [(position - hit).length] if distance <= tolerance)
+    distinct = list(dict.fromkeys(candidates))
+    if not distinct or (len(distinct) > 1 and distinct[1][0] - distinct[0][0] < tolerance / 5):
+        raise ValueError("请在可见顶点附近点击，避免同时选中多个顶点。")
+    _, source, coordinates = distinct[0]
+    return spec.VertexProbe(kind="vertex", source=source, coordinates=coordinates).model_dump(mode="json")
+
+
 def pick_vertex(document, point, tolerance, assets=None, *, source=None):
     try:
-        model = rebuild(document, assets)
-        hit = bd.Vector(point)
-        candidates = sorted((distance, identifier, tuple(position)) for identifier, shape in model.pickable_outputs(source) for vertex in shape.vertices()
-                            for position in [vertex.center()] for distance in [(position - hit).length] if distance <= tolerance)
-        distinct = list(dict.fromkeys(candidates))
-        if not distinct or (len(distinct) > 1 and distinct[1][0] - distinct[0][0] < tolerance / 5):
-            raise ValueError("请在可见顶点附近点击，避免同时选中多个顶点。")
-        _, source, coordinates = distinct[0]
-        return spec.VertexProbe(kind="vertex", source=source, coordinates=coordinates).model_dump(mode="json")
+        return select_vertex(rebuild(document, assets).pickable_outputs(source), point, tolerance)
     except (GeometryError, ValueError, RuntimeError) as error:
         return {"error": {"feature": getattr(error, "feature", "selection"), "message": str(error)}}
 

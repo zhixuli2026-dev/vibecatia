@@ -199,6 +199,101 @@ test("E71 drives two occurrences of one saved clamp and restores their distinct 
   await check(restoredPath, 2, 15);
 });
 
+test("E72 scopes counterbored, through and tapped assembly holes to one three-plate fixture", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E72 三层板", plate(50, 30, 12));
+  const part = { kind: "part", project_id: project.id, revision: 1 };
+  const nested = await data(request, root + "/assemblies", { name: "三层夹具" });
+  const fixture = { kind: "assembly", assembly_id: nested.id, revision: 1 };
+  const component = (id: string, name: string, source: typeof part | typeof fixture, x: number, z: number) =>
+    ({ id, name, fixed: true, source, translation: [x, 0, z] });
+  const instances = [component("top", "上板", part, 0, 26), component("middle", "中板", part, 0, 13), component("bottom", "下板", part, 0, 0)];
+  await data(request, root + "/assemblies/" + nested.id + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances } });
+  const head = await data(request, root + "/assemblies", { name: "定位钻模" });
+  const path = root + "/assemblies/" + head.id;
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    component("left", "左工位", fixture, 0, 0), component("right", "右工位", fixture, 70, 0), component("guide", "定位板", part, 0, 42)] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(head.id);
+  await expect(page.getByText("已保存 · 装配修订 1", { exact: true })).toBeVisible();
+  await page.getByText("装配孔加工", { exact: true }).click();
+  await button(page, "新建装配孔").click();
+  const leafSelect = page.getByRole("combobox", { name: "叶实例", exact: true });
+  await leafSelect.selectOption("guide");
+  await button(page, "拾取装配孔定位面").click();
+  const view = label(page, "装配孔定位三维视口");
+  await expect(view).toHaveAttribute("aria-busy", "false");
+  await page.locator("details").filter({ has: view }).getByRole("button", { name: "俯视", exact: true }).click();
+  const picked = page.waitForResponse(response => response.url().endsWith("/preview/manufacturing/pick"));
+  const { width, height } = (await view.boundingBox())!;
+  await view.click({ position: { x: width / 2, y: height / 2 } });
+  expect(await (await picked).json()).toMatchObject({ path: ["guide"], geometry: { side: "+Z", source: "solid" } });
+  await label(page, "孔心 1 U mm").fill("-8");
+  await button(page, "添加孔心").click();
+  await label(page, "孔心 2 U mm").fill("8");
+  for (const id of ["top", "middle", "bottom"]) {
+    await leafSelect.selectOption("left/" + id);
+    await button(page, "添加加工目标").click();
+  }
+  const upper = page.getByRole("group", { name: "左工位 / 上板", exact: true });
+  await upper.getByRole("combobox", { name: "孔座", exact: true }).selectOption("counterbore");
+  const lower = page.getByRole("group", { name: "左工位 / 下板", exact: true });
+  await lower.getByLabel("底孔直径 mm").fill("5");
+  await lower.getByLabel("盲孔").check();
+  await lower.getByLabel("钻深 mm").fill("13");
+  await lower.getByLabel("公制内螺纹").check();
+  await button(page, "应用装配孔").click();
+  await button(page, "保存装配修订").click();
+  await expect(page.getByText(/无法保留孔底材料/).first()).toBeVisible();
+  expect((await data(request, path)).current_revision).toBe(1);
+  await button(page, "编辑 drill-1").click();
+  await lower.getByLabel("钻深 mm").fill("9");
+  await button(page, "应用装配孔").click();
+  const saveRevision = async (n: number) => {
+    await button(page, "保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 " + n, { exact: true })).toBeVisible();
+  };
+  await saveRevision(2);
+  const check = async (path: string, n: number, shift: number) => {
+    const row = await data(request, path + "/revisions/" + n);
+    const targets = row.measurements.drilling["drill-1"].targets;
+    expect(targets.map((t: { path: string[] }) => t.path.join("/"))).toEqual(["left/top", "left/middle", "left/bottom"]);
+    const removed = [Math.PI * 312, Math.PI * 216, Math.PI * 112.5];
+    for (let i = 0; i < targets.length; i++) {
+      expect(targets[i].volume_removed_mm3).toBeCloseTo(removed[i], 5);
+      expect(targets[i].entries_mm.map((p: number[]) => p[0])).toEqual([shift - 8, shift + 8]);
+    }
+    expect(targets[2].threads[0].callout).toBe("M6×1 ↧7");
+    expect(row.measurements.bom).toMatchObject([{ quantity: 7, revision: 1 }]);
+    expect(row.measurements.volume).toBeCloseTo(7 * 50 * 30 * 12 - removed.reduce((a, b) => a + b), 4);
+  };
+  await check(path, 2, 0);
+  await page.locator(".assembly-explorer .feature-list").getByRole("button", { name: /定位板/ }).click();
+  await expect(button(page, "移除选中组件")).toBeDisabled();
+  await expect(page.getByText(/装配孔 drill-1 引用了该组件/)).toBeVisible();
+  await label(page, "位移 X mm").fill("2");
+  await saveRevision(3);
+  await check(path, 3, 2);
+  const thread = randomUUID();
+  await data(request, "/api/design/threads", { id: thread, title: "孔壁上下文", project_id: project.id });
+  const turn = await data(request, "/api/design/threads/" + thread + "/turns", { id: randomUUID(), prompt: "查看这个孔壁",
+    assembly: { id: head.id, revision: 3, selections: [{ kind: "face", source: "left", point: [15, 0, 37], normal: [-1, 0, 0] }] } });
+  expect(turn.context.assembly.selections[0]).toMatchObject({ path: ["left", "top"], document: part, surface: { type: "cylinder" } });
+  await button(page, "零件").click();
+  await page.getByText("项目包", { exact: true }).click();
+  const download = page.waitForEvent("download");
+  await button(page, "下载已保存项目包").click();
+  const upload = page.waitForResponse(response => response.url().endsWith("/api/projects/import-package"));
+  await label(page, "VibeCATIA 项目包").setInputFiles({ name: "drilling.vibecatia", mimeType: "application/zip",
+    buffer: await readFile((await (await download).path())!) });
+  const response = await upload;
+  expect(response.status(), await response.text()).toBe(201);
+  const restored = "/api/projects/" + (await response.json()).id;
+  const groups: { id: string; name: string }[] = await data(request, restored + "/assemblies");
+  const imported = restored + "/assemblies/" + groups.find(g => g.name === "定位钻模")!.id;
+  await check(imported, 2, 0);
+  await check(imported, 3, 2);
+});
+
 test("E46 publishes multiple pages with independent sections and a fixed common source", async ({ page, request }) => {
   const { project, root } = await seed(request, "E46 模型", plate());
   const drawing = await data(request, root + "/drawings", { name: "多页加工图" });

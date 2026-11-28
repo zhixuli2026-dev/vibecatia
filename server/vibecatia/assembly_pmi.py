@@ -17,8 +17,9 @@ class Target:
     world_point: tuple[float, float, float]
     world_normal: np.ndarray | None
 
-    def report(self):
-        return {"position_mm": self.world_point, "path": self.path, "part": self.part.model_dump(mode="json")}
+    def report(self, origins=None):
+        source = (origins or {}).get(self.part, self.part)
+        return {"position_mm": self.world_point, "path": self.path, "part": source.model_dump(mode="json")}
 
 
 @dataclass
@@ -26,10 +27,10 @@ class Mark(Target):
     details: dict
     other_targets: tuple[Target, ...] = ()
 
-    def report(self):
-        result = {**self.details, **super().report()}
+    def report(self, origins=None):
+        result = {**self.details, **super().report(origins)}
         if self.other_targets:
-            result["other_targets"] = [target.report() for target in self.other_targets]
+            result["other_targets"] = [target.report(origins) for target in self.other_targets]
         return result
 
 
@@ -51,7 +52,7 @@ def occurrence(document, definitions, positions, root, path):
     raise ValueError("无法在当前总装找到该零件实例路径。")
 
 
-def pick(document, definitions, parts, positions, request):
+def pick(document, definitions, parts, positions, request, origins=None):
     part, poses = occurrence(document, definitions, positions, None, request.path)
     point, normal = np.asarray(request.point), np.asarray(request.normal)
     for pose in poses:
@@ -61,12 +62,13 @@ def pick(document, definitions, parts, positions, request):
     outputs = parts[part].pickable_outputs(None)
     selected = (topology.select_face(outputs, point, normal) if request.kind == "face"
                 else topology.select_edge(outputs, point, request.tolerance, circular_rim=True))
-    return {"path": request.path, "part": part.model_dump(mode="json"), "geometry": selected["reference"]}
+    source = (origins or {}).get(part, part)
+    return {"path": request.path, "part": source.model_dump(mode="json"), "geometry": selected["reference"]}
 
 
-def _bound_target(mark, binding, document, definitions, parts, positions, root):
+def _bound_target(mark, binding, document, definitions, parts, positions, root, origins):
     part, poses = occurrence(document, definitions, positions, root, binding.path)
-    if part != binding.part:
+    if (origins or {}).get(part, part) != binding.part:
         raise ValueError(f"{'/'.join(binding.path)} 的实例已换用其他零件或修订，请重新拾取并绑定几何。")
     reference = binding.geometry
     source = next((shape for _, shape in parts[part].pickable_outputs(reference.source)), None)
@@ -88,7 +90,7 @@ def _bound_target(mark, binding, document, definitions, parts, positions, root):
     return Target(part, binding.path, entity, tuple(map(float, point)), normal), details
 
 
-def resolve(document, definitions, parts, positions, root=None):
+def resolve(document, definitions, parts, positions, root=None, origins=None):
     letters = {item.id: item.letter for item in document.manufacturing_marks if item.kind == "datum"}
     datums = {}
     resolved = []
@@ -102,10 +104,10 @@ def resolve(document, definitions, parts, positions, root=None):
         binding = mark.reference
         path = binding.path
         try:
-            primary, details = _bound_target(mark, binding, document, definitions, parts, positions, root)
+            primary, details = _bound_target(mark, binding, document, definitions, parts, positions, root, origins)
             targets = [primary]
             for extra in getattr(mark, "other_targets", ()):
-                target, _ = _bound_target(mark, extra, document, definitions, parts, positions, root)
+                target, _ = _bound_target(mark, extra, document, definitions, parts, positions, root, origins)
                 if any(target.path == item.path and target.entity.is_same(item.entity) for item in targets):
                     raise ValueError("同一标注中的各几何目标须不同。")
                 targets.append(target)

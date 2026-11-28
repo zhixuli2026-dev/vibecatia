@@ -297,7 +297,7 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
                                   owner: str = Depends(authenticate)):
         current(owner, project_id, assembly_id, request.base_revision)
         definitions, _ = load_source_models(repository(), owner, project_id, assembly_id, request.document)
-        return assembly_context.catalogue(request.document, definitions)
+        return assembly_context.catalogue(request.document, definitions, include_outputs=True)
 
     @api.post("/{assembly_id}/preview/manufacturing/mesh")
     def manufacturing_mesh(project_id: UUID, assembly_id: UUID, request: spec.ManufacturingOccurrence,
@@ -445,7 +445,8 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
             planning["required_instance_ids"] = required_ids
         if request.base_revision and request.draft is None and conversation is not None:
             entries = context(owner, project_id, assembly_id, request.base_revision)
-            planning["occurrences"] = [{"path": list(path), "names": list(names)} for path, (names, _, _) in entries.items()]
+            planning["occurrences"] = [{"path": list(path), "names": list(names), "part": part.model_dump(mode="json")}
+                                       for path, (names, part, _) in entries.items()]
         if request.reply_to:
             previous = store().proposal(owner, project_id, assembly_id, request.reply_to)
             if previous["base_revision"] != request.base_revision or previous["plan"]["action"] != "clarify":
@@ -474,6 +475,10 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
 
                             prior = {mark.id: references(mark) for mark in draft.manufacturing_marks}
                             for command in plan.commands:
+                                if selected and isinstance(command, assembly_agent.SetDrilling):
+                                    previous = next((hole.guide for hole in draft.drilling if hole.id == command.hole.id), None)
+                                    if command.hole.guide != previous and command.hole.guide.model_dump(mode="json") not in selected:
+                                        raise agent.InvalidPlan("装配孔定位面须绑定到本轮拾取的几何。")
                                 if not selected or not isinstance(command, assembly_agent.SetManufacturingMark):
                                     continue
                                 mark = command.mark
@@ -559,4 +564,5 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
             return file(owner, project_id, identifier, spec.Assembly.model_validate(document), "preview", "glb")
 
         planners["assembly"] = plan_assembly, confirm, context, revalidate, candidate_view
+        planners["assembly_selection"] = calculate
     return api

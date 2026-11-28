@@ -34,15 +34,19 @@ class Pair(model.Record):
     target_project_id: UUID
 
 
-def catalogue(document, definitions, path=(), names=()):
+def catalogue(document, definitions, path=(), names=(), *, include_outputs=False):
     rows = []
     for instance in document.instances:
         chain, titles = (*path, instance.id), (*names, instance.name)
         source = instance.source
         if isinstance(source, assembly.PartSource):
-            rows.append({"path": chain, "names": titles, "part": source.model_dump(mode="json")})
+            row = {"path": chain, "names": titles, "part": source.model_dump(mode="json")}
+            if include_outputs:
+                part = definitions[source][1]
+                row.update(outputs=[key for key in part.outputs if key not in part.suppressed], parameters=list(part.parameters))
+            rows.append(row)
         else:
-            rows.extend(catalogue(definitions[source][1], definitions, chain, titles))
+            rows.extend(catalogue(definitions[source][1], definitions, chain, titles, include_outputs=include_outputs))
     return rows
 
 

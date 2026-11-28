@@ -313,7 +313,7 @@ def edit_sketch(feature, parameters, operation, history=None, assets=None):
     return {"feature": updated.model_dump(mode="json"), "solution": result}
 
 
-def _holes(feature: model.Holes, body: bd.Shape, plane: bd.Plane, dim, threads) -> bd.Shape:
+def _holes(feature: model.Holes, body: bd.Shape, plane: bd.Plane, dim, threads, *, from_entry=False) -> bd.Shape:
     radius = _positive(dim(feature.diameter), "Hole diameter") / 2
     if feature.depth is None:
         bounds = body.bounding_box()
@@ -322,7 +322,8 @@ def _holes(feature: model.Holes, body: bd.Shape, plane: bd.Plane, dim, threads) 
             for corner in product(*zip(tuple(bounds.min), tuple(bounds.max)))
         ]
         start = min(projections) - 1
-        depth = max(projections) + 1 - start
+        end = 0 if from_entry else max(projections) + 1
+        depth = end - start
     else:
         depth = _positive(dim(feature.depth), "Hole depth")
         start = -depth

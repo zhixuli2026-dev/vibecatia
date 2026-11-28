@@ -336,7 +336,9 @@ def reidentify(incoming: Package) -> Package:
             if isinstance(item, (assembly.AssemblyDatum, assembly.AssemblyPosition)):
                 updated["other_targets"] = [reference(target) for target in item.other_targets]
             marks.append(item.model_copy(update=updated))
-        return document.model_copy(update={"instances": instances, "manufacturing_marks": marks})
+        drilling = [hole.model_copy(update={"guide": reference(hole.guide),
+                        "targets": [reference(target) for target in hole.targets]}) for hole in document.drilling]
+        return document.model_copy(update={"instances": instances, "manufacturing_marks": marks, "drilling": drilling})
 
     assemblies = {assembly_ids[identifier]: History[assembly.Assembly](name=entry.name, revisions={
         number: remap_assembly(document) for number, document in entry.revisions.items()
