@@ -253,6 +253,8 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
                                      "placements": placements, "constraints": constraints}}
         if work.drilling:
             response["measurements"]["drilling"] = work.drilling
+        if work.external_drives:
+            response["measurements"]["external_drives"] = work.external_drives
         if work.driven_paths:
             response["measurements"]["subassembly_bom"] = work.subassembly_bom
             response["measurements"]["driven_placements"] = {

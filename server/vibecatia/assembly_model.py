@@ -136,23 +136,6 @@ class AssemblyPosition(PositionMark):
 AssemblyManufacturingMark = Annotated[AssemblyDatum | AssemblyPosition | AssemblyFlatness | AssemblyOrientation, Field(discriminator="kind")]
 
 
-class Instance(Record):
-    id: Identifier
-    name: Name
-    source: Source
-    translation: Vector = (0, 0, 0)
-    rotation: Vector = (0, 0, 0)
-    fixed: bool = Field(default=False, exclude_if=lambda value: not value)
-    color: Color | None = Field(default=None, exclude_if=lambda value: value is None)
-    mate_drives: Annotated[dict[Identifier, FiniteFloat], Field(max_length=96)] = Field(default_factory=dict, exclude_if=lambda values: not values)
-
-    @model_validator(mode="after")
-    def drive_subassembly(self):
-        if self.mate_drives and not isinstance(self.source, AssemblySource):
-            raise ValueError("实例级配合驱动需要子装配来源。")
-        return self
-
-
 class ComponentFace(Record):
     instance: Identifier
     side: FaceSide | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -162,6 +145,30 @@ class ComponentFace(Record):
     def selector(self):
         if (self.side is None) == (self.publication is None):
             raise ValueError("Select an outer side or a published plane")
+        return self
+
+
+class ExternalPlaneDrive(Record):
+    kind: Literal["external_plane"]
+    target: ComponentFace
+    moving: Literal["first", "second"] = "second"
+    offset: FiniteFloat = 0
+
+
+class Instance(Record):
+    id: Identifier
+    name: Name
+    source: Source
+    translation: Vector = (0, 0, 0)
+    rotation: Vector = (0, 0, 0)
+    fixed: bool = Field(default=False, exclude_if=lambda value: not value)
+    color: Color | None = Field(default=None, exclude_if=lambda value: value is None)
+    mate_drives: Annotated[dict[Identifier, FiniteFloat | ExternalPlaneDrive], Field(max_length=96)] = Field(default_factory=dict, exclude_if=lambda values: not values)
+
+    @model_validator(mode="after")
+    def drive_subassembly(self):
+        if self.mate_drives and not isinstance(self.source, AssemblySource):
+            raise ValueError("实例级配合驱动需要子装配来源。")
         return self
 
 
@@ -398,6 +405,10 @@ class Assembly(Record):
         identifiers = {instance.id for instance in self.instances}
         if len(identifiers) != len(self.instances):
             raise ValueError("Assembly instance identifiers must be unique")
+        for item in self.instances:
+            for name, drive in item.mate_drives.items():
+                if isinstance(drive, ExternalPlaneDrive) and (drive.target.instance not in identifiers or drive.target.instance == item.id):
+                    raise ValueError(f"{item.id}/{name} 的外部参考须使用父装配中的另一个组件。")
         if len({hole.id for hole in self.drilling}) != len(self.drilling):
             raise ValueError("装配孔编号须各不相同。")
         for hole in self.drilling:

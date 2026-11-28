@@ -429,6 +429,58 @@ test("E71 drives two occurrences of one saved clamp and restores their distinct 
   await check(restoredPath, 2, 15);
 });
 
+test("E71G moves a parent stop and resolves the selected clamp against its published face", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const { project, root } = await seed(request, "E71 外部止挡", { ...plate(20, 10, 6),
+    publications: { "止挡面": { kind: "plane", reference: { source: "solid", side: "-X" } } } });
+  const jaw = { kind: "part", project_id: project.id, revision: 1 };
+  const clamp = await data(request, root + "/assemblies", { name: "定位夹具" });
+  const clampPath = root + "/assemblies/" + clamp.id;
+  await data(request, clampPath + "/revisions", { base_revision: 0, command_id: randomUUID(), document: {
+    instances: [{ id: "base", name: "定爪", source: jaw, fixed: true }, { id: "slide", name: "动爪", source: jaw, translation: [22,0,0] }],
+    mates: [{ kind: "plane", id: "opening", gap: 2, first: { instance: "base", side: "+X" }, second: { instance: "slide", side: "-X" } }] } });
+  const top = await data(request, root + "/assemblies", { name: "双止挡检具" });
+  const path = root + "/assemblies/" + top.id;
+  const shared = { kind: "assembly", assembly_id: clamp.id, revision: 1 };
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    { id: "left", name: "左夹具", source: shared, fixed: true },
+    { id: "right", name: "右夹具", source: shared, fixed: true, translation: [100,0,0],
+      mate_drives: { opening: { kind: "external_plane", target: { instance: "rstop", side: "-X" } } } },
+    { id: "lstop", name: "左止挡", source: jaw, fixed: true, translation: [32,0,0] },
+    { id: "rstop", name: "右止挡", source: jaw, fixed: true, translation: [150,0,0] },
+  ] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(top.id);
+  const component = (name: string) => page.locator(".assembly-explorer .feature-list").getByRole("button", { name: new RegExp(name) });
+  await component("左夹具").click();
+  await page.getByText("实例工作位", { exact: true }).click();
+  await label(page, "驱动 opening").check();
+  await label(page, "opening 驱动方式").selectOption("external");
+  await label(page, "opening 外部组件").selectOption("lstop");
+  await label(page, "opening 外部参考面").selectOption("named");
+  await label(page, "opening 发布平面名称").fill("止挡面");
+  await label(page, "opening 参考偏置 mm").fill("2");
+  async function check(revision: number, left: number) {
+    await button(page, "保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 " + revision, { exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByLabel("装配测量与明细")).toContainText("left/opening · 求解间隙 " + left + " mm");
+    const row = await data(request, path + "/revisions/" + revision);
+    expect(row.measurements.external_drives["right/opening"].resolved_gap_mm).toBeCloseTo(30, 5);
+    expect(Math.abs(row.measurements.external_drives["left/opening"].residual_mm)).toBeLessThan(1e-5);
+    const leaves: { path: string[]; translation: number[] }[] = await data(request, path + "/revisions/" + revision + "/occurrences");
+    for (const [station, center] of [["left", 20 + left], ["right", 150]] as const) {
+      expect(leaves.find(leaf => leaf.path.join("/") === station + "/slide")!.translation[0]).toBeCloseTo(center, 5);
+    }
+    expect(row.measurements.subassembly_bom[0].quantity).toBe(2);
+  }
+  await check(2, 10);
+  await component("左止挡").click();
+  await label(page, "位移 X mm").fill("37");
+  await check(3, 15);
+  expect((await data(request, clampPath + "/revisions/1")).document.mates[0].gap).toBe(2);
+  expect((await data(request, path + "/revisions/2")).measurements.external_drives["left/opening"].resolved_gap_mm).toBeCloseTo(10, 5);
+});
+
 test("E72 scopes counterbored, through and tapped assembly holes to one three-plate fixture", async ({ page, request }) => {
   const { project, root } = await seed(request, "E72 三层板", plate(50, 30, 12));
   const part = { kind: "part", project_id: project.id, revision: 1 };

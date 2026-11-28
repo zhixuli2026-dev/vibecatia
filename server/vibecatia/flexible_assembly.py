@@ -15,6 +15,7 @@ class WorkingAssembly:
     driven_paths: dict = field(default_factory=dict)
     subassembly_bom: list = field(default_factory=list)
     drilling: dict = field(default_factory=dict)
+    external_drives: dict = field(default_factory=dict)
 
     def quantities(self, counts):
         result = Counter()
@@ -41,8 +42,13 @@ def _driven_mates(document, settings, path):
     return document.model_copy(update={"mates": mates})
 
 
+def variant_source(source, document):
+    return source.model_copy(update={"assembly_id": uuid5(source.assembly_id, document.model_dump_json())})
+
+
 def materialize(root, definitions, assets):
     from . import assembly_drilling
+    from . import assembly_external_drives
 
     work = WorkingAssembly(root, definitions)
     sources = (doc for _, doc in definitions.values() if isinstance(doc, spec.Assembly))
@@ -53,20 +59,29 @@ def materialize(root, definitions, assets):
 
     def visit(document, path):
         instances = []
+        bindings = []
         for item in document.instances:
             source = item.source
             if isinstance(source, spec.AssemblySource):
                 quantities[source] += 1
                 title, original = definitions[source]
                 chain = (*path, item.id)
-                child = _driven_mates(original, item.mate_drives, chain) if item.mate_drives else original
+                numeric = {}
+                for name, drive in item.mate_drives.items():
+                    if isinstance(drive, spec.ExternalPlaneDrive):
+                        bindings.append((item.id, name, drive))
+                    else:
+                        numeric[name] = drive
+                child = _driven_mates(original, numeric, chain) if numeric else original
                 resolved = visit(child, chain)
                 if resolved != original:
-                    key = source.model_copy(update={"assembly_id": uuid5(source.assembly_id, resolved.model_dump_json())})
+                    key = variant_source(source, resolved)
                     work.definitions[key] = title, resolved
                     item = item.model_copy(update={"source": key, "mate_drives": {}})
             instances.append(item)
         resolved = document.model_copy(update={"instances": instances})
+        if bindings:
+            resolved = assembly_external_drives.apply(resolved, work.definitions, assets, bindings, path, work.external_drives)
         if resolved.drilling:
             resolved = assembly_drilling.apply(resolved, work.definitions, assets, work.origins, work.drilling, path)
         return resolved
