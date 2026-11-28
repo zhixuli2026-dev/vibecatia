@@ -764,6 +764,114 @@ test("E78B real conversation keeps a rolled wall associative when changing only 
   expect((await data(request,"/api/projects/"+id)).current_revision).toBe(2);
 });
 
+function verifyWindowCut(bytes:Buffer,seam:number) {
+  const entities=dxfEntities(bytes.toString("utf8"));
+  const loops=entities.map(({type,attrs})=>{
+    expect(type).toBe("LWPOLYLINE");expect(attrs["8"][0]).toBe("CUT");expect(Number(attrs["70"][0])&1).toBe(1);
+    return attrs["10"].map((x,i)=>[Number(x),Number(attrs["20"][i])]);
+  });
+  expect(loops.map(loop=>loop.length)).toEqual(seam===0?[12]:[4,4]);
+  const net=loops.reduce((sum,loop,index)=>{
+    const twice=loop.reduce((s,p,i)=>{const q=loop[(i+1)%loop.length];return s+p[0]*q[1]-q[0]*p[1];},0);
+    return sum+(index===0?1:-1)*Math.abs(twice)/2;
+  },0);
+  expect(net).toBeCloseTo((2*Math.PI*30-Math.PI/9*8)*20.8,5);
+  const all=loops.flat();
+  for(const angle of [-10,10]){
+    const x=((angle-seam+360)%360)*Math.PI/180*20.8;
+    for(const y of [6,14]) expect(all.some(p=>Math.hypot(p[0]-x,p[1]-y)<1e-5)).toBe(true);
+  }
+  if(seam===0){
+    for(const x of [0,2*Math.PI*20.8])for(const y of [6,14])
+      expect(all.some(p=>Math.hypot(p[0]-x,p[1]-y)<1e-5)).toBe(true);
+  }
+  expect(Number(entities[0].attrs["1040"][3])).toBeCloseTo(seam,6);
+}
+
+function verifyFormedWindow(step:string){
+  expect(step.match(/= MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+  // Read only CARTESIAN_POINTs referenced by actual STEP vertex entities.
+  const vertexRefs=new Set([...step.matchAll(/=\s*VERTEX_POINT\s*\(\s*'[^']*'\s*,\s*#(\d+)\s*\)/g)].map(m=>m[1]));
+  const points=[...step.matchAll(/#(\d+)\s*=\s*CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(([^)]*)\)/g)]
+    .filter(m=>vertexRefs.has(m[1])).map(m=>m[2].split(",").map(Number));
+  for(const a of [-10,10])for(const r of [20,22])for(const z of [6,14]){
+    const t=a*Math.PI/180;
+    expect(points.some(p=>Math.hypot(p[0]-r*Math.cos(t),p[1]-r*Math.sin(t),p[2]-z)<1e-5)).toBe(true);
+  }
+}
+
+test("E78D a seam-crossing window stays on the part when its developed cutting outline changes",async({page,request})=>{
+  test.setTimeout(200_000);await enter(page);const id=await newPart(page,"跨缝开窗 "+randomUUID().slice(0,8));
+  await button(page,"零件").click();await button(page,"更多特征").click();await label(page,"特征类型").selectOption("rolled_wall");
+  await label(page,"卷壁圆心角 °").fill("360");await label(page,"指定整圈展开起缝").check();
+  await button(page,"添加卷壁窗口").click();await label(page,"相对轮廓起点的起始角 °").fill("-10");
+  await button(page,"应用特征").click();const first=await save(page,id,1);
+  const name=first.document.outputs[0],root="/api/projects/"+id+"/revisions/";
+  async function downloadCut(n:number,seam:number) {
+    const waiting=page.waitForEvent("download");await button(page,"下载展开 DXF").click();
+    const file=await waiting;expect(file.suggestedFilename()).toBe(name+"-r"+n+".dxf");
+    verifyWindowCut(await readFile((await file.path())!),seam);
+  }
+  await expect(label(page,"钣金展开")).toContainText("0 个内轮廓");await downloadCut(1,0);
+  await button(page,"查看展开图").click();await expect(label(page,"钣金展开图").locator("polygon")).toHaveCount(1);
+  await button(page,"查看折叠模型").click();await button(page,"编辑特征").click();
+  await label(page,"轴向终点 mm").fill("42");await button(page,"应用特征").click();await button(page,"预览").click();
+  await expect(page.getByRole("alert")).toContainText("轴向起止");expect((await data(request,"/api/projects/"+id)).current_revision).toBe(1);
+  await button(page,"编辑特征").click();await label(page,"轴向终点 mm").fill("14");await label(page,"沿轮廓的起缝角 °").fill("90");
+  await button(page,"应用特征").click();const changed=await save(page,id,2);
+  expect(changed.measurements.volume).toBeCloseTo(first.measurements.volume,6);
+  await expect(label(page,"钣金展开")).toContainText("1 个内轮廓");await downloadCut(2,90);
+  await button(page,"查看展开图").click();await expect(label(page,"钣金展开图").locator("polygon")).toHaveCount(2);
+  const headers={Authorization:"Bearer "+requireTestDeployment()};
+  for(const n of [1,2]){
+    const step=await request.get(root+n+"/export/step",{headers});expect(step.ok()).toBe(true);verifyFormedWindow(await step.text());
+  }
+  const historical=await request.get(root+"1/sheet-metal/"+name+"/flat.dxf",{headers});expect(historical.ok()).toBe(true);
+  verifyWindowCut(await historical.body(),0);
+  await button(page,"查看折叠模型").click();await button(page,"编辑特征").click();
+  await label(page,"展开为平板实体").check();await button(page,"应用特征").click();
+  const opened=await save(page,id,3);
+  expect(opened.measurements.volume).toBeCloseTo(2*(2*Math.PI*30-Math.PI/9*8)*20.8,5);
+  await button(page,"工程图").click();await label(page,"新图纸名称").fill("窗口毛坯");
+  await button(page,"新建图纸").click();await label(page,"图纸源模型").selectOption("part:"+id);
+  const views=page.getByRole("region",{name:"选用图纸视图"});
+  await views.getByRole("checkbox",{name:"等轴测",exact:true}).uncheck();
+  await views.getByRole("checkbox",{name:"钣金展开",exact:true}).check();
+  async function draw(source:number,rev:number,count:number){
+    await label(page,"图纸源修订").selectOption(String(source));
+    const saving=page.waitForResponse(r=>/\/drawings\/[a-f0-9-]+\/revisions$/.test(r.url()) && r.request().method()==="POST");
+    await button(page,"保存图纸修订").click();const response=await saving;expect(response.status()).toBe(201);
+    const geometry=await data(request,response.url()+"/"+rev+"/sheet");
+    const v=geometry.views.find((v:{flat_feature?:string})=>v.flat_feature===name);
+    expect(v.visible_edges).toBe(count);expect(v.size[0]).toBeCloseTo(2*Math.PI*20.8,5);
+  }
+  await draw(1,1,12);await draw(3,2,8);
+});
+
+test("E78E real conversation cuts a sleeve across its seam and keeps both formed and cutting revisions",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(270_000);await enter(page);const id=await newPart(page,"对话卷壁开窗 "+randomUUID().slice(0,8));
+  await button(page,"设计对话").click();
+  async function ask(prompt:string,n:number){
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:115_000});
+    return data(request,"/api/projects/"+id+"/revisions/"+n);
+  }
+  const first=await ask("做一个叫 sleeve 的整圈钣金卷壁，圆心在原点，XY 面从 +X 逆时针卷 360°，向 +Z 宽30毫米，内半径20，板厚2，K=0.4，起缝0°。在这个卷壁上切出一个贯穿板厚的矩形窗口，从原始轮廓的 −10° 到 +10°，轴向从6到14毫米。保留成形实体，交付 STEP 和下料 DXF。",1);
+  const second=await ask("只把刚才卷壁的展开起缝移到90°，保留开窗的实际位置和成形状态，再交付这一版的 STEP 和下料 DXF。",2);
+  expect(second.document.features).toEqual(first.document.features.map((f:{kind:string})=>f.kind==="rolled_wall"?{...f,seam_angle:90}:f));
+  expect(second.measurements.volume).toBeCloseTo((2*Math.PI*30-Math.PI/9*8)*(22**2-20**2)/2,5);
+  for(const [i,seam] of [0,90].entries()){
+    const turn=designTurns(page).nth(i);
+    const cut=page.waitForEvent("download");await turn.getByRole("button",{name:"下载 sleeve 展开 DXF",exact:true}).click();
+    const dxf=await cut;expect(dxf.suggestedFilename()).toBe("sleeve-r"+(i+1)+".dxf");
+    verifyWindowCut(await readFile((await dxf.path())!),seam);
+    const step=turn.getByRole("button",{name:"下载 STEP",exact:true});await expect(step).toBeEnabled({timeout:65_000});
+    const artifact=page.waitForEvent("download");await step.click();
+    verifyFormedWindow(await readFile((await (await artifact).path())!,"utf8"));
+  }
+});
+
 test("E78 recognizes a neutral three-wall sheet, opens one bend, drills a wall and refolds it", async ({ page }) => {
   await enter(page);
   async function upload(name: string) {

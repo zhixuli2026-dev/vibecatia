@@ -701,7 +701,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
                 const revision = result.commit?.revision ?? (result.action === "inspect" || result.action === "deliver" ? result.base_revision : undefined);
                 return <section key={id} aria-label={id + " 展开下料"}>
                   {developed ? <p>{id} · 下料面积 {formatNumber.format(profile.cut_area_mm2)} mm² · 轮廓公差 {profile.tolerance_mm} mm{"inner_contours" in profile && ` · ${profile.inner_contours.length} 个内轮廓`}</p> :
-                    <p>{id} · 下料外形 {formatNumber.format(profile.length)} × {formatNumber.format(profile.width)} mm{profile.roll && ` · 卷壁中性层半径 ${formatNumber.format(profile.roll.neutral_radius_mm)} mm`}</p>}
+                    <p>{id} · 下料外形 {formatNumber.format(profile.length)} × {formatNumber.format(profile.width)} mm{profile.roll && ` · 卷壁中性层半径 ${formatNumber.format(profile.roll.neutral_radius_mm)} mm`}{profile.roll?.blank_area_mm2!=null && ` · 毛坯净面积 ${formatNumber.format(profile.roll.blank_area_mm2)} mm²`}</p>}
                   {revision && <button type="button" disabled={busy} onClick={() => void run(() =>
                     api.download(`/projects/${result.destination!.id}/revisions/${revision}/${developed ? "developable" : "sheet-metal"}/${id}/flat.dxf`, `${id}-r${revision}.dxf`))}>
                     下载 {id} 展开 DXF</button>}

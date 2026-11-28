@@ -6,6 +6,7 @@ import build123d as bd
 
 from . import model
 from .parameters import ANGLE, SCALAR
+from .sheet_cutouts import _rectangle
 from .sheet_metal import TOLERANCE, _positive
 from .topology import resolve_edge
 
@@ -54,6 +55,72 @@ def _profile(section, shapes, thickness, dim):
     )
 
 
+def _rotated(radial, axis, angle):
+    phase = radians(angle)
+    return radial * cos(phase) + axis.cross(radial) * sin(phase)
+
+
+def _vertices(wire):
+    return [(edge.start_point().X, edge.start_point().Y) for edge in wire.order_edges()]
+
+
+def _window_layout(feature, dim, sweep, seam, neutral_radius, width):
+    """Keep material coordinates fixed. Only the developed blank wraps at the seam."""
+    length = radians(abs(sweep)) * neutral_radius
+    blank = _rectangle(0, 0, length, width)
+    closed = abs(sweep) == 360
+    angle_tol = degrees(TOLERANCE / neutral_radius)
+    windows = []
+    for window in feature.windows:
+        start, span = dim(window.start_angle, ANGLE), dim(window.sweep_angle, ANGLE)
+        near, far = dim(window.axial_start), dim(window.axial_end)
+        if not angle_tol < span < 360 - angle_tol:
+            raise ValueError(f"窗口 {window.id} 的角宽必须在 0° 与 360° 之间。")
+        if not 0 <= near < far <= width or far - near <= TOLERANCE:
+            raise ValueError(f"窗口 {window.id} 的轴向起止必须顺序落在板宽内。")
+        if not closed and not 0 <= start < start + span <= abs(sweep):
+            raise ValueError(f"窗口 {window.id} 超出了开放卷壁的圆弧范围。")
+        if closed:
+            start %= 360
+        for other in windows:
+            if (
+                far < other["axial_start_mm"] - TOLERANCE
+                or near > other["axial_end_mm"] + TOLERANCE
+            ):
+                continue
+            for shift in (-360, 0, 360) if closed else (0,):
+                prior = other["start_deg"] + shift
+                if (
+                    start <= prior + other["sweep_deg"] + angle_tol
+                    and start + span >= prior - angle_tol
+                ):
+                    raise ValueError(f"窗口 {window.id} 与 {other['id']} 重叠或接触。")
+        # Split a crossing cutter at the physical ends of the developed sheet.
+        position = (start - seam) % 360 if closed else start
+        ranges = [(position, position + span)]
+        if closed and position + span > 360:
+            ranges.append((position - 360, position + span - 360))
+        for begin, end in ranges:
+            x0, x1 = (
+                radians(max(0, begin)) * neutral_radius,
+                radians(min(abs(sweep), end)) * neutral_radius,
+            )
+            if x1 - x0 > TOLERANCE:
+                blank = blank.cut(_rectangle(x0, near, x1, far))
+        if not isinstance(blank, bd.Face) or not blank.is_valid:
+            raise ValueError(f"窗口 {window.id} 使展开毛坯分离，请调整窗口或起缝位置。")
+        windows.append(
+            {
+                "id": window.id,
+                "start_deg": start,
+                "sweep_deg": span,
+                "axial_start_mm": near,
+                "axial_end_mm": far,
+            }
+        )
+    return blank, windows
+
+
 def build_rolled_wall(feature, shapes, dim):
     width = _positive(dim(feature.width), "卷壁轴向宽度")
     thickness = _positive(dim(feature.thickness), "卷壁厚度")
@@ -78,18 +145,57 @@ def build_rolled_wall(feature, shapes, dim):
         raise ValueError("卷壁圆弧或开口间隙小于建模容差。")
     sign = 1 if sweep > 0 else -1
     seam = dim(feature.seam_angle, ANGLE) % 360 if closed else 0.0
-    phase = radians(sign * seam)
-    radial = radial * cos(phase) + axis.cross(radial) * sin(phase)
+    material_radial = radial
+    radial = _rotated(material_radial, axis, sign * seam)
     tangent = axis.cross(radial) * sign
     axial = axis * (-width if feature.reverse_width else width)
     a, b = center + radial * inner, center + radial * (inner + thickness)
-    section = bd.Face(bd.Wire.make_polygon([a, b, b + axial, a + axial], close=True))
     neutral_radius = inner + factor * thickness
     length = radians(abs(sweep)) * neutral_radius
+    layout = {}
+    blank = None
+    windows = []
+    if feature.windows:
+        blank, windows = _window_layout(
+            feature, dim, sweep, seam, neutral_radius, width
+        )
+        layout = {
+            "outline": _vertices(blank.outer_wire()),
+            "inner_contours": [_vertices(wire) for wire in blank.inner_wires()],
+        }
     if feature.unfolded:
-        body = bd.Solid.extrude(section, tangent * length)
+        if windows:
+            frame = bd.Plane(origin=a, x_dir=tangent, z_dir=tangent.cross(axial))
+            body = bd.Solid.extrude(frame * blank, radial * thickness)
+        else:
+            section = bd.Face(
+                bd.Wire.make_polygon([a, b, b + axial, a + axial], close=True)
+            )
+            body = bd.Solid.extrude(section, tangent * length)
     else:
-        body = bd.Solid.revolve(section, abs(sweep), bd.Axis(center, axis * sign))
+        # Existing rolls use the selected seam as their B-rep generator. Once a
+        # window is defined, anchor its boundary topology to the material datum.
+        folded_radial = material_radial if windows else radial
+        origin = center + folded_radial * inner
+        outer = origin + folded_radial * thickness
+        folded_section = bd.Face(
+            bd.Wire.make_polygon(
+                [origin, outer, outer + axial, origin + axial], close=True
+            )
+        )
+        rotation = bd.Axis(center, axis * sign)
+        body = bd.Solid.revolve(folded_section, abs(sweep), rotation)
+        for win in windows:
+            direction = _rotated(material_radial, axis, sign * win["start_deg"])
+            low = center + axial * (win["axial_start_mm"] / width)
+            high = center + axial * (win["axial_end_mm"] / width)
+            reach = direction * (inner + 2 * thickness)
+            face = bd.Face(
+                bd.Wire.make_polygon([low, low + reach, high + reach, high], close=True)
+            )
+            body = body.cut(bd.Solid.revolve(face, win["sweep_deg"], rotation))
+            if not body.is_valid or len(body.solids()) != 1:
+                raise ValueError(f"窗口 {win['id']} 使成形卷壁分离。")
     roll = {
         "inner_radius_mm": inner,
         "outer_radius_mm": inner + thickness,
@@ -102,6 +208,7 @@ def build_rolled_wall(feature, shapes, dim):
         "axis": tuple(axis),
         "seam_line_mm": [tuple(b), tuple(b + axial)],
         "flat_direction": tuple(tangent),
+        **({"windows": windows, "blank_area_mm2": blank.area} if windows else {}),
     }
     return body, {
         "length": length,
@@ -111,4 +218,5 @@ def build_rolled_wall(feature, shapes, dim):
         "bends": [],
         "holes": [],
         "roll": roll,
+        **layout,
     }

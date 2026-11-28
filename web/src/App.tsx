@@ -1212,6 +1212,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           {flat && <section className="measurements" aria-label="钣金展开">
             <h2>钣金展开</h2>
             {flat.roll && <><p>卷壁内半径 {number.format(flat.roll.inner_radius_mm)} mm · 中性层半径 {number.format(flat.roll.neutral_radius_mm)} mm</p>
+              {flat.roll.windows && <p>{flat.roll.windows.length} 个卷壁窗口 · 毛坯净面积 {number.format(flat.roll.blank_area_mm2!)} mm² · {flat.inner_contours?.length??0} 个内轮廓</p>}
               <button onClick={()=>{setShowFlat(false);markFeature(flat.roll!.seam_line_mm[0],"卷壁展开起点",[flat.roll!.seam_line_mm]);}}>定位展开起边</button></>}
             {measurements?.recognized_sheets?.[selected] && <p>识别板段 {measurements.recognized_sheets[selected].panels.length} ·
               板厚 {number.format(flat.thickness)} mm · 体积差 {number.format(measurements.recognized_sheets[selected].difference_mm3)} mm³</p>}

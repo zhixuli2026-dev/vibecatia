@@ -1021,6 +1021,14 @@ class RollEdge(Record):
     position: Literal["inner", "middle", "outer"] = "inner"
 
 
+class RollWindow(Record):
+    id: Identifier
+    start_angle: Dimension
+    sweep_angle: Dimension
+    axial_start: Dimension
+    axial_end: Dimension
+
+
 class RolledWall(Record):
     kind: Literal["rolled_wall"]
     id: Identifier
@@ -1031,6 +1039,13 @@ class RolledWall(Record):
     seam_angle: Dimension | None = Field(default=None, exclude_if=lambda v: v is None)
     reverse_width: bool = False
     unfolded: bool = False
+    windows: Annotated[list[RollWindow], Field(max_length=32)] = Field(default_factory=list, exclude_if=lambda items: not items)
+
+    @model_validator(mode="after")
+    def distinct_windows(self):
+        if len({window.id for window in self.windows}) != len(self.windows):
+            raise ValueError("卷壁的窗口标识必须各不相同。")
+        return self
 
 
 class SheetBend(Record):

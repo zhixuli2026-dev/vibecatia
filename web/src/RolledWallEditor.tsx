@@ -6,6 +6,7 @@ type Dimensions = {kind:"dimensions";inner_radius:Dimension;sweep_angle:Dimensio
   plane?:string;center?:[Dimension,Dimension,Dimension]};
 type EdgeProfile = {kind:"edge";source:string|EdgeReference;position?:"inner"|"middle"|"outer"};
 type Profile = Dimensions | EdgeProfile;
+type RollWindow = {id:string;start_angle:Dimension;sweep_angle:Dimension;axial_start:Dimension;axial_end:Dimension};
 export const rollDimensions=():Dimensions=>({kind:"dimensions",inner_radius:20,sweep_angle:270});
 
 export function RolledWallEditor({feature,prior,picked,update,quantity}:{
@@ -15,6 +16,13 @@ export function RolledWallEditor({feature,prior,picked,update,quantity}:{
   const profile=feature.profile as Profile;
   const candidates=prior.filter(f=>!isDatum(f) && !["layout_view","xyz_import"].includes(f.kind));
   const selected=picked && candidates.some(f=>f.id===picked.source) ? picked : undefined;
+  const windows=(feature.windows??[]) as RollWindow[];
+  const setWindows=(items:RollWindow[])=>update({...feature,windows:items});
+  function addWindow() {
+    let n=1;
+    while(windows.some(item=>item.id==="window"+n)) n++;
+    setWindows([...windows,{id:"window"+n,start_angle:10,sweep_angle:20,axial_start:6,axial_end:14}]);
+  }
   const setProfile=(next:Profile)=>update({...feature,profile:next});
   const dim=(key:string,title:string,fallback:number)=>quantity(title,(feature[key] as Dimension)??fallback,v=>update({...feature,[key]:v}));
   const canSetSeam=profile.kind==="edge" || typeof profile.sweep_angle!=="number" || Math.abs(profile.sweep_angle)===360;
@@ -54,6 +62,20 @@ export function RolledWallEditor({feature,prior,picked,update,quantity}:{
       {feature.seam_angle!=null && dim("seam_angle","沿轮廓的起缝角 °",0)}</>}
     <label className="feature-check"><input type="checkbox" checked={!!feature.reverse_width}
       onChange={e=>update({...feature,reverse_width:e.target.checked})}/>反向延伸板宽</label>
+    {windows.map((item,index)=>{
+      const change=(key:keyof RollWindow,value:Dimension)=>setWindows(windows.map((w,i)=>i===index?{...w,[key]:value}:w));
+      return <fieldset key={index}><legend>卷壁窗口 {index+1}</legend>
+        <label>窗口标识<input value={item.id} onChange={e=>setWindows(windows.map((w,i)=>i===index?{...w,id:e.target.value}:w))}/></label>
+        <div className="feature-grid">
+          {quantity("相对轮廓起点的起始角 °",item.start_angle,v=>change("start_angle",v))}
+          {quantity("窗口角宽 °",item.sweep_angle,v=>change("sweep_angle",v))}
+          {quantity("轴向起点 mm",item.axial_start,v=>change("axial_start",v))}
+          {quantity("轴向终点 mm",item.axial_end,v=>change("axial_end",v))}
+        </div>
+        <button type="button" onClick={()=>setWindows(windows.filter((_,i)=>i!==index))}>移除窗口</button>
+      </fieldset>;
+    })}
+    <button type="button" disabled={windows.length>=32} onClick={addWindow}>添加卷壁窗口</button>
     <label className="feature-check"><input type="checkbox" checked={!!feature.unfolded}
       onChange={e=>update({...feature,unfolded:e.target.checked})}/>展开为平板实体</label>
   </>;

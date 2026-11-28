@@ -149,6 +149,14 @@ def test_full_circle_is_one_tube_and_seam_selects_the_flat_origin(seam, tmp_path
         expected = center + radius * np.array([0, cos(phase), sin(phase)])
         assert row["seam_line_mm"][0] == pytest.approx(expected, abs=1e-8)
         assert row["seam_line_mm"][1] == pytest.approx(expected + 30 * normal)
+        # Original uncut rolls expose a seam edge here for downstream topology references.
+        assert (
+            min(
+                np.linalg.norm(np.asarray(tuple(v)) - expected)
+                for v in tube.shape.vertices()
+            )
+            < 1e-6
+        )
         check_dxf(prof, tmp_path / f"sleeve-{diameter}.dxf")
         blank = built(
             {**feature, "unfolded": True}, circle, parameters={"od": diameter}
@@ -207,3 +215,179 @@ def test_oblique_reversed_arc_keeps_its_exact_edge_and_thickness_position():
 def test_invalid_roll_is_rejected_before_export(profile, settings, reason):
     with pytest.raises(GeometryError, match=reason):
         built(wall(profile, **settings))
+
+
+WINDOW = {
+    "id": "service",
+    "start_angle": -10,
+    "sweep_angle": 20,
+    "axial_start": 6,
+    "axial_end": 14,
+}
+
+
+def loop_area(points):
+    return (
+        abs(
+            sum(
+                a[0] * b[1] - b[0] * a[1]
+                for a, b in zip(points, points[1:] + points[:1])
+            )
+        )
+        / 2
+    )
+
+
+@pytest.mark.parametrize(
+    "seam,loop_sizes", [(0, [12]), (90, [4, 4]), (-10, [8]), (10, [8])]
+)
+@pytest.mark.parametrize("sign,reverse", [(1, False), (-1, True)])
+def test_window_material_location_survives_reseam_and_flat_step(
+    seam, loop_sizes, sign, reverse, tmp_path
+):
+    feature = wall(
+        {"kind": "dimensions", "inner_radius": 20, "sweep_angle": sign * 360},
+        reverse_width=reverse,
+        seam_angle=seam,
+        windows=[WINDOW],
+    )
+    length = 2 * pi * 20.8
+    area = length * 30 - radians(20) * 20.8 * 8
+    formed = built(feature)
+    profile = formed.flat_profiles["wall"]
+    assert profile["roll"]["blank_area_mm2"] == pytest.approx(area)
+    step = tmp_path / "folded.step"
+    formed.export(step, "step")
+    body = bd.import_step(step)
+    assert body.is_valid and len(body.solids()) == 1
+    assert body.volume == pytest.approx(
+        (2 * pi * 30 - radians(20) * 8) * (22**2 - 20**2) / 2, abs=1e-5
+    )
+    # Sample both sides of each angular/axial face and measure its four through-thickness corners.
+    axial_sign = -1 if reverse else 1
+    for angle, z, material in [
+        (0, 10, False),
+        (-9.99, 10, False),
+        (9.99, 10, False),
+        (-10.01, 10, True),
+        (10.01, 10, True),
+        (0, 5.99, True),
+        (0, 14.01, True),
+        (180, 10, True),
+    ]:
+        a = radians(sign * angle)
+        assert (
+            bool(body.solids()[0].is_inside((21 * cos(a), 21 * sin(a), z * axial_sign)))
+            == material
+        )
+    for angle in (-10, 10):
+        a = radians(sign * angle)
+        for r in (20, 22):
+            for z in (6, 14):
+                pt = (r * cos(a), r * sin(a), axial_sign * z)
+                assert (
+                    min(
+                        np.linalg.norm(np.asarray(tuple(v)) - pt)
+                        for v in body.vertices()
+                    )
+                    < 1e-5
+                )
+    dxf = tmp_path / "cut.dxf"
+    export_flat(profile, dxf)
+    polylines = list(ezdxf.readfile(dxf).modelspace())
+    assert all(p.closed and p.dxf.layer == "CUT" for p in polylines)
+    loops = [list(p.get_points("xy")) for p in polylines]
+    assert [len(loop) for loop in loops] == loop_sizes
+    assert loop_area(loops[0]) - sum(
+        loop_area(loop) for loop in loops[1:]
+    ) == pytest.approx(area)
+    for angle in (-10, 10):
+        x = radians((angle - seam) % 360) * 20.8
+        if (
+            min(x, length - x) < 1e-5
+        ):  # exactly at a seam, the notch starts on one physical end
+            continue
+        for y in (6, 14):
+            assert any(
+                np.linalg.norm(np.asarray(v) - (x, y)) < 1e-5
+                for loop in loops
+                for v in loop
+            )
+    flat = built({**feature, "unfolded": True})
+    flat.export(step, "step")
+    blank = bd.import_step(step)
+    assert blank.is_valid and len(blank.solids()) == 1
+    assert blank.volume == pytest.approx(area * 2, abs=1e-5)
+    assert all(f.geom_type == bd.GeomType.PLANE for f in blank.faces())
+    phase = radians(sign * seam)
+    normal, tangent = (
+        np.array([cos(phase), sin(phase), 0]),
+        sign * np.array([-sin(phase), cos(phase), 0]),
+    )
+    for loop in loops:
+        for x, y in loop:
+            for r in (20, 22):
+                point = normal * r + tangent * x + np.array([0, 0, axial_sign * y])
+                assert (
+                    min(
+                        np.linalg.norm(np.asarray(tuple(v)) - point)
+                        for v in blank.vertices()
+                    )
+                    < 1e-5
+                )
+
+
+def test_open_arc_window_follows_profile_rotation_width_and_parameters():
+    section = {
+        "kind": "dimensions",
+        "inner_radius": 20,
+        "sweep_angle": -100,
+        "start_angle": 42,
+        "plane": "YZ",
+        "center": [3, 4, 5],
+    }
+    feature = wall(
+        section,
+        windows=[
+            dict(WINDOW, start_angle=30, sweep_angle={"parameter": "aperture"}),
+            dict(WINDOW, id="second", start_angle=76, axial_start=0),
+        ],
+    )
+    for span in (20, 30):
+        part = built(feature, parameters={"aperture": {"value": span, "unit": "deg"}})
+        flat = part.flat_profiles["wall"]
+        assert len(flat["inner_contours"]) == 1
+        assert len(flat["outline"]) == 8
+        assert flat["roll"]["blank_area_mm2"] == pytest.approx(
+            radians(100 * 30 - span * 8 - 20 * 14) * 20.8
+        )
+        # Mid-window generator lies on local +Y (42 degrees minus 42 along the arc).
+        assert not part.shape.solids()[0].is_inside((13, 25, 5))
+
+
+@pytest.mark.parametrize(
+    "windows,reason",
+    [
+        ([dict(WINDOW, axial_end=32)], "板宽"),
+        ([dict(WINDOW, sweep_angle=360)], "角宽"),
+        ([WINDOW, dict(WINDOW, id="other", start_angle=5)], "重叠或接触"),
+        ([WINDOW, dict(WINDOW, id="other", start_angle=10)], "重叠或接触"),
+        ([dict(WINDOW, axial_start=0, axial_end=30, start_angle=60)], "毛坯分离"),
+    ],
+)
+def test_invalid_window_does_not_generate_a_cutting_file(windows, reason):
+    with pytest.raises(GeometryError, match=reason):
+        built(
+            wall(
+                {"kind": "dimensions", "inner_radius": 20, "sweep_angle": 360},
+                seam_angle=0,
+                windows=windows,
+            )
+        )
+
+
+def test_open_window_cannot_wrap_past_the_arc_and_identifiers_are_unique():
+    with pytest.raises(GeometryError, match="开放卷壁"):
+        built(wall(windows=[WINDOW]))
+    with pytest.raises(ValueError, match="标识"):
+        RolledWall.model_validate(wall(windows=[WINDOW, WINDOW]))

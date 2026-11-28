@@ -1342,6 +1342,11 @@ Use width for axial length, thickness and k_factor. For a complete circle explic
 from the start along the profile, asking which generator to open if unspecified. For an open arc omit seam_angle.
 Set unfolded true for a flat solid or false to refold. During follow-up edits retain the existing feature ID,
 selected profile, seam and outputs. Its neutral-length DXF is available with either shaping state.
+For rectangular through-windows on a rolled wall edit its windows list. Each entry has an id, start_angle from
+the ORIGINAL profile generator along its travel, a positive sweep_angle, and axial_start/axial_end measured
+from the base along the chosen width direction. For example -10 to +10 degrees and 6 to 14 mm means
+{ id:"window",start_angle:-10,sweep_angle:20,axial_start:6,axial_end:14 }. On a full turn the window
+can cross the manufacturing seam; changing seam_angle alone must preserve every window and its coordinates.
 For constant-width folded sheet, use "sheet_metal" with tangent-to-tangent panel lengths, signed bend angles,
 inside radii and K factor or an exact allowance_table. An allowance entry matches thickness, inside radius,
 and the absolute angle. Place holes, rectangles and slots in the straight portion of the chosen panel.
