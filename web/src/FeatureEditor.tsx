@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { RecognizedSheetReport } from "./api";
+import type { ScanSurfaceReport } from "./api";
+import { ScanCylinderEditor } from "./ScanCylinderEditor";
 import type { FormEvent, ReactNode } from "react";
 import type { DatumAxisReference, DatumPlaneReference, Dimension, Document, EdgeReference, Feature, HoleCenter, PlanarFaceReference, PlaneSupport } from "./api";
 import { DatumAxisSelect, DatumPlaneSelect, datumPlanes } from "./DatumSelection";
@@ -15,7 +17,7 @@ const planes = ["XY", "XZ", "YZ"];
 const sides = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
 const types = ["extrude", "revolve", "loft", "sweep", "holes", "boolean", "transform", "mirror",
   "fillet", "chamfer", "shell", "pocket", "groove", "rib", "draft", "rectangular_pattern", "circular_pattern", "sheet_metal", "sheet_tray",
-  "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet"] as const;
+  "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet", "scan_cylinder"] as const;
 type Kind = typeof types[number];
 type Vector = [Dimension, Dimension, Dimension];
 type FrameWeld = { id: string; vertex: number; leg: Dimension; length: Dimension };
@@ -87,6 +89,8 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
       width: 10, height: 8, wall: 1, normal: [0,0,1], material: "Steel", welds: [] };
     case "recognized_sheet": return { ...common, source: document.features.filter(item => item.kind === "step_import").at(-1)?.id ?? "",
       k_factor: 0.4, open_bends: [], holes: [] };
+    case "scan_cylinder": return { ...common, tolerance_mm: .1,
+      scans: document.features.filter(item => item.kind === "xyz_import").map(item => ({source:item.id})) };
     case "rectangular_pattern": return { ...common, source: body, directions: [{ axis: "X", count: 2, spacing: 100 }], merge: false };
     case "circular_pattern": return { ...common, source: body, axis: "Z", origin: [0, 0, 0], count: 4, angle: 360, merge: false };
     case "sheet_metal": return { ...common, width: 40, thickness: 2, k_factor: 0.4,
@@ -100,6 +104,7 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
 
 function replaceOutputs(document: Document, feature: Feature) {
   const consumed = new Set([feature.source, feature.body, feature.base, feature.tool, feature.sketch, feature.skeleton]);
+  if (feature.kind === "scan_cylinder") for (const scan of feature.scans as {source:string}[]) consumed.add(scan.source);
   return document.outputs.filter(output => !consumed.has(output)).concat(feature.id);
 }
 
@@ -137,6 +142,7 @@ type Props = {
   document: Document;
   selection: string;
   recognized?: RecognizedSheetReport;
+  scanReport?: ScanSurfaceReport;
   face?: PlanarFaceReference;
   edge?: EdgeReference;
   initialKind?: Kind;
@@ -145,7 +151,7 @@ type Props = {
   cancel: () => void;
 };
 
-export function FeatureEditor({ document, selection, recognized, face, edge, initialKind, existing, apply, cancel }: Props) {
+export function FeatureEditor({ document, selection, recognized, scanReport, face, edge, initialKind, existing, apply, cancel }: Props) {
   const prior = existing ? document.features.slice(0, document.features.findIndex(item => item.id === existing.id)) : document.features;
   const sketches = prior.filter(isSketch).map(item => item.id);
   const allBodies = prior.filter(canSupplySolid).map(item => item.id);
@@ -154,6 +160,7 @@ export function FeatureEditor({ document, selection, recognized, face, edge, ini
   const available = types.filter(type => {
     if (type === "structural_frame") return skeletons(prior).length > 0;
     if (type === "recognized_sheet") return prior.some(item => item.kind === "step_import");
+    if (type === "scan_cylinder") return prior.some(item => item.kind === "xyz_import");
     if (type === "sheet_metal" || type === "sheet_tray") return true;
     if (type === "sheet_emboss") return trayBodies.length > 0;
     if (type === "loft") return sketches.length >= 2;
@@ -629,6 +636,8 @@ export function FeatureEditor({ document, selection, recognized, face, edge, ini
           </fieldset>}
         </>;
       }
+      case "scan_cylinder": return <ScanCylinderEditor feature={feature} report={scanReport}
+        sources={prior.filter(item=>item.kind === "xyz_import")} change={change}/>;
       case "recognized_sheet": {
         const opened = (feature.open_bends ?? []) as string[];
         const report = feature.source === existing?.source ? recognized : undefined;

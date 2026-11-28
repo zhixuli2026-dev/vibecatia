@@ -8,7 +8,7 @@ import { boxedItems, isVisible, itemBounds, nearestItems, sceneItemId, sceneItem
 
 function dispose(object: THREE.Object3D) {
   object.traverse((child) => {
-    if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
+    if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.Points) {
       child.geometry.dispose();
       const materials = Array.isArray(child.material) ? child.material : [child.material];
       for (const material of materials) material.dispose();
@@ -401,6 +401,12 @@ export function Viewport({ mesh, pick, pickLines = false, selection, pickHint, t
         return;
       }
       object = loaded;
+      object.traverse(child => {
+        if (child instanceof THREE.Points && child.material instanceof THREE.PointsMaterial) {
+          child.material.sizeAttenuation = false;
+          child.material.size = 3;
+        }
+      });
       if (twoSided || reflection) object.traverse(child => {
         if (child instanceof THREE.Mesh) {
           const materials = Array.isArray(child.material) ? child.material : [child.material];

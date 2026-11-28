@@ -1,4 +1,4 @@
-"""Augment the CAD preview GLB with native line-strip primitives."""
+"""Augment the CAD preview GLB with native point and line-strip primitives."""
 
 import numpy as np
 from pygltflib import (Accessor, Asset, Attributes, Buffer, BufferView, GLTF2, Material,
@@ -31,10 +31,12 @@ def add_lines(path, shapes, append):
     gltf.materials.append(Material(pbrMetallicRoughness=PbrMetallicRoughness(baseColorFactor=[0.04, 0.3, 0.39, 1])))
     for shape in shapes:
         primitives = []
-        for edge in shape.edges():
+        edges = shape.edges()
+        groups = ((3, edge.positions(deflection=0.02)) for edge in edges) if edges else [(0, (v.center() for v in shape.vertices()))]
+        for mode, group in groups:
             positions = np.asarray([(point.X / 1000, point.Z / 1000, -point.Y / 1000)
-                                    for point in edge.positions(deflection=0.02)], dtype="<f4")
-            if len(positions) < 2:
+                                    for point in group], dtype="<f4")
+            if len(positions) < (2 if mode == 3 else 1):
                 continue
             binary = positions.tobytes()
             view = len(gltf.bufferViews)
@@ -43,7 +45,7 @@ def add_lines(path, shapes, append):
             gltf.accessors.append(Accessor(bufferView=view, componentType=5126, type="VEC3", count=len(positions),
                                           min=positions.min(axis=0).tolist(), max=positions.max(axis=0).tolist()))
             content.extend(binary)
-            primitives.append(Primitive(attributes=Attributes(POSITION=accessor), mode=3, material=material))
+            primitives.append(Primitive(attributes=Attributes(POSITION=accessor), mode=mode, material=material))
         if primitives:
             gltf.nodes.append(Node(mesh=len(gltf.meshes), name=shape.label))
             gltf.meshes.append(Mesh(primitives=primitives))

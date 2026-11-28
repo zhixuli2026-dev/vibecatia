@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ScanInspection } from "./ScanCylinderEditor";
 import type { FormEvent } from "react";
 import { Api, CadRequestError } from "./api";
 import { AgentPanel } from "./AgentPanel";
@@ -915,6 +916,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
         })} apply={applySketch} cancel={() => setSketchEditing(null)} /> :
       project && featureEditing ? <FeatureEditor document={draft} selection={selected} face={faceSelection?.reference}
         recognized={typeof featureEditing === "object" ? measurements?.recognized_sheets?.[featureEditing.id] : undefined}
+        scanReport={typeof featureEditing === "object" ? measurements?.scan_surfaces?.[featureEditing.id] : undefined}
         edge={edgeSelection?.reference} initialKind={featureEditing === "fillet" || featureEditing === "chamfer" || featureEditing === "draft" ?
           featureEditing : undefined}
         existing={typeof featureEditing === "string" ? undefined : featureEditing} apply={(next, id) => {
@@ -1082,6 +1084,8 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
                 <dt>{axis} 周期接缝</dt><dd>间距 {number.format(check.position_gap_mm)} mm
                   {check.derivative_gaps.map((gap, i) => <span key={i}> · {i + 1} 阶导数差 {number.format(gap)}</span>)}</dd></div>)}</dl>
           </section>}
+          {measurements?.point_clouds?.[selected] && <p>扫描测点 {measurements.point_clouds[selected].count} 个</p>}
+          {measurements?.scan_surfaces?.[selected] && <ScanInspection report={measurements.scan_surfaces[selected]} locate={markFeature}/>}
           {flat && <section className="measurements" aria-label="钣金展开">
             <h2>钣金展开</h2>
             {measurements?.recognized_sheets?.[selected] && <p>识别板段 {measurements.recognized_sheets[selected].panels.length} ·

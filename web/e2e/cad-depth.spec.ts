@@ -669,6 +669,114 @@ test("E78 recognizes a neutral three-wall sheet, opens one bend, drills a wall a
   expect((await response.json()).current_revision).toBe(1);
 });
 
+test("E79 registers two incomplete cylinder scans, locates a bad region and recovers its source history", async ({ page, request }) => {
+  await enter(page);
+  const id = await newPart(page, "E79 圆柱测量 " + randomUUID().slice(0,8));
+  const root = "/api/projects/" + id;
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  await button(page, "零件").click();
+  for (const [i, source] of ["left", "right"].entries()) {
+    const name = "cylinder-" + source + ".xyz";
+    await label(page, "XYZ 源文件").setInputFiles({ name, mimeType: "text/plain",
+      buffer: await readFile(new URL("../../tests/fixtures/" + name, import.meta.url)) });
+    const stored = await save(page, id, i+1);
+    expect(stored.measurements.point_clouds["import" + (i+1)].count).toBeGreaterThan(400);
+  }
+  const glb = await request.get(root + "/revisions/2/export/glb", { headers });
+  expect(glb.ok()).toBe(true);
+  const bytes = await glb.body();
+  const gltf = JSON.parse(bytes.toString("utf8", 20, 20+bytes.readUInt32LE(12)));
+  expect(gltf.meshes.map((mesh: {primitives: {mode:number}[]}) => mesh.primitives[0].mode)).toEqual([0,0]);
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("scan_cylinder");
+  for (const [coordinate, value] of [["X","20"], ["Y","-8"], ["Z","3"]]) {
+    await label(page, "import2 平移 mm "+coordinate).fill(value);
+  }
+  await label(page, "import2 转角 ° Z").fill("27");
+  await label(page, "清理孤立点").check();
+  await label(page, "邻域半径 mm").fill("4");
+  await button(page, "应用特征").click();
+  const first = await save(page, id, 3);
+  const feature = first.document.outputs[0];
+  const inspected = first.measurements.scan_surfaces[feature];
+  expect(inspected.within_tolerance).toBe(false);
+  expect(inspected.scans.map((s: {isolated:number}) => s.isolated)).toEqual([6,6]);
+  expect(inspected.maximum_mm).toBeGreaterThan(.74);
+  expect(inspected.worst[0].source).toBe("import2");
+  await expect(label(page, "扫描拟合偏差")).toContainText("保留点超出容差");
+  await button(page, "定位最大偏差点").click();
+  await expect(page.getByText("import2 #" + inspected.worst[0].point_number + " ·", {exact:false})).toBeVisible();
+  await button(page, "编辑特征").click();
+  await button(page, "在最大偏差处添加排除区").click();
+  await label(page, "排除半径 1 mm").fill("5.5");
+  await button(page, "应用特征").click();
+  const fixed = await save(page, id, 4);
+  const fit = fixed.measurements.scan_surfaces[feature];
+  expect(fit.within_tolerance).toBe(true);
+  expect(fit.radius_mm).toBeCloseTo(12.5,2);
+  expect(fit.axis[1]).toBeCloseTo(.6,3);
+  expect(fit.axis[2]).toBeCloseTo(.8,3);
+  expect(fit.maximum_mm).toBeLessThan(.025);
+  expect(fit.raw_maximum_mm).toBeGreaterThan(90);
+  await expect(label(page, "扫描拟合偏差")).toContainText("保留点通过容差");
+  const step = await request.get(root + "/revisions/4/export/step", { headers });
+  expect(step.ok()).toBe(true);
+  expect(await step.text()).toContain("CYLINDRICAL_SURFACE");
+  await page.getByText("项目包", { exact: true }).click();
+  const download = page.waitForEvent("download");
+  await button(page, "下载已保存项目包").click();
+  const upload = page.waitForResponse(r => r.url().endsWith("/api/projects/import-package"));
+  await label(page, "VibeCATIA 项目包").setInputFiles({ name: "registered-scans.vibecatia", mimeType: "application/zip",
+    buffer: await readFile((await (await download).path())!) });
+  const restored = await upload;
+  expect(restored.status(), await restored.text()).toBe(201);
+  const imported = "/api/projects/" + (await restored.json()).id;
+  for (const [revision, pass] of [[3,false],[4,true]] as const) {
+    const row = await data(request, imported + "/revisions/" + revision);
+    expect(row.document.features.slice(0,2).map((f: {name:string}) => f.name)).toEqual(["cylinder-left.xyz","cylinder-right.xyz"]);
+    expect(row.measurements.scan_surfaces[feature].within_tolerance).toBe(pass);
+  }
+  const rebuilt = await request.get(imported + "/revisions/4/export/step", { headers });
+  expect(await rebuilt.text()).toContain("CYLINDRICAL_SURFACE");
+});
+
+test("E79B real conversation fits the two scans and refits around the measured witness in the next turn", async ({ page, request }) => {
+  test.skip(process.env.VIBE_E2E_REAL_MODEL !== "1", "Requires the isolated real model service");
+  test.setTimeout(360_000);
+  await enter(page);
+  const id = await newPart(page, "E79 对话配准 " + randomUUID().slice(0,8));
+  const root = "/api/projects/" + id;
+  await button(page, "零件").click();
+  for (const [i, source] of ["left", "right"].entries()) {
+    const name = "cylinder-" + source + ".xyz";
+    await label(page, "XYZ 源文件").setInputFiles({ name, mimeType: "text/plain",
+      buffer: await readFile(new URL("../../tests/fixtures/" + name, import.meta.url)) });
+    await save(page, id, i+1);
+  }
+  await button(page, "设计对话").click();
+  async function send(prompt: string, revision: number) {
+    await label(page, "校验通过后直接保存").check();
+    await label(page, "设计要求").fill(prompt);
+    await button(page, "发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 " + revision, { timeout: 145_000 });
+    return data(request, root + "/revisions/" + revision);
+  }
+  const original = await send("把当前零件里左右两片扫描合起来拟合一个圆柱面。左测站是工程坐标，右测站先绕 Z 转 27 度再平移 (20,-8,3) mm。清理孤立点的邻域半径 4 mm，拟合容差 0.1 mm。输出这张曲面，保留源测点特征。", 3);
+  const key = original.document.outputs[0];
+  expect(original.document.outputs).toEqual([key]);
+  const initial = original.measurements.scan_surfaces[key];
+  expect(initial.within_tolerance).toBe(false);
+  expect(initial.worst[0].source).toBe("import2");
+  const repaired = await send("继续修改刚才那张圆柱面。以刚才保留核验点的最大偏差位置为中心，排除半径 5.5 mm 的坏区后重新拟合。保留测站位姿和之前的清理参数。", 4);
+  const feature = repaired.document.features.find((f: {id:string}) => f.id === key);
+  expect(feature.exclusions).toHaveLength(1);
+  for (let i=0; i<3; i++) expect(feature.exclusions[0].center[i]).toBeCloseTo(initial.worst[0].position_mm[i],3);
+  expect(repaired.measurements.scan_surfaces[key].within_tolerance).toBe(true);
+  expect(repaired.measurements.scan_surfaces[key].maximum_mm).toBeLessThan(.025);
+  expect(repaired.document.features.slice(0,2)).toEqual(original.document.features.slice(0,2));
+  await expect(designTurns(page)).toHaveCount(2);
+});
+
 test("E73A updates an offset section when a named hole moves and publishes its auxiliary view on page two", async ({ page, request }) => {
   const stock = plate(80, 26, 10);
   const { project, root } = await seed(request, "E73 剖视板", { ...stock, features: [...stock.features,

@@ -11,7 +11,7 @@ PlaneName = Literal["XY", "XZ", "YZ"]
 AxisName = Literal["X", "Y", "Z"]
 FaceSide = Literal["+X", "-X", "+Y", "-Y", "+Z", "-Z"]
 Format = Literal["step", "iges", "stl", "glb"]
-SourceFormat = Literal["step", "iges", "dxf"]
+SourceFormat = Literal["step", "iges", "dxf", "xyz"]
 EngineeringUnit = Literal["mm", "cm", "m", "inch", "deg", "rad", "scalar"]
 PublicationName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64,
                                                    pattern=r"^[\p{L}\p{N}_. -]+$")]
@@ -1063,14 +1063,52 @@ class SheetEmboss(Record):
 
 
 class AssetImport(Record):
-    kind: Literal["step_import", "iges_import", "dxf_import"]
+    kind: Literal["step_import", "iges_import", "dxf_import", "xyz_import"]
     id: Identifier
     asset_id: UUID
     name: Annotated[str, StringConstraints(min_length=1, max_length=255)]
 
     @property
     def format(self) -> SourceFormat:
-        return {"step_import": "step", "iges_import": "iges", "dxf_import": "dxf"}[self.kind]
+        return self.kind.removesuffix("_import")
+
+
+class ScanLandmark(Record):
+    local: Vector
+    reference: Vector
+
+
+class ScanPlacement(Record):
+    source: Identifier
+    translation: Vector = (0, 0, 0)
+    rotation: Vector = (0, 0, 0)
+    landmarks: Annotated[list[ScanLandmark], Field(max_length=32)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def registration(self):
+        if self.landmarks and (len(self.landmarks) < 3 or any(self.translation) or any(self.rotation)):
+            raise ValueError("标志点配准需要至少三对测点，并使用独立坐标系。")
+        return self
+
+
+class ScanExclusion(Record):
+    center: Vector
+    radius: Annotated[FiniteFloat, Field(gt=0)]
+
+
+class ScanCylinder(Record):
+    kind: Literal["scan_cylinder"]
+    id: Identifier
+    scans: Annotated[list[ScanPlacement], Field(min_length=1, max_length=16)]
+    tolerance_mm: Annotated[FiniteFloat, Field(gt=0)]
+    neighbor_radius_mm: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    exclusions: Annotated[list[ScanExclusion], Field(max_length=64)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if len({item.source for item in self.scans}) != len(self.scans):
+            raise ValueError("每片扫描应有独立的来源。")
+        return self
 
 
 class HelixDefinition(Record):
@@ -1632,13 +1670,13 @@ CURVE_FEATURES = (Curve, CurveExtend, CurveProjection, SurfaceIntersection, Surf
 SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, SurfaceFill, SurfaceJoin, SurfaceTrim, SurfaceExtend,
                     SurfaceOffset, SurfaceBlend, SurfaceHeal, SurfaceExtract, SurfaceUntrim, SurfaceSimplify, SurfaceFillet,
                     SurfaceControlNet, SurfacePoleEdit, SurfaceRemoveFaces, SurfaceReparameterize, SurfaceMatch, SurfaceCorner,
-                    SurfaceCornerPatch, SurfaceRegionDeform)
+                    SurfaceCornerPatch, SurfaceRegionDeform, ScanCylinder)
 
 
 Feature = Annotated[
     Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
     | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray
-    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | AssetImport
+    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
     | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
     | SurfaceBlend | SurfaceHeal | SurfaceBoundaryCurve | SurfaceExtract | SurfaceUntrim | SurfaceSimplify | SurfaceFillet
@@ -1679,6 +1717,8 @@ def references(feature: Feature) -> tuple[str, ...]:
         return (feature.skeleton,)
     if isinstance(feature, RecognizedSheet):
         return (feature.source,)
+    if isinstance(feature, ScanCylinder):
+        return tuple(scan.source for scan in feature.scans)
     if isinstance(feature, (EdgeTreatment, Shell, SheetEmboss)):
         return (feature.body,)
     if isinstance(feature, (Pocket, Groove)):

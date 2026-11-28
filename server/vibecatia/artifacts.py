@@ -10,7 +10,7 @@ import boto3
 from botocore.config import Config
 
 
-MEDIA_TYPES = {"step": "application/step", "iges": "model/iges", "dxf": "image/vnd.dxf",
+MEDIA_TYPES = {"step": "application/step", "iges": "model/iges", "dxf": "image/vnd.dxf", "xyz": "text/plain",
                "stl": "model/stl", "glb": "model/gltf-binary", "json": "application/json", "pdf": "application/pdf",
                "zip": "application/zip"}
 

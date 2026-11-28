@@ -62,7 +62,7 @@ type Turn = {
   result?: Result;
 };
 type ThreadInfo = { id: string; title: string; project_id: string | null };
-type Attachment = { id: string; part_id: string; revision: number; asset_id: string; name: string; format: "step" | "iges" | "dxf" };
+type Attachment = { id: string; part_id: string; revision: number; asset_id: string; name: string; format: "step" | "iges" | "dxf" | "xyz" };
 type Thread = ThreadInfo & { turns: Turn[]; attachments?: Attachment[] };
 type View = { bytes?: ArrayBuffer; sheet?: Sheet; revision?: Revision; caption: string; proposal?: string;
   destination?: DesignDestination; savedNumber?: number; componentNames?: Record<string, string>; inspectionPreview?: boolean;
@@ -232,8 +232,18 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const focusKind = chosen?.kind ?? lastDestination?.kind ?? "part";
   const focusName = chosen?.name ?? lastDestination?.name ?? physicalPart?.name;
   const focusRevision = chosen && chosenFocus?.revision;
-  const changedInWorkbench = !view?.proposal && !view?.inspectionPreview && !!physicalPart && focusKind === "part" && focusId === physicalPart.id &&
-    workbenchRevision > (view?.savedNumber ?? 0);
+  const savedInThread = (current?.turns ?? []).reduce((saved, turn) => {
+    const commit = turn.result?.commit;
+    if (!commit) return saved;
+    const destination = commit.destination ?? turn.result?.destination;
+    const standalone = destination?.id === focusId && destination?.kind === focusKind ? commit.revision : undefined;
+    const grouped = commit.documents?.find(item => item.destination.id === focusId && item.destination.kind === focusKind);
+    return Math.max(saved, standalone ?? 0, grouped?.revision ?? 0);
+  }, 0);
+  const currentWorkbench = physicalPart && physicalPart.id === focusId && focusKind === "part" ? workbenchRevision : 0;
+  const latestKnownRevision = Math.max(currentWorkbench, savedInThread);
+  const needsSavedView = !focusRevision && !view?.inspectionPreview && !view?.proposal &&
+    latestKnownRevision > (view?.destination?.id === focusId ? view?.savedNumber ?? 0 : 0);
   const switchingDocument = !!chosen && (viewBusy || view?.destination?.id !== chosen.id);
 
   const refresh = useCallback(async (threadId: string) => {
@@ -333,7 +343,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
 
   useEffect(() => {
     if (projectId && active) void showSaved(projectId, focusId ? { id: focusId, kind: focusKind, name: focusName ?? "" } : undefined, undefined, focusRevision);
-  }, [projectId, active, showSaved, focusId, focusKind, focusName, focusRevision]);
+  }, [projectId, active, showSaved, focusId, focusKind, focusName, focusRevision, latestKnownRevision]);
 
   useEffect(() => {
     if (!active || !assemblyHandoff || projectId !== assemblyHandoff.projectId || appliedAssembly.current === assemblyHandoff) return;
@@ -415,9 +425,9 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   function attach(file: File) {
     const extension = file.name.split(".").at(-1)?.toLowerCase();
     const format = extension === "step" || extension === "stp" ? "step"
-      : extension === "igs" || extension === "iges" ? "iges" : extension === "dxf" ? "dxf" : null;
+      : extension === "igs" || extension === "iges" ? "iges" : extension === "dxf" || extension === "xyz" ? extension : null;
     if (!format) {
-      setError("请选择 STEP、IGES 或 DXF 几何文件。");
+      setError("请选择 STEP、IGES、DXF 或 XYZ 文件。");
       return;
     }
     const signature = JSON.stringify([file.name, file.size, file.lastModified]);
@@ -466,7 +476,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
 
   function send(event: FormEvent) {
     event.preventDefault();
-    if (!prompt.trim() || busy || changedInWorkbench || switchingDocument || (id && !current)) return;
+    if (!prompt.trim() || busy || needsSavedView || switchingDocument || (id && !current)) return;
     const content = prompt.trim();
     const selections = geometryPicks();
     const part = projectId && view?.revision && !view.inspectionPreview ? { project_id: view.destination?.id ?? projectId,
@@ -741,7 +751,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
             }
           }} />
         <div className="conversation-actions composer-actions">
-          <input type="file" hidden ref={attachmentInput} aria-label="设计附件文件" accept=".step,.stp,.iges,.igs,.dxf"
+          <input type="file" hidden ref={attachmentInput} aria-label="设计附件文件" accept=".step,.stp,.iges,.igs,.dxf,.xyz"
             onChange={event => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
@@ -750,17 +760,17 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
           <button type="button" disabled={busy || (!!id && !current)} onClick={() => attachmentInput.current?.click()}>添加几何文件</button>
           <label className="save-intent"><input type="checkbox" checked={saveWhenValid} disabled={busy}
             onChange={event => setSaveWhenValid(event.target.checked)} />校验通过后直接保存</label>
-          <button className="primary" disabled={busy || changedInWorkbench || switchingDocument || !prompt.trim() || (!!id && !current)}>发送</button>
+          <button className="primary" disabled={busy || needsSavedView || switchingDocument || !prompt.trim() || (!!id && !current)}>发送</button>
         </div>
       </form>
     </div>
     <div className="conversation-view" aria-label="设计模型">
       <div className="conversation-view-tools">
         <h2>{view?.caption ?? "三维视图"}</h2>
-        {(viewBusy || changedInWorkbench) && <span role="status">正在载入几何</span>}
-        {switchingDocument && !viewBusy && projectId && error && <button type="button" onClick={() => {
+        {(viewBusy || needsSavedView) && <span role="status">正在载入几何</span>}
+        {(switchingDocument || needsSavedView) && !viewBusy && projectId && error && <button type="button" onClick={() => {
           setError("");
-          void showSaved(projectId, chosen);
+          void showSaved(projectId, focusId ? {id: focusId, kind: focusKind, name: focusName ?? ""} : undefined, undefined, focusRevision);
         }}>{chosen?.kind === "assembly" ? "重试载入装配" : "重试载入文档"}</button>}
         {!projectId && !view && <button type="button" disabled={busy} onClick={showSample}>查看安装板样件</button>}
         {!projectId && view?.bytes && <button type="button" disabled={busy} onClick={copySample}>从样件新建项目</button>}
@@ -771,7 +781,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         {projectId && (view?.proposal || view?.inspectionPreview) && <button type="button" disabled={viewBusy}
           onClick={() => void showSaved(projectId, view.destination)}>查看已保存模型</button>}
       </div>
-      {(view?.revision || view?.componentNames) && !view?.inspectionPreview && !changedInWorkbench && <div className="conversation-view-tools" role="group" aria-label="几何拾取">
+      {(view?.revision || view?.componentNames) && !view?.inspectionPreview && !needsSavedView && <div className="conversation-view-tools" role="group" aria-label="几何拾取">
         {allowedPicks.map(mode =>
           <button key={mode} type="button" aria-pressed={pickMode === mode}
             onClick={() => setPickMode(pickMode === mode ? null : mode)}>拾取{selectionLabels[mode]}</button>)}

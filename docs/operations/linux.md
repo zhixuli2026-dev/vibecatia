@@ -69,6 +69,8 @@ python -m vibecatia.backup restore /srv/backups/vibecatia/2026-11-27
 
 联合发布使用迁移 `0024_release_groups`。升级时让 API、迁移和导出 worker 使用含该迁移的同一镜像。带 `part_trace` 的新发布记录和任务要求 API 及 worker 支持该字段。回退时检查目标镜像的发布契约，并保留可读取这些记录的镜像。 [联合发布与交付清单](../reference/project-documents.md)
 
+升级到 `0027_scan_attachments` 后，已有项目可使用同一数据库、S3 桶和备份任务保存 XYZ 测点。API 与导出 worker 应同时升级。回退到旧约束前，先检查是否已存在 XYZ 对话附件。旧约束拒绝包含此类附件的数据库；迁移不会删除附件或源文件。 [扫描源文件](../reference/model-api.md#扫描配准和圆柱拟合)
+
 ## 部署与浏览器验收
 
 在 Chromium 和 Firefox 进入工作台，点「查看安装板样件」，核对等轴、俯视、右视能改变画面。客户端需要 WebGL 2，浏览器报告三维视图不可用时，检查硬件加速后按「重试三维视图」。样件 GLB 来自 `GET /api/design/sample/mesh`，Linux 服务仍通过 CAD 进程生成。 [浏览器 E2E](../quality/product-e2e-requirements.md#测试入口与证据)

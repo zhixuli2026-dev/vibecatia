@@ -35,7 +35,7 @@ class File(Record):
 
 class Object(File):
     key: Annotated[str, StringConstraints(min_length=20, max_length=1024)]
-    format: Literal["step", "iges", "stl", "glb", "dxf", "json", "pdf", "zip"]
+    format: Literal["step", "iges", "stl", "glb", "dxf", "xyz", "json", "pdf", "zip"]
 
 
 class Manifest(Record):

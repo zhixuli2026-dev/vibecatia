@@ -190,11 +190,19 @@
 
 ## 中性格式源文件
 
-`POST /api/projects/{id}/assets/{format}?filename=...` 接收原始字节，格式为 `step`、`iges` 或 `dxf`。支持 `.stp`、`.step`、`.igs`、`.iges`、`.dxf`，每个文件上限 25 MiB。独立几何进程有 45 秒完成检查，验证通过后将原始字节存入 S3。返回源文件 `id`、`name` 和精确测量。同项目、同格式重复上传相同字节时返回同一个源文件 ID。上传和保存模型修订分别完成。
+`POST /api/projects/{id}/assets/{format}?filename=...` 接收原始字节，格式为 `step`、`iges`、`dxf` 或 `xyz`。支持 `.stp`、`.step`、`.igs`、`.iges`、`.dxf`、`.xyz`，每个文件上限 25 MiB。独立几何进程有 45 秒完成检查，验证通过后将原始字节存入 S3。返回源文件 `id`、`name` 和精确测量。同项目、同格式重复上传相同字节时返回同一个源文件 ID。上传和保存模型修订分别完成。
 
 `GET /api/projects/{id}/assets/{asset_id}/file` 提供原始文件及 `X-Content-SHA256` 响应头。重建、恢复、Agent 方案与导出先在当前项目解析源文件 ID，再逐字节核对 SHA-256。STEP 或 IGES 可提供实体、曲面与线框，可在导入几何上继续添加原生特征。结构化 STEP 装配使用独立入口。 [STEP 装配交换](project-package.md#step-装配交换) · [OCCT IGES 读取接口](https://occt3d.com/dev/doc/refman/html/class_i_g_e_s_control___reader.html)
 
 DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线，使用 `$INSUNITS` 换算为毫米。未声明单位时按毫米处理。闭合外轮廓和内孔作为草图输入，源平面与圆弧精度保留。注释图元跳过，开口、交叉轮廓和不支持的几何图元会说明原因。上限为 4,096 条边和 128 个闭合轮廓。 [ezdxf 单位说明](https://ezdxf.readthedocs.io/en/stable/concepts/units.html)
+
+### 扫描配准和圆柱拟合
+
+`xyz_import` 读取 UTF-8 文本，每个有效行是三个以空白分隔的有限毫米坐标。支持空行和 `#` 注释。每片至多十万点。原始测点通过 GLB 的 POINTS 图元显示。源资产和初始修订可单独打开。 [glTF 几何图元](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+
+`scan_cylinder.scans` 引用同一零件内 1 至 16 个不同的 `xyz_import` 特征。每个测站用三轴固定坐标转角 `rotation`（先 X、Y、Z，度）和平移 `translation`（工程坐标，mm），或给出 3 至 32 对非共线的 `landmarks[{local,reference}]`。刚体配准后最大标志点偏差须在 `tolerance_mm` 内。球形 `exclusions[{center,radius}]` 的坐标系为工程坐标。可用 `neighbor_radius_mm` 清理指定半径内少于两个其他拟合用候选点的测点。
+
+输出为按实际观测角度和轴向范围裁剪的解析圆柱面，支持 STEP。每片按原始有效点顺序将第 1、6、11……点留作核验。报告 `measurements.scan_surfaces[id]` 含半径、轴向、轴上一点、角域、轴向范围、配准误差及每片清理数量。`rms_mm` 和 `maximum_mm` 使用保留的独立核验点，`raw_maximum_mm` 包含清理前全部核验点。`worst` 最多给出八个测点的源特征、从 1 起的有效点序号、工程坐标和有符号径向误差。最大偏差超出容差的结果可保存以供复查。 [扫描核验决策](../decisions/0009-scan-validation.md) · [OCCT 有界曲面](https://occt3d.com/dev/doc/refman/html/class_b_rep_builder_a_p_i___make_face.html)
 
 ## 线框与曲面
 

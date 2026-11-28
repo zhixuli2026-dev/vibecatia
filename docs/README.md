@@ -14,6 +14,8 @@
 | `docs/guides/` | 将来记录可重复执行的开发流程和用户任务 | [开发环境运行](guides/development.md) |
 | `docs/quality/` | 回归样件、功能矩阵、产品端到端测试和发布验收 | [产品级 E2E 测试需求](quality/product-e2e-requirements.md) · [首发验收矩阵](quality/acceptance-matrix.md) · [实现与验收记录](quality/implementation-status.md) |
 
+扫描点云的测站追溯、配准和独立核验见 [0009 扫描核验决策](decisions/0009-scan-validation.md)。
+
 ## 变更如何入档
 
 1. 在实现差异中找到影响读者的行为。改了产品范围、UI 操作、命令、文件格式或部署条件，就在同一 PR 更新对应正文、示例和验收用例。

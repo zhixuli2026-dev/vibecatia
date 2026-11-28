@@ -15,7 +15,7 @@ type ScaleStation = { fraction: number; scale: number };
 const defaultHelix: Helix = { radius: 10, pitch: 5, turns: 4, axis: "Z", origin: [0, 0, 0], phase: 0, left_hand: false };
 const axes = ["X", "Y", "Z"];
 const planes = ["XY", "XZ", "YZ"];
-const tools = [...curveKinds, ...sheetSurfaceKinds, "surface_thicken", "surface_close", "composite_laminate"];
+const tools = [...curveKinds, ...sheetSurfaceKinds.filter(kind => kind !== "scan_cylinder"), "surface_thicken", "surface_close", "composite_laminate"];
 const sides: Record<string, string> = { x_min: "X 最小侧", x_max: "X 最大侧", y_min: "Y 最小侧", y_max: "Y 最大侧",
   z_min: "Z 最小侧", z_max: "Z 最大侧" };
 const patchBoundaries = [

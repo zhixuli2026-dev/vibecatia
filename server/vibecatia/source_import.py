@@ -11,7 +11,7 @@ from .worker import evaluate
 
 
 MAX_SOURCE_BYTES = 25 * 1024 * 1024
-EXTENSIONS = {"step": (".step", ".stp"), "iges": (".iges", ".igs"), "dxf": (".dxf",)}
+EXTENSIONS = {"step": (".step", ".stp"), "iges": (".iges", ".igs"), "dxf": (".dxf",), "xyz": (".xyz",)}
 
 
 def check_source(path: Path, format: model.SourceFormat):

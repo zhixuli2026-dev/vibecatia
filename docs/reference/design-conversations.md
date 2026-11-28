@@ -15,7 +15,7 @@
 | POST | `/api/design/sample` | 按 `command_id` 建立可编辑的安装板样件修订 1。重复同一命令返回同一项目 |
 | POST、GET | `/api/design/threads/{thread_id}/turns/{turn_id}/delivery/{format}` | 为固定修订创建或读回导出任务。失败或取消时用 `retry_from` 新建尝试 |
 | GET | `/api/design/sample/mesh` | 安装板样件的 GLB，可在登录后直接查看 |
-| POST | `/api/design/threads/{thread_id}/attachments/{format}` | 上传 STEP、IGES 或 DXF 二进制。查询参数为文件名 `filename` 和幂等 UUID `attachment_id`。返回可打开的源零件及修订 |
+| POST | `/api/design/threads/{thread_id}/attachments/{format}` | 上传 STEP、IGES、DXF 或 XYZ 原始字节。查询参数为文件名 `filename` 和幂等 UUID `attachment_id`。返回可打开的源零件及修订。多个测站共同拟合时，从零件工作台把各片导入同一零件 |
 
 `part` 包含 `project_id`、已保存 `revision` 和 `selections`。特征参考使用 `kind=feature` 及 `source`。面使用视口拾取点和法向，边与顶点使用拾取点和容差。输入坐标为 CAD 毫米，法向为无量纲向量。服务端对照已保存修订定位面和边，消息保存解析后的引用。
 

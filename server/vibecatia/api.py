@@ -1059,6 +1059,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if revision:
                 document = repository().revision(owner, focused["id"], revision)
                 draft = agent.Draft.model_validate(document["document"])
+                measured = document["measurements"] or {}
+                if clouds := measured.get("point_clouds"):
+                    context["focused_part"]["point_clouds"] = clouds
+                if surfaces := measured.get("scan_surfaces"):
+                    selected_sources = {item.get("source") for item in selections}
+                    keys = [key for key in surfaces if key in selected_sources]
+                    if not keys and len(surfaces) == 1:
+                        keys = list(surfaces)
+                    context["focused_part"]["scan_surfaces"] = {
+                        key: {**surfaces[key], "worst": surfaces[key]["worst"][:1]} for key in keys
+                    }
             for kind in ("part", "assembly", "drawing"):
                 entries = repository().parts(owner, project_id) if kind == "part" else (
                     DocumentStore(repository(), kind).listing(owner, project_id))

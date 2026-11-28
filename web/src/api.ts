@@ -206,6 +206,8 @@ export type Measurements = {
   parameter_values?: Record<string, { value: number; unit: string }>;
   sheet_metal?: Record<string, FlatPattern>;
   recognized_sheets?: Record<string, RecognizedSheetReport>;
+  point_clouds?: Record<string, { count: number }>;
+  scan_surfaces?: Record<string, ScanSurfaceReport>;
   surface_area?: number;
   panel_retention?: Record<string, { maximum_deviation_mm: number; maximum_at: Point3; rms_deviation_mm: number; sample_count: number }>;
   region_deformations?: Record<string, { maximum_upper_bound_mm: number; maximum_at?: Point3 | null; face_count: number;
@@ -228,6 +230,10 @@ export type Measurements = {
   machining?: Record<string, MachiningReport>;
 };
 
+export type ScanSurfaceReport = { radius_mm: number; axis: Point3; origin_mm: Point3; angle_deg: number;
+  within_tolerance: boolean; fit_count: number; holdout_count: number; rms_mm: number; maximum_mm: number; raw_maximum_mm: number;
+  worst: { source: string; point_number: number; position_mm: Point3; signed_mm: number }[];
+  scans: { source: string; count: number; region_excluded: number; isolated: number; registration_rms_mm: number }[] };
 export type RecognizedSheetReport = { width_mm: number; thickness_mm: number; difference_mm3: number;
   panels: { id: string; length: number; bend?: { angle: number; radius: number } }[]; open_bends: string[] };
 export type FlatPattern = {
@@ -260,7 +266,7 @@ export type RevisionSummary = {
 export type Revision = RevisionSummary & { document: Document };
 
 export type ExportFormat = "step" | "iges" | "stl" | "glb";
-export type SourceFormat = "step" | "iges" | "dxf";
+export type SourceFormat = "step" | "iges" | "dxf" | "xyz";
 export type GeometrySource = { id: string; name: string; measurements: Measurements };
 
 export type ExportJob = {

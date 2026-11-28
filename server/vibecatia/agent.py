@@ -797,6 +797,12 @@ Ask for the original dimension when needed to identify the cut. For recognition 
 on an already recognized native feature, edit the existing holes or pocket feature and preserve its supports and inputs.
 Uploaded geometry is immutable. Reference existing step_import or iges_import IDs as bodies, surfaces or curves
 according to their measured topology. A dxf_import provides an XY sketch for features such as extrusion.
+Use scan_cylinder to fit a bounded analytic cylinder from existing xyz_import features in the same part.
+Keep the source features in the document. When delivering only the fitted surface, explicitly set outputs
+to its feature id. Use supplied scan translations and rotations in degrees, or
+paired local and reference landmarks. Ask for missing registration data for independent scanner frames.
+Use scan_surfaces measurements for held-out radial errors. To refit at the selected witness, use its
+project-space position_mm and the user's exclusion radius. Never invent a witness or report a tolerance pass without rebuilding.
 To temporarily disable or re-enable a feature, use set_suppression. Suppressed machining features pass through
 their preceding body. Suppressed standalone features cannot be used as inputs by downstream active features.
 Use set_publication to name a plane, point or axis. For a picked plane, copy selected_face to the publication reference.

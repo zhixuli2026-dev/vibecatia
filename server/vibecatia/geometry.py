@@ -494,6 +494,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
     panel_retention = {}
     frame_reports = {}
     recognized_sheets = {}
+    clouds, scan_surfaces = {}, {}
     thread_history = {}
     region_deformations = {}
     sources = assets or {}
@@ -537,6 +538,16 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                     raise ValueError("草图约束冲突 · " + ", ".join(report["conflicts"]))
                 shape = constrained_profiles.build(prepared, report, plane)
                 sketches[feature.id] = {**report, "profile": "closed"}
+            elif isinstance(feature, model.AssetImport) and feature.format == "xyz":
+                from . import scan_fitting
+                if feature.asset_id not in sources:
+                    raise ValueError("XYZ 源扫描文件缺失。")
+                points = scan_fitting.read_xyz(sources[feature.asset_id])
+                clouds[feature.id] = points
+                shape = bd.Compound([bd.Vertex(*point) for point in points])
+            elif isinstance(feature, model.ScanCylinder):
+                from . import scan_fitting
+                shape, scan_surfaces[feature.id] = scan_fitting.rebuild(feature, clouds)
             elif isinstance(feature, model.SheetMetal):
                 shape, flat_profiles[feature.id] = sheet_metal.rebuild(feature, dim)
             elif isinstance(feature, model.RecognizedSheet):
@@ -570,6 +581,9 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
             if isinstance(feature, (model.Sketch, model.ConstrainedSketch, *model.SURFACE_FEATURES)):
                 if not shape.faces():
                     raise ValueError("Operation did not generate a valid face")
+            elif isinstance(feature, model.AssetImport) and feature.format == "xyz":
+                if not shape.vertices():
+                    raise ValueError("点云中没有有效顶点。")
             elif isinstance(feature, (*model.CURVE_FEATURES, model.AssetImport)):
                 if not shape.edges():
                     raise ValueError("Operation did not generate valid wire or body topology")
@@ -605,6 +619,10 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
         engineering["structural_frames"] = frame_reports
     if recognized_sheets:
         engineering["recognized_sheets"] = recognized_sheets
+    if clouds:
+        engineering["point_clouds"] = {key: {"count": len(points)} for key, points in clouds.items()}
+    if scan_surfaces:
+        engineering["scan_surfaces"] = scan_surfaces
     if panel_retention:
         engineering["panel_retention"] = panel_retention
     if region_deformations:

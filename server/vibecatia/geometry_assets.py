@@ -8,7 +8,7 @@ from OCP.TopoDS import TopoDS_Iterator
 
 def components(shape):
     """Visit compound leaves while retaining solids, shells and wires intact."""
-    if not isinstance(shape, bd.Compound) or isinstance(shape, (bd.Part, bd.Sketch, bd.Curve)):
+    if not isinstance(shape, bd.Compound) or isinstance(shape, (bd.Part, bd.Sketch, bd.Curve)) or not shape.edges():
         yield shape
         return
     iterator = TopoDS_Iterator(shape.wrapped)
