@@ -1060,6 +1060,80 @@ function shaftBlank() {
     outputs:["shaft"]};
 }
 
+function turnedShaft(withPlan=false) {
+  const features:Record<string,unknown>[]=[];
+  let target="";
+  const sections=[[0,22,20],[22,30,26],[30,33,20],[33,48,26]];
+  sections.forEach(([a,b,diameter],i)=>{
+    const sk="circle"+i,solid="portion"+i;
+    features.push({id:sk,kind:"sketch",offset:48-b,profiles:[{kind:"circle",diameter}]},{id:solid,kind:"extrude",sketch:sk,distance:b-a});
+    if(!target) target=solid;
+    else {
+      const next=i===3?"shaft":"joined"+i;features.push({kind:"boolean",id:next,base:target,tool:solid,operation:"union"});target=next;
+    }
+  });
+  const operations=[["outer","outside",1,0,48,26],["nose","outside",1,0,22,20],["relief","groove",2,30,33,20],["release","partoff",2,48,50,0]]
+    .map(([id,kind,tool,start_mm,end_mm,diameter_mm])=>({id,kind,tool,start_mm,end_mm,diameter_mm,radial_step_mm:2,spindle_rpm:600,feed_mm_min:120}));
+  const plan={kind:"lathe",id:"lathe1",target,work_origin:[0,0,48],stock_diameter_mm:32,stock_length_mm:80,stickout_mm:62,
+    chuck_outer_diameter_mm:64,approach_mm:3,tools:[1,2].map(number=>({number,width_mm:2,projection_mm:20,holder_width_mm:6})),operations};
+  return {features,outputs:[target],...(withPlan?{machining_plans:[plan]}:{})};
+}
+
+test("E88 turns, grooves and parts off an exact shaft, then detects a jaw collision and restores the NC revision",async({page,request})=>{
+  test.setTimeout(220_000);
+  const {project,root}=await seed(request,"E88 阶梯轴",turnedShaft());
+  await open(page,project.id,"零件");
+  await page.getByText("车削与卡爪校核",{exact:true}).click();
+  await button(page,"新建车削方案").click();
+  await label(page,"棒料直径 mm").fill("32");await label(page,"卡爪外伸长 mm").fill("62");
+  await label(page,"棒料总长 mm").fill("80");await label(page,"卡爪旋转外径 mm").fill("64");
+  await button(page,"增加外圆工序").click();await label(page,"outside1 结束深度 mm").fill("22");await label(page,"outside1 终径 mm").fill("20");
+  await button(page,"增加切槽工序").click();await label(page,"groove1 刀位").selectOption("2");
+  await label(page,"groove1 起始深度 mm").fill("30");await label(page,"groove1 结束深度 mm").fill("33");await label(page,"groove1 终径 mm").fill("20");
+  await button(page,"应用车削方案").click();
+  const good=await save(page,project.id,2);
+  expect(good.measurements.machining.lathe1.verified).toBe(true);
+  expect(good.measurements.machining.lathe1.turning.sections.map((s:{diameter_mm:number})=>s.diameter_mm)).toEqual([20,26,20,26]);
+  await button(page,"显示 XZ 车刀轨迹").click();
+  await label(page,"模拟车刀位置").focus();await page.keyboard.press("Home");
+  await expect(page.getByRole("region",{name:"车削方案 lathe1"})).toContainText("工序 outer · T1 · G0");
+  await button(page,"编辑车削 lathe1").click();await label(page,"卡爪外伸长 mm").fill("49");
+  await button(page,"应用车削方案").click();const bad=await save(page,project.id,3);
+  expect(bad.measurements.machining.lathe1.verified).toBe(false);
+  const region=page.getByRole("region",{name:"车削方案 lathe1"});
+  await expect(region).toContainText("卡爪旋转包络");await region.getByRole("button",{name:/定位刀路问题/}).first().click();
+  await expect(button(page,"下载车床程序 lathe1")).toBeDisabled();
+  expect((await request.get(root+"/revisions/3/machining/lathe1.nc",{headers:{Authorization:"Bearer "+requireTestDeployment()}})).status()).toBe(409);
+  await button(page,"编辑车削 lathe1").click();await label(page,"卡爪外伸长 mm").fill("62");
+  await label(page,"校核双刀塔同步轨迹").check();await button(page,"应用车削方案").click();
+  const fixed=await save(page,project.id,4);
+  expect(fixed.measurements.machining.lathe1.turning.turrets.gap_mm).toBeCloseTo(50);
+  const download=page.waitForEvent("download");await button(page,"下载车床程序 lathe1").click();
+  const nc=await readFile((await (await download).path())!,"utf8");
+  expect(nc).toMatch(/G18 G7/);expect(nc).toContain("revision 4");expect(nc).toContain("T2 M6");expect(nc).toContain("G1 X0.000000 Z-50.000000");
+  expect((await data(request,root+"/revisions/2")).measurements.machining.lathe1).toEqual(good.measurements.machining.lathe1);
+});
+
+test("E88B real conversation locates the chuck clash and repairs the same lathe setup",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const {project,root}=await seed(request,"E88 对话车床",turnedShaft(true));
+  await open(page,project.id,"零件");await page.locator(".feature-list").getByText("shaft",{exact:true}).click();await button(page,"设计对话").click();
+  async function say(prompt:string,n:number) {
+    await label(page,"校验通过后直接保存").check();
+    await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:120_000});
+    return data(request,root+"/revisions/"+n);
+  }
+  const first=await say("对当前阶梯轴的现有车削方案 lathe1，只把棒料在卡爪前的伸出量由 62 mm 改为 49 mm，查看卡爪干涉，保留工序和成品并保存。",2);
+  expect(first.measurements.machining.lathe1.turning.chuck_gap_mm).toBe(0);
+  await expect(designTurns(page).last()).toContainText("卡爪旋转包络");
+  const second=await say("把刚才导致干涉的那个外伸量恢复原来的 62 mm，其余保持，再校核并保存。",3);
+  expect(second.measurements.machining.lathe1.verified).toBe(true);
+  const saved=await data(request,root+"/revisions/1");
+  expect(second.document.machining_plans).toEqual(saved.document.machining_plans);
+});
+
 async function pickShaftRim(page:Page, radius:4|6) {
   const viewport=label(page,"CAD 三维视口");
   await expect(viewport).toHaveAttribute("aria-busy","false");

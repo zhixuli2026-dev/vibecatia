@@ -27,6 +27,7 @@ import { InspectionWorkbench } from "./InspectionWorkbench";
 import { LinkedPlanes } from "./LinkedPlanes";
 import { formatMark, ManufacturingMarks } from "./ManufacturingMarks";
 import { MachiningPanel } from "./MachiningPanel";
+import { TurningPanel } from "./TurningPanel";
 import { SurfaceEditor } from "./SurfaceEditor";
 import type { SurfaceCapture } from "./SurfaceEditor";
 import { ParameterEditor } from "./ParameterEditor";
@@ -990,7 +991,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
             measured={dirty && !isPreview ? undefined : measurements?.manufacturing_marks} face={faceSelection?.reference}
             edge={edgeSelection?.reference} outputs={draft.outputs} disabled={isLoading}
             change={manufacturing_marks => updateDraft({ ...draft, manufacturing_marks })} />
-          <MachiningPanel key={"machining-" + project.id} plans={draft.machining_plans ?? []}
+          <MachiningPanel key={"machining-" + project.id} plans={(draft.machining_plans ?? []).filter(p=>"stock" in p)}
             reports={dirty && !isPreview ? undefined : measurements?.machining}
             saved={dirty ? undefined : committedMeasurements?.machining} outputs={draft.outputs}
             selectedFace={faceSelection?.reference}
@@ -1000,10 +1001,16 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
               setPicking("machining");
             } : undefined}
             bounds={measurements?.minimum ? { origin: measurements.minimum, size: measurements.size } : undefined}
-            disabled={isLoading} change={machining_plans => updateDraft({ ...draft, machining_plans })}
+            disabled={isLoading} change={plans => updateDraft({ ...draft, machining_plans:[...plans,...(draft.machining_plans??[]).filter(p=>"kind" in p)] })}
             show={setDiagnosticEdges} exportProgram={id => void run(() =>
               api.download(basePath() + `/revisions/${revision}/machining/${id}.nc`, `${id}-r${revision}.nc`)
             )} />
+          <TurningPanel key={"lathe-"+project.id} plans={(draft.machining_plans??[]).filter(p=>"kind" in p)}
+            outputs={draft.outputs} bounds={measurements?.minimum && {origin:measurements.minimum,size:measurements.size}}
+            reports={dirty && !isPreview?undefined:measurements?.machining} saved={dirty?undefined:committedMeasurements?.machining}
+            change={plans=>updateDraft({...draft,machining_plans:[...(draft.machining_plans??[]).filter(p=>!("kind" in p)),...plans]})}
+            disabled={isLoading} show={setDiagnosticEdges} locate={isPreview?undefined:markFeature}
+            download={id=>void run(()=>api.download(basePath()+`/revisions/${revision}/machining/${id}.nc`,`${id}-r${revision}.nc`))}/>
           <FeatureTemplates key={"templates-" + project.id} api={api} projects={partSources} draft={draft} face={faceSelection?.reference}
             disabled={isLoading} change={templates => updateDraft({ ...draft, templates })}
             instantiate={instance => run(async () => {

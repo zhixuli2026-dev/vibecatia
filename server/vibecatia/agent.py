@@ -87,7 +87,7 @@ class SetManufacturingMark(model.Record):
 class SetMachiningPlan(model.Record):
     kind: Literal["set_machining_plan"]
     id: model.Identifier
-    machining: model.MachiningPlan | None
+    machining: model.MachiningPlan | model.TurningPlan | None
 
     @field_validator("machining")
     @classmethod
@@ -812,7 +812,12 @@ operations. For automatic planar pocket clearing, use pocket_mill with the selec
 reference belonging to the fixed finished output. Supply step_down_mm, step_over_mm, lateral wall_allowance_mm,
 rough and finish feed, plunge feed and spindle speed. The server derives offsets and contours from exact geometry
 and retains floor islands. Ask for a face reference or missing machining inputs. The simulation checks clearance,
-excess stock and overcut before NC delivery.
+excess stock and overcut before NC delivery. For a cylindrical bar on the native Z-axis use set_machining_plan with kind lathe.
+Depths start_mm and end_mm are positive towards the chuck from the stock front plane at work_origin.
+Outside passes set the diameter over a shoulder interval. Groove uses the width of its blade; partoff is last,
+has diameter zero and covers exactly one blade width beyond the finished length. When the user refers to
+the chuck clearance, edit stickout_mm only when requested. Preserve the original target, other operations,
+tool widths and speeds. The checked report identifies any material mismatch, jaw or turret interference.
 For a curved floor reached from +Z and a configured XYZAC table, use surface_pocket with support_point
 from the selected face on the finished output. It generates ordered ball-end rough and finish passes.
 Use axis_path for additional explicit XYZAC poses. Points use absolute model coordinates and A/C use

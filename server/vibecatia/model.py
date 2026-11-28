@@ -2159,6 +2159,79 @@ class MachiningPlan(Record):
         return self
 
 
+class TurningTool(Record):
+    number: Annotated[int, Field(ge=1, le=99)]
+    width_mm: MachineLength
+    projection_mm: MachineLength
+    holder_width_mm: MachineLength
+
+
+class TurningPass(Record):
+    id: Identifier
+    kind: Literal["outside", "groove", "partoff"]
+    tool: Annotated[int, Field(ge=1, le=99)]
+    start_mm: Annotated[FiniteFloat, Field(ge=0, le=100000)]
+    end_mm: MachineLength
+    diameter_mm: Annotated[FiniteFloat, Field(ge=0, le=100000)]
+    radial_step_mm: MachineLength = 2
+    feed_mm_min: Annotated[FiniteFloat, Field(gt=0, le=100000)]
+    spindle_rpm: Annotated[int, Field(ge=1, le=100000)]
+
+
+class TurretPose(Record):
+    time_s: Annotated[FiniteFloat, Field(ge=0, le=86400)]
+    center_mm: MachinePoint
+
+
+class TurretTrack(Record):
+    id: Identifier
+    envelope_radius_mm: MachineLength
+    poses: Annotated[list[TurretPose], Field(min_length=2, max_length=60)]
+
+    @model_validator(mode="after")
+    def ordered(self):
+        if any(b.time_s <= a.time_s for a,b in zip(self.poses,self.poses[1:])):
+            raise ValueError("刀塔轨迹时刻应严格递增。")
+        return self
+
+
+class TurningPlan(Record):
+    kind: Literal["lathe"]
+    id: Identifier
+    target: Identifier
+    work_origin: MachinePoint = (0,0,0)
+    stock_diameter_mm: MachineLength
+    stock_length_mm: MachineLength
+    stickout_mm: MachineLength
+    chuck_outer_diameter_mm: MachineLength
+    approach_mm: MachineLength = 3
+    tools: Annotated[list[TurningTool], Field(min_length=1, max_length=12)]
+    operations: Annotated[list[TurningPass], Field(min_length=1,max_length=24)]
+    turrets: Annotated[list[TurretTrack], Field(max_length=2,exclude_if=lambda v:not v)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def setup(self):
+        tools={item.number:item for item in self.tools}
+        if self.stickout_mm>=self.stock_length_mm or self.chuck_outer_diameter_mm<=self.stock_diameter_mm:
+            raise ValueError("卡爪外径须大于棒料直径，棒料应伸入卡爪内。")
+        if len(tools)!=len(self.tools) or len({op.id for op in self.operations})!=len(self.operations):
+            raise ValueError("车刀号与各工序 ID 必须唯一。")
+        for op in self.operations:
+            if op.tool not in tools or not (op.start_mm<op.end_mm<=self.stock_length_mm):
+                raise ValueError("车削工序应引用已有车刀，轴向范围应在棒料之内。")
+            if op.diameter_mm>=self.stock_diameter_mm or (op.diameter_mm==0)!=(op.kind=="partoff"):
+                raise ValueError("切断终径为零，外圆与槽底直径应为正且小于毛坯直径。")
+            if op.kind!="outside" and op.end_mm-op.start_mm+1e-7<tools[op.tool].width_mm:
+                raise ValueError("槽或切断宽度应容纳刀片。")
+            if op.kind=="partoff" and abs(op.end_mm-op.start_mm-tools[op.tool].width_mm)>1e-7:
+                raise ValueError("末道切断使用一次径向进刀，宽度应等于切断刀片宽度。")
+        if self.operations[-1].kind!="partoff" or any(op.kind=="partoff" for op in self.operations[:-1]):
+            raise ValueError("末道工序应切断成品，前序仍需保持棒料连接。")
+        if self.turrets and (len(self.turrets)!=2 or self.turrets[0].id==self.turrets[1].id):
+            raise ValueError("多滑板校核需提供两个不同刀塔的同一时间基准轨迹。")
+        return self
+
+
 class ExperimentFactor(Record):
     parameter: Identifier
     levels: Annotated[list[ParameterValue], Field(min_length=2, max_length=12)]
@@ -2220,7 +2293,7 @@ class PartSettings(Record):
     manufacturing_marks: Annotated[list[ManufacturingMark], Field(max_length=48)] = Field(
         default_factory=list, exclude_if=lambda value: not value,
     )
-    machining_plans: Annotated[list[MachiningPlan], Field(max_length=8)] = Field(default_factory=list, exclude_if=lambda value: not value)
+    machining_plans: Annotated[list[MachiningPlan | TurningPlan], Field(max_length=8)] = Field(default_factory=list, exclude_if=lambda value: not value)
     experiments: Annotated[list[DesignExperiment], Field(max_length=4)] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")

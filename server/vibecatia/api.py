@@ -1039,6 +1039,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                       "plies":[{k:p[k] for k in ("sequence","zone","id","source_ply","angle_deg")} for p in details["pieces"]]}
                 for key, skin in measured.get("laminates", {}).items() if (details := skin.get("placement"))}
 
+    def turning_summary(measured):
+        return {key: {"verified": item["verified"], "chuck_gap_mm": value["chuck_gap_mm"],
+                      "cut_length_mm": value["cut_length_mm"], "issues": item["issues"][:8], "turrets": value["turrets"]}
+                for key,item in measured.get("machining",{}).items() if (value:=item.get("turning"))}
+
     def plan_turn(turn):
         service = app.state.settings.model_service
         store = ConversationStore(repository())
@@ -1074,6 +1079,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 entry["mold_equipment"] = tooling
             if placement := ply_summary(verified):
                 entry["ply_placement"] = placement
+            if lathes := turning_summary(verified):
+                entry["turning"] = lathes
             if circuit_boards := {key:{"status":board["status"],"issues":board["issues"][:12]}
                                   for key,c in verified.get("harness_circuits",{}).items() if (board:=c.get("formboard"))}:
                 entry["formboards"] = circuit_boards
@@ -1115,6 +1122,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     context["focused_part"]["mold_equipment"] = tool_reports
                 if placement := ply_summary(measured):
                     context["focused_part"]["ply_placement"] = placement
+                if lathes := turning_summary(measured):
+                    context["focused_part"]["turning"] = lathes
                 if studies := measured.get("experiments"):
                     context["focused_part"]["experiments"] = studies
                 if clouds := measured.get("point_clouds"):

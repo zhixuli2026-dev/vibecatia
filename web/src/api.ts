@@ -188,7 +188,16 @@ export type FiveAxisSetup = { linear_joint_limits: MachiningBox; a_limits_deg: [
 export type MachiningPlan = { id: string; target: string; stock: MachiningBox; fixtures?: MachiningBox[];
   work_origin: Point3; travel_wcs?: MachiningBox; safe_z_mm: number; tools: MachiningTool[];
   operations: (MachiningOperation | SurfacePocket | MultiAxisPath)[]; machine?: FiveAxisSetup; volume_tolerance_mm3: number };
+export type TurningPass = {id:string; kind:"outside"|"groove"|"partoff"; tool:number; start_mm:number; end_mm:number;
+  diameter_mm:number; radial_step_mm?:number; feed_mm_min:number; spindle_rpm:number};
+export type TurretTrack = {id:string;envelope_radius_mm:number;poses:{time_s:number;center_mm:Point3}[]};
+export type TurningPlan = {kind:"lathe";id:string;target:string;work_origin:Point3;stock_diameter_mm:number;
+  stock_length_mm:number;stickout_mm:number;chuck_outer_diameter_mm:number;approach_mm?:number;
+  tools:{number:number;width_mm:number;projection_mm:number;holder_width_mm:number}[];operations:TurningPass[];turrets?:TurretTrack[]};
 export type MachiningReport = { postprocessor: string; verified: boolean; residual_mm3?: number; overcut_mm3?: number;
+  turning?:{sections:{start_mm:number;end_mm:number;diameter_mm:number}[];chuck_gap_mm:number;cut_length_mm:number;
+    turrets:{turrets:string[];gap_mm:number;time_s:number;centers_mm:Point3[]}|null;
+    passes:{operation:string;kind:TurningPass["kind"];tool:number;moves:{code:"G0"|"G1";xz_mm:[number,number]}[]}[]};
   removed_mm3?: number; simulation?: { grid_cell_mm: Point3; residual_mm3: number; overcut_mm3: number; removed_mm3: number }[];
   machine?: { segments_checked: number; certified_joint_ranges: Record<string, [number, number]>; holder_clearance_mm: number | null };
   issues: { description: string; operation?: string; point_mm: Point3 | null; code?: string; axis?: string }[];
@@ -209,7 +218,7 @@ export type Document = {
   material?: PartMaterial | null;
   templates?: Record<string, FeatureTemplate>;
   manufacturing_marks?: ManufacturingMark[];
-  machining_plans?: MachiningPlan[];
+  machining_plans?: (MachiningPlan | TurningPlan)[];
   experiments?: DesignExperiment[];
 };
 

@@ -5,14 +5,14 @@ from math import atan2, ceil, degrees, dist
 
 import build123d as bd
 
-from . import multi_axis_cam, pocket_machining, topology
-from .model import MillingOperation, PocketMilling
+from . import multi_axis_cam, pocket_machining, topology, turning
+from .model import MillingOperation, PocketMilling, TurningPlan
 
 
 POST = "linuxcnc-drill-v1"
 MILL_POST = "linuxcnc-mill-v1"
 POCKET_POST = "linuxcnc-pocket-v1"
-POSTPROCESSORS = {POST, MILL_POST, POCKET_POST, multi_axis_cam.POST}
+POSTPROCESSORS = {POST, MILL_POST, POCKET_POST, multi_axis_cam.POST, turning.POST}
 EPS = 1e-7
 
 
@@ -56,6 +56,8 @@ def _sweep_edge(edge, bottom, top, diameter):
 
 
 def verify(plan, target):
+    if isinstance(plan, TurningPlan):
+        return turning.verify(plan, target, _volume)
     if plan.machine:
         return multi_axis_cam.verify(plan, target, _box, _volume)
     origin = plan.work_origin
@@ -193,6 +195,8 @@ def verify(plan, target):
 
 
 def nc(report, project, revision, identifier):
+    if report["postprocessor"] == turning.POST:
+        return turning.nc(report,project,revision,identifier)
     if report["postprocessor"] == multi_axis_cam.POST:
         return multi_axis_cam.nc(report, project, revision, identifier)
     pocket = report["postprocessor"] == POCKET_POST

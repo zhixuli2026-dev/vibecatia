@@ -645,7 +645,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                 target = shapes.get(plan.target) if plan.target in document.outputs else None
                 machining_reports[plan.id] = machining.verify(plan, target)
             except (RuntimeError, ValueError) as error:
-                machining_reports[plan.id] = {"postprocessor": machining.POST, "verified": False,
+                post = machining.turning.POST if isinstance(plan, model.TurningPlan) else machining.POST
+                machining_reports[plan.id] = {"postprocessor": post, "verified": False,
                                               "issues": [{"description": str(error), "point_mm": None}]}
         engineering["machining"] = machining_reports
     if document.configurations:

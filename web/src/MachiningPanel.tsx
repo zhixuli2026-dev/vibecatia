@@ -124,6 +124,10 @@ export function MachiningVerification({ report, locate }: {
 }) {
   return <>
     <p>{report.verified ? "刀路验证通过" : "刀路验证未通过"} · {report.postprocessor}</p>
+    {report.turning && <><p>卡爪最小净距 {number.format(report.turning.chuck_gap_mm)} mm · 切断件长 {number.format(report.turning.cut_length_mm)} mm</p>
+      {report.turning.sections.map(s=><p key={s.start_mm}>轴向 {s.start_mm}–{s.end_mm} mm · 直径 {s.diameter_mm} mm</p>)}
+      {report.turning.turrets && <p>刀塔 {report.turning.turrets.turrets.join(" / ")} · {number.format(report.turning.turrets.time_s)} s ·
+        最小净距 {number.format(report.turning.turrets.gap_mm)} mm</p>}</>}
     {report.residual_mm3 !== undefined && <p>余料 {number.format(report.residual_mm3)} mm³ · 过切 {number.format(report.overcut_mm3 ?? 0)} mm³</p>}
     {(report.postprocessor === "linuxcnc-pocket-v1" || report.machine) && <p>粗加工轮廓 {report.operations?.filter(operation =>
       "phase" in operation && operation.phase === "rough").length ?? 0} · 精加工轮廓 {report.operations?.filter(operation =>
