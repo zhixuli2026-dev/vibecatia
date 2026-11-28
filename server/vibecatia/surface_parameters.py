@@ -9,7 +9,7 @@ from OCP.BRepTools import BRepTools
 from OCP.Geom import Geom_BezierSurface, Geom_BSplineCurve, Geom_BSplineSurface
 from OCP.Geom2d import Geom2d_BezierCurve, Geom2d_BSplineCurve, Geom2d_Line, Geom2d_TrimmedCurve
 from OCP.GeomConvert import GeomConvert
-from OCP.Law import Law_Linear
+from OCP.Law import Law_BSpFunc, Law_BSpline, Law_Linear
 from OCP.TopAbs import TopAbs_FORWARD
 from OCP.TopLoc import TopLoc_Location
 from OCP.collections import Array1_double, Array1_gp_Pnt, Array1_gp_Pnt2d, Array1_int, Array2_double, Array2_gp_Pnt
@@ -20,7 +20,9 @@ from .parameters import SCALAR
 from .surface_spline import _array
 
 
-def _uniform_knots(count, degree):
+def _uniform_knots(count, degree, periodic=False):
+    if periodic:
+        return tuple(index / count for index in range(count + 1)), (1,) * (count + 1)
     spans = count - degree
     return tuple(index / spans for index in range(spans + 1)), (degree + 1, *(1 for _ in range(spans - 1)), degree + 1)
 
@@ -40,7 +42,7 @@ def control_curve(feature, points):
     return bd.Wire(bd.Edge(BRepBuilderAPI_MakeEdge(curve).Edge()))
 
 
-def tensor_face(rows, u, v, weights=None):
+def tensor_face(rows, u, v, weights=None, periodic=(False, False)):
     row_count, column_count = len(rows), len(rows[0])
     poles = Array2_gp_Pnt(1, row_count, 1, column_count)
     rational = Array2_double(1, row_count, 1, column_count)
@@ -51,15 +53,15 @@ def tensor_face(rows, u, v, weights=None):
     uk, um, ud = u
     vk, vm, vd = v
     surface = Geom_BSplineSurface(poles, rational, _array(Array1_double, uk), _array(Array1_double, vk),
-                                  _array(Array1_int, um), _array(Array1_int, vm), ud, vd)
+                                  _array(Array1_int, um), _array(Array1_int, vm), ud, vd, *periodic)
     return bd.Face(BRepBuilderAPI_MakeFace(surface, 1e-7).Face())
 
 
 def control_surface(feature, dim):
     poles = [[tuple(map(dim, item)) for item in row] for row in feature.poles]
-    u, v = (*_uniform_knots(len(poles), feature.degrees[0]), feature.degrees[0]), (
-        *_uniform_knots(len(poles[0]), feature.degrees[1]), feature.degrees[1])
-    return tensor_face(poles, u, v, feature.weights)
+    u = (*_uniform_knots(len(poles), feature.degrees[0], feature.periodic[0]), feature.degrees[0])
+    v = (*_uniform_knots(len(poles[0]), feature.degrees[1], feature.periodic[1]), feature.degrees[1])
+    return tensor_face(poles, u, v, feature.weights, feature.periodic)
 
 
 def move_control_point(surface, feature, dim):
@@ -247,7 +249,7 @@ def _guided_sweep(section, spine, guide, tolerance=0.01):
 
 
 def sweep(section, spine, feature, wire, dim):
-    if feature.frame == "corrected" and feature.guide is None and feature.scale is None:
+    if feature.frame == "corrected" and feature.guide is None and feature.scale is None and not feature.scale_stations:
         return bd.Shell.sweep(section, spine, transition=bd.Transition.ROUND)
     if feature.guide:
         return _guided_sweep(section, spine, wire(feature.guide))
@@ -259,7 +261,17 @@ def sweep(section, spine, feature, wire, dim):
         tool.SetMode(gp_Dir(*tuple(direction)))
     else:
         tool.SetMode(feature.frame == "frenet")
-    if feature.scale is not None:
+    if feature.scale_stations:
+        stations = feature.scale_stations
+        # A cubic smoothstep spans each pair of stations, bounded by its two positive scale values.
+        poles = [stations[0].scale]
+        for start, finish in zip(stations, stations[1:]):
+            poles.extend([start.scale, finish.scale, finish.scale])
+        knots = [entry.fraction * spine.length for entry in stations]
+        multiplicities = [4, *([3] * (len(knots) - 2)), 4]
+        spline = Law_BSpline(_array(Array1_double, poles), _array(Array1_double, knots), _array(Array1_int, multiplicities), 3)
+        tool.SetLaw(section.wrapped, Law_BSpFunc(spline, 0, spine.length))
+    elif feature.scale is not None:
         law = Law_Linear()
         law.Set(0, feature.scale[0], spine.length, feature.scale[1])
         tool.SetLaw(section.wrapped, law)

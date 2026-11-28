@@ -207,8 +207,9 @@ export type Measurements = {
   sheet_metal?: Record<string, FlatPattern>;
   surface_area?: number;
   panel_retention?: Record<string, { maximum_deviation_mm: number; maximum_at: Point3; rms_deviation_mm: number; sample_count: number }>;
-  region_deformations?: Record<string, { maximum_upper_bound_mm: number; maximum_at: Point3 | null; face_count: number;
-    inner_loops: number; shared_edges: number; continuity?: "g2" | "g3" }>;
+  region_deformations?: Record<string, { maximum_upper_bound_mm: number; maximum_at?: Point3 | null; face_count: number;
+    inner_loops: number; shared_edges: number; continuity?: "preserve" | "g2" | "g3"; periodic_pole?: [number, number];
+    periodic_seams?: Record<string, { position_gap_mm: number; derivative_gaps: number[] }> }>;
   curve_length?: number;
   publications?: Record<string, PublishedFrame>;
   center_of_volume_mm?: Point3;

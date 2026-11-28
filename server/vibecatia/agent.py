@@ -592,6 +592,10 @@ draft as the authoritative editable model and the current selection snapshot as 
 When told to preserve a feature, a location or the plate thickness, use the value from the current draft.
 Do not restore a value from an older conversation turn unless the user explicitly requests a restoration.
 Selections from earlier turns help resolve past references but do not override the current draft or active picks.
+Use a curve with curve_type helix and a helix definition for a pitched space curve. Its pitch is axial travel per
+turn. A surface_sweep accepts scale_stations at normalized arc lengths from 0 through 1. Preserve the spine and
+section identifiers when editing the pitch or station sizes. To edit a trimmed periodic BSpline locally, use a
+surface_region_deform with the selected 1-based periodic_pole, motion axis, amplitude and maximum_deviation.
 For a blind hole at the center of a picked face, use its exact reference in support and its kernel-computed
 center_uv_mm as the hole center. Set the requested positive depth in millimeters. The CAD kernel cuts inward
 from the selected support. The screen hit point and CAD XYZ are not the plane's local UV coordinates.

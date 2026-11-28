@@ -210,7 +210,11 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 | `surface_reparameterize` | 对单张 Bézier 或 B 样条面提升次数、插入节点或仿射调整 UV 域。多面源用 `point` 指定面内点。 `u_knots`、`v_knots` 是升序内部比例，`bounds` 给出 U 下界、U 上界、V 下界和 V 上界。保留原三维边及定位。UV 缩放可精确转换直线与样条修剪线，其他修剪线可保留原参数比例或只做控制网细化。 |
 | `surface_match` | `first` 为固定支撑的选边，`second` 为待调整面的外边。用 `plane`、`offset`、`keep` 定义替换带，切割边应唯一。按所选 G0–G3 生成替换面并缝合。以新旧匹配带双向边界及内部采样的最大偏差检查 `maximum_deviation`。固定面以及保留区仍使用原几何。 |
 | `surface_corner_patch` | `u_min`、`u_max`、`v_min`、`v_max` 分别引用四条开放的支撑面外边，可独立指定 G0–G3。`projection_mode` 默认 `aligned`，将开口按 `plane` 的全局坐标轴投影为轴向矩形。`curved` 使用投影轮廓构造曲边 Coons 参数域，检测边界自交和 Jacobian 退化，按真实支撑面的导数约束七次张量 B 样条。可用 `panels: [u, v]` 在每向均分 1–4 片，分片保持相同曲面导数并输出连通壳。定位超差接缝并保留上次有效修订。原支撑仍可用于缝合。 [OCCT B 样条曲面分割](https://www.occt3d.com/dev/doc/refman/html/class_geom___b_spline_surface.html) |
-| `surface_region_deform` | `surface` 引用包含平面、非周期 Bézier 或 B 样条的片体、壳或多区域 STEP 几何。`driver` 为幅值变化轴，`motion` 为与其垂直的移动轴，`amplitude` 为带符号的峰值位移。原面有理控制网的坐标范围映射为 `s∈[0,1]`，位移为 `4×amplitude×s×(1−s)`。每片裁剪区域继承原 UV 内外环和共享拓扑，重复的投影层各自变形。`maximum_deviation` 以整个控制网的解析上界验收，若截面达到上界则报告对应点。可要求变形前后所有共享边通过 G2 或 G3 复核。单面原始样条次数上限 12。 |
+| `curve.helix` | `curve_type="helix"` 时由半径、每圈节距和圈数生成路径。可指定原点、轴或发布基准轴、起始相位和左旋。节距和半径为正长度，圈数在 (0,128] 内，支持非整圈。 |
+| `surface_sweep.scale_stations` | 按路径累计弧长指定 2–32 个比例站。每站包含 `fraction` 和 `scale`，位置从 0 严格递增到 1，比例在 (0,20] 内。站间以三次曲线平滑过渡，比例限定在相邻两站之间。该模式与线性比例及辅助导轨互斥。 |
+| `surface_control_net.periodic` | 可按 U、V 分别开启周期控制网，例如圆周方向闭合、轴向开口的套筒使用 `[true,false]`。省略时两向均开口。 |
+| `surface_region_deform` | `surface` 引用平面、Bézier 或 B 样条的片体、壳或多区域 STEP 几何。`driver` 为幅值变化轴，`motion` 为与其垂直的移动轴，`amplitude` 为带符号的峰值位移。原面有理控制网的坐标范围映射为 `s∈[0,1]`，位移为 `4×amplitude×s×(1−s)`。每片裁剪区域继承原 UV 内外环和共享拓扑，重复的投影层各自变形。`maximum_deviation` 以整个控制网的解析上界验收，若截面达到上界则报告对应点。可要求变形前后所有共享边通过 G2 或 G3 复核。单面原始样条次数上限 12。 |
+| `surface_region_deform.periodic_pole` | 在单张裁剪周期样条面上，传入从 1 开始的 `[u,v]`，按 `motion` 移动该控制点。正权重基函数将全域位移限制在 `abs(amplitude)` 以内。重建保留内外环与周期边的两条参数曲线。在每个周期方向的 17 个位置比较接缝两侧空间位置和偏导数，测量结果保存到 `periodic_seams`。超出位移或连续性容差会拒绝发布。 |
 
 四边补片的可选 `retention` 引用 `sources` 中 2–16 个此前定义的原面，并限制 `maximum_deviation`。原面在同一投影下需覆盖整个开口，投影位置须能解析唯一的原面高度。内核在各边受控阶次归零的共同参数域上拟合原面起伏，固定支撑保留。测量 `panel_retention` 记录新旧面投影法向上的最大采样偏差、位置、均方根及点数。超过限值时拦截保存。
 | `surface_corner` | `surface` 引用缝合壳，`point` 定位三条双侧共边的唯一共用顶点，`radius` 指定统一半径。内核同时构造三个沿边圆角与角部过渡，可用壳内连续性检查核对 G1。 |

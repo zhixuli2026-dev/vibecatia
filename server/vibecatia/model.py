@@ -1058,11 +1058,22 @@ class AssetImport(Record):
         return {"step_import": "step", "iges_import": "iges", "dxf_import": "dxf"}[self.kind]
 
 
+class HelixDefinition(Record):
+    radius: Dimension
+    pitch: Dimension
+    turns: Annotated[FiniteFloat, Field(gt=0, le=128)]
+    axis: AxisSelection = "Z"
+    origin: Position = (0, 0, 0)
+    phase: Dimension = 0
+    left_hand: bool = False
+
+
 class Curve(Record):
     kind: Literal["curve"]
     id: Identifier
-    curve_type: Literal["polyline", "spline", "bezier", "nurbs"] = "polyline"
-    points: Annotated[list[Position], Field(min_length=2, max_length=128)]
+    curve_type: Literal["polyline", "spline", "bezier", "nurbs", "helix"] = "polyline"
+    points: Annotated[list[Position], Field(max_length=128, exclude_if=lambda value: not value)] = Field(default_factory=list)
+    helix: HelixDefinition | None = Field(default=None, exclude_if=lambda value: value is None)
     closed: bool = False
     degree: Annotated[int, Field(ge=1, le=12)] | None = Field(default=None, exclude_if=lambda value: value is None)
     weights: Annotated[list[Annotated[FiniteFloat, Field(gt=0, le=1000)]], Field(min_length=2, max_length=128)] | None = Field(
@@ -1071,6 +1082,11 @@ class Curve(Record):
 
     @model_validator(mode="after")
     def check_curve_options(self):
+        if self.curve_type == "helix":
+            if self.helix is None or self.points or self.closed:
+                raise ValueError("螺旋线需要半径、节距和圈数，请移除点列和闭合标记。")
+        elif self.helix is not None or len(self.points) < 2:
+            raise ValueError("点列曲线至少需要两个点。")
         if self.degree is not None and (self.curve_type != "nurbs" or self.degree >= len(self.points)):
             raise ValueError("NURBS degree must be less than its number of control points")
         if self.weights is not None and (self.curve_type not in {"bezier", "nurbs"} or len(self.weights) != len(self.points)):
@@ -1134,6 +1150,11 @@ class SurfaceLoft(Loft):
         return self
 
 
+class ScaleStation(Record):
+    fraction: Annotated[FiniteFloat, Field(ge=0, le=1)]
+    scale: Annotated[FiniteFloat, Field(gt=0, le=20)]
+
+
 class SurfaceSweep(Record):
     kind: Literal["surface_sweep"]
     id: Identifier
@@ -1144,9 +1165,17 @@ class SurfaceSweep(Record):
     guide: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     scale: tuple[Annotated[FiniteFloat, Field(gt=0, le=20)], Annotated[FiniteFloat, Field(gt=0, le=20)]] | None = Field(
         default=None, exclude_if=lambda value: value is None)
+    scale_stations: Annotated[list[ScaleStation], Field(min_length=2, max_length=32)] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_frame(self):
+        if self.scale_stations:
+            positions = [entry.fraction for entry in self.scale_stations]
+            if positions[0] != 0 or positions[-1] != 1 or any(b - a < 1e-6 for a, b in zip(positions, positions[1:])):
+                raise ValueError("扫掠比例站必须按弧长递增，并包含起点 0 与终点 1。")
+            if self.scale is not None or self.guide is not None:
+                raise ValueError("请选择一种扫掠截面规律。")
         if (self.frame == "binormal") != (self.binormal is not None):
             raise ValueError("A fixed binormal direction is required for the binormal frame")
         if self.guide is not None and (self.guide in {self.curve, self.path} or self.frame != "corrected" or self.scale is not None):
@@ -1461,6 +1490,7 @@ class SurfaceControlNet(Record):
     id: Identifier
     poles: Annotated[list[Annotated[list[Position], Field(min_length=2, max_length=16)]], Field(min_length=2, max_length=16)]
     degrees: tuple[Annotated[int, Field(ge=1, le=12)], Annotated[int, Field(ge=1, le=12)]] = (3, 3)
+    periodic: tuple[bool, bool] = Field(default=(False, False), exclude_if=lambda value: not any(value))
     weights: list[list[Annotated[FiniteFloat, Field(gt=0, le=1000)]]] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
@@ -1492,10 +1522,12 @@ class SurfaceRegionDeform(Record):
     maximum_deviation: Annotated[FiniteFloat, Field(gt=0, le=1000)] = 1.0
     tolerance: Annotated[FiniteFloat, Field(ge=1e-7, le=0.01)] = 1e-5
     continuity: Literal["preserve", "g2", "g3"] = "preserve"
+    periodic_pole: tuple[Annotated[int, Field(ge=1)], Annotated[int, Field(ge=1)]] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def cross_axis(self):
-        if self.driver == self.motion or self.amplitude == 0:
+        if (self.periodic_pole is None and self.driver == self.motion) or self.amplitude == 0:
             raise ValueError("联动变形需要不同的基准轴和位移轴，以及非零幅值。")
         return self
 
@@ -1611,6 +1643,8 @@ def references(feature: Feature) -> tuple[str, ...]:
         return (*local, *(item.reference.source for item in feature.projections))
     if isinstance(feature, Sketch):
         return local
+    if isinstance(feature, Curve) and feature.helix and isinstance(feature.helix.axis, DatumAxisReference):
+        return (feature.helix.axis.source,)
     if isinstance(feature, CurveProjection):
         return (feature.curve, feature.target)
     if isinstance(feature, SurfaceIntersection):

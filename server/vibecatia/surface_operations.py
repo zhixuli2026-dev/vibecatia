@@ -160,6 +160,15 @@ def _split_wires(surface, wires):
 
 def build(feature, shapes, dim, datums):
     if isinstance(feature, model.Curve):
+        if feature.helix is not None:
+            helix = feature.helix
+            radius, pitch = dim(helix.radius), dim(helix.pitch)
+            if radius <= 1e-6 or pitch <= 1e-6:
+                raise ValueError("螺旋线半径和节距必须为正。")
+            axis = datum_axis(datums, helix.axis, tuple(map(dim, helix.origin)))
+            path = bd.Edge.make_helix(pitch, pitch * helix.turns, radius, center=axis.position,
+                                      normal=axis.direction, lefthand=helix.left_hand)
+            return bd.Wire(path.rotate(axis, dim(helix.phase, ANGLE)))
         points = [tuple(map(dim, entry)) for entry in feature.points]
         if feature.curve_type in {"bezier", "nurbs"}:
             return surface_parameters.control_curve(feature, points)

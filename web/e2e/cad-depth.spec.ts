@@ -90,6 +90,96 @@ for (const shape of ["slot", "ellipse"] as const) {
   });
 }
 
+test("E74A builds a pitched wire and drives its swept section with editable arc-length stations", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E74 螺旋导向带", {
+    features: [{ kind: "curve", id: "section", points: [[8, 0, 0], [12, 0, 0]] }], outputs: ["section"] });
+  await open(page, project.id, "零件");
+  await button(page, "线框与曲面").click();
+  await label(page, "曲线类型").selectOption("helix");
+  await label(page, "螺旋半径 mm").fill("10");
+  await label(page, "每圈节距 mm").fill("5");
+  await label(page, "螺旋圈数").fill("4");
+  await button(page, "应用曲面命令").click();
+  const paths = await save(page, project.id, 2);
+  const path = paths.document.features.at(-1).id;
+  expect(paths.measurements.curve_length - 4).toBeCloseTo(4 * Math.hypot(20 * Math.PI, 5), 4);
+  expect(paths.measurements.size[2]).toBeCloseTo(20, 4);
+  await button(page, "线框与曲面").click();
+  await label(page, "线框或曲面命令").selectOption("surface_sweep");
+  await label(page, "截面曲线").selectOption("section");
+  await label(page, "路径曲线").selectOption(path);
+  await label(page, "截面定向").selectOption("frenet");
+  await label(page, "分站缩放规律").check();
+  await label(page, "站 2 截面比例").fill("1.6");
+  await label(page, "站 3 截面比例").fill("0.75");
+  await button(page, "应用曲面命令").click();
+  const ribbon = await save(page, project.id, 3);
+  const swept = ribbon.document.features.at(-1).id;
+  expect(ribbon.measurements.surface_area).toBeGreaterThan(900);
+  async function edit(id: string) {
+    await page.locator(".feature-list").getByText(id, { exact: true }).click();
+    await button(page, "编辑曲面特征").click();
+  }
+  await edit(path);
+  await label(page, "每圈节距 mm").fill("7.5");
+  await button(page, "应用曲面命令").click();
+  await edit(swept);
+  await label(page, "站 2 弧长比例").fill("1");
+  await button(page, "应用曲面命令").click();
+  await button(page, "保存修订").click();
+  await expect(page.getByText(/按弧长递增/).first()).toBeVisible();
+  expect((await data(request, root)).current_revision).toBe(3);
+  await edit(swept);
+  await label(page, "站 2 弧长比例").fill("0.5");
+  await label(page, "站 2 截面比例").fill("0.8");
+  await button(page, "应用曲面命令").click();
+  const revised = await save(page, project.id, 4);
+  expect(revised.measurements.size[2]).toBeCloseTo(30, 3);
+  expect(revised.measurements.surface_area).toBeLessThan(ribbon.measurements.surface_area);
+});
+
+test("E74B deforms a perforated periodic sleeve locally, gates excessive displacement and preserves its seam", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  await enter(page);
+  const id = await newPart(page, "E74 带窗套筒 " + randomUUID().slice(0, 8));
+  await button(page, "零件").click();
+  const step = await readFile(new URL("./fixtures/periodic-sleeve.step", import.meta.url));
+  await label(page, "STEP 源文件").setInputFiles({ name: "periodic-sleeve.step", mimeType: "application/octet-stream", buffer: step });
+  const original = await save(page, id, 1);
+  expect(original.document.features.at(-1)).toMatchObject({ kind: "step_import", name: "periodic-sleeve.step" });
+  await button(page, "线框与曲面").click();
+  await label(page, "线框或曲面命令").selectOption("surface_region_deform");
+  await label(page, "周期面局部控制点改形").check();
+  await label(page, "周期控制点 U").fill("2");
+  await label(page, "周期控制点 V").fill("2");
+  await label(page, "位移方向轴").selectOption("X");
+  await label(page, "变形幅值 mm").fill("1.5");
+  await label(page, "全域允许位移 mm").fill("1");
+  await label(page, "共享接缝校验").selectOption("g2");
+  await button(page, "应用曲面命令").click();
+  await button(page, "保存修订").click();
+  await expect(page.getByText(/位移上界 1.5 mm 超过 1 mm/).first()).toBeVisible();
+  expect((await data(request, "/api/projects/" + id)).current_revision).toBe(1);
+  await button(page, "编辑曲面特征").click();
+  await label(page, "全域允许位移 mm").fill("1.5");
+  await button(page, "应用曲面命令").click();
+  const altered = await save(page, id, 2);
+  const feature = altered.document.features.at(-1).id;
+  const proof = altered.measurements.region_deformations[feature];
+  expect(proof).toMatchObject({ periodic_pole: [2, 2], inner_loops: 1, continuity: "g2" });
+  expect(Math.max(...proof.periodic_seams.U.derivative_gaps)).toBeLessThan(1e-6);
+  expect(Math.abs(altered.measurements.surface_area - original.measurements.surface_area)).toBeGreaterThan(.01);
+  await page.locator(".feature-list").getByText(feature, { exact: true }).click();
+  const measures = page.getByRole("region", { name: "曲面区域位移" });
+  await expect(measures).toContainText("U 周期接缝");
+  await expect(measures).toContainText("G2");
+  await button(page, "编辑曲面特征").click();
+  await label(page, "变形幅值 mm").fill("0.75");
+  await button(page, "应用曲面命令").click();
+  const revised = await save(page, id, 3);
+  expect(revised.measurements.region_deformations[feature]).toMatchObject({ maximum_upper_bound_mm: .75, inner_loops: 1 });
+});
+
 test("E69A picks a face, edits a metric tapped hole and restores both the hole and its drawing", async ({ page, request }) => {
   const { project, root } = await seed(request, "E69 螺纹底板", plate(40, 30, 24));
   await open(page, project.id, "零件");

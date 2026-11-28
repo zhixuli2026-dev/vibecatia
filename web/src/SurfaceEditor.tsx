@@ -9,6 +9,10 @@ import type { EnergyDrape, LaminateZone } from "./LaminateEditor";
 import { curveKinds, isDatum, kinds, nextFeatureId, sheetSurfaceKinds } from "./model";
 
 type Point = [Dimension, Dimension, Dimension];
+type Helix = { radius: Dimension; pitch: Dimension; turns: number; axis: Axis | DatumAxisReference;
+  origin: Point; phase: Dimension; left_hand: boolean };
+type ScaleStation = { fraction: number; scale: number };
+const defaultHelix: Helix = { radius: 10, pitch: 5, turns: 4, axis: "Z", origin: [0, 0, 0], phase: 0, left_hand: false };
 const axes = ["X", "Y", "Z"];
 const planes = ["XY", "XZ", "YZ"];
 const tools = [...curveKinds, ...sheetSurfaceKinds, "surface_thicken", "surface_close", "composite_laminate"];
@@ -189,16 +193,32 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
   function fields(): ReactNode {
     switch (feature.kind) {
       case "curve": {
-        const values = feature.points as Point[];
+        const values = (feature.points ?? []) as Point[];
         const weights = feature.weights as number[] | undefined;
         const tangents = feature.tangents as Point[] | undefined;
         const control = feature.curve_type === "bezier" || feature.curve_type === "nurbs";
         const resize = (points: Point[], changedWeights?: number[]) => setFeature({ ...feature, points, weights: changedWeights,
           degree: feature.degree === undefined ? undefined : Math.min(Number(feature.degree), points.length - 1) });
-        return <>
+        const helix = { ...defaultHelix, ...(feature.helix as Partial<Helix> | undefined) };
+        const editHelix = <K extends keyof Helix>(field: K, value: Helix[K]) => change("helix", { ...helix, [field]: value });
+        const typeSelector =
           <label>曲线类型<select aria-label="曲线类型" value={String(feature.curve_type ?? "polyline")} onChange={event =>
-            setFeature({ ...feature, curve_type: event.target.value, degree: undefined, weights: undefined, tangents: undefined })}>
-            <option value="polyline">折线</option><option value="spline">插值样条</option><option value="bezier">Bézier</option><option value="nurbs">NURBS</option></select></label>
+            setFeature({ ...feature, curve_type: event.target.value, degree: undefined, weights: undefined, tangents: undefined,
+              closed: event.target.value === "helix" ? false : feature.closed,
+              points: event.target.value === "helix" ? undefined : values.length ? values : [[0, 0, 0], [20, 0, 0]],
+              helix: event.target.value === "helix" ? defaultHelix : undefined })}>
+            <option value="polyline">折线</option><option value="spline">插值样条</option><option value="bezier">Bézier</option>
+            <option value="nurbs">NURBS</option><option value="helix">螺旋线</option></select></label>;
+        if (feature.curve_type === "helix") return <>{typeSelector}
+          {numeric("螺旋半径 mm", helix.radius, value => editHelix("radius", value))}
+          {numeric("每圈节距 mm", helix.pitch, value => editHelix("pitch", value))}
+          {numericInput("螺旋圈数", helix.turns, value => editHelix("turns", value), 0.001, 128)}
+          <DatumAxisSelect label="螺旋轴" features={document.features} value={helix.axis} onChange={value => editHelix("axis", value)} />
+          {typeof helix.axis === "string" && point("螺旋原点", helix.origin, value => editHelix("origin", value))}
+          {numeric("起始角 °", helix.phase, value => editHelix("phase", value))}
+          <label><input type="checkbox" checked={helix.left_hand} onChange={event => editHelix("left_hand", event.target.checked)} />左旋</label>
+        </>;
+        return <>{typeSelector}
           <label className="feature-check"><input type="checkbox" checked={Boolean(feature.closed)}
             onChange={event => setFeature({ ...feature, closed: event.target.checked, tangents: undefined })} />闭合曲线</label>
           {feature.curve_type === "nurbs" && numericInput("NURBS 次数", Number(feature.degree ?? Math.min(3, values.length - 1)),
@@ -249,11 +269,15 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
       }
       case "surface_sweep": {
         const scale = feature.scale as [number, number] | undefined;
+        const stations = feature.scale_stations as ScaleStation[] | undefined;
+        function station(index: number, changeTo: Partial<ScaleStation>) {
+          change("scale_stations", stations?.map((item, i) => i === index ? { ...item, ...changeTo } : item));
+        }
         const unused = curves.filter(id => id !== feature.curve && id !== feature.path);
         return <>{select("curve", "截面曲线", curves)}{select("path", "路径曲线", curves)}
           <label className="feature-check"><input type="checkbox" checked={!!feature.guide} disabled={!feature.guide && !unused.length}
             onChange={event => setFeature({ ...feature, guide: event.target.checked ? unused[0] : undefined,
-              frame: undefined, binormal: undefined, scale: undefined })} />使用辅助边界导轨</label>
+              frame: undefined, binormal: undefined, scale: undefined, scale_stations: undefined })} />使用辅助边界导轨</label>
           {feature.guide ? select("guide", "辅助导轨", unused) : <>
             <label>截面定向<select aria-label="截面定向" value={String(feature.frame ?? "corrected")} onChange={event =>
               setFeature({ ...feature, frame: event.target.value, binormal: event.target.value === "binormal" ? [0, 1, 0] : undefined })}>
@@ -261,9 +285,22 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
             </select></label>
             {feature.binormal && point("副法向", feature.binormal as Point, value => change("binormal", value), "")}
             <label className="feature-check"><input type="checkbox" checked={!!scale} onChange={event =>
-              change("scale", event.target.checked ? [1, 1] : undefined)} />线性缩放规律</label>
+              setFeature({ ...feature, scale: event.target.checked ? [1, 1] : undefined, scale_stations: undefined })} />线性缩放规律</label>
             {scale && <>{numericInput("起点比例", scale[0], value => change("scale", [value, scale[1]]), 0.001, 20)}
               {numericInput("终点比例", scale[1], value => change("scale", [scale[0], value]), 0.001, 20)}</>}
+            <label><input type="checkbox" checked={!!stations} onChange={event => setFeature({ ...feature, scale: undefined,
+              scale_stations: event.target.checked ? [0, .5, 1].map(fraction => ({ fraction, scale: 1 })) : undefined })} />分站缩放规律</label>
+            {stations?.map((item, index) => <fieldset key={index}><legend>截面站 {index + 1}</legend>
+              {index > 0 && index < stations.length - 1 && numericInput(`站 ${index + 1} 弧长比例`, item.fraction,
+                value => station(index, { fraction: value }), 0, 1)}
+              {numericInput(`站 ${index + 1} 截面比例`, item.scale, value => station(index, { scale: value }), .001, 20)}
+              {index > 0 && index < stations.length - 1 && <button type="button"
+                onClick={() => change("scale_stations", stations.filter((_, i) => i !== index))}>移除站 {index + 1}</button>}
+            </fieldset>)}
+            {stations && <button type="button" disabled={stations.length >= 32} onClick={() => {
+              const a = stations.at(-2)!, b = stations.at(-1)!;
+              change("scale_stations", [...stations.slice(0, -1), { fraction: (a.fraction + b.fraction) / 2, scale: (a.scale + b.scale) / 2 }, b]);
+            }}>添加截面站</button>}
           </>}
         </>;
       }
@@ -440,12 +477,15 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
       case "surface_control_net": {
         const poles = feature.poles as Point[][];
         const degrees = feature.degrees as [number, number];
+        const periodic = (feature.periodic ?? [false, false]) as [boolean, boolean];
         const weights = feature.weights as number[][] | undefined;
         function resize(rows: Point[][], nextWeights?: number[][]) {
           setFeature({ ...feature, poles: rows, weights: nextWeights,
             degrees: [Math.min(rows.length - 1, degrees[0]), Math.min(rows[0].length - 1, degrees[1])] });
         }
         return <>
+          {(["U", "V"] as const).map((axis, i) => <label key={axis}><input type="checkbox" checked={periodic[i]}
+            onChange={event => change("periodic", periodic.map((item, j) => i === j ? event.target.checked : item))} />{axis} 周期控制网</label>)}
           {numericInput("U 次数", degrees[0], value => change("degrees", [value, degrees[1]]), 1, Math.min(12, poles.length - 1), 1)}
           {numericInput("V 次数", degrees[1], value => change("degrees", [degrees[0], value]), 1, Math.min(12, poles[0].length - 1), 1)}
           <label className="feature-check"><input type="checkbox" checked={!!weights} onChange={event =>
@@ -563,13 +603,19 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         </select></label>
         {dimension("distance", "延伸长度 mm", 5)}</>;
       case "surface_offset": return <>{select("surface", "源曲面", surfaces)}{dimension("distance", "法向偏置 mm", 2)}</>;
-      case "surface_region_deform": return <>
+      case "surface_region_deform": {
+        const pole = feature.periodic_pole as [number, number] | undefined;
+        return <>
         {select("surface", "联动变形源曲面", surfaces)}
+        <label><input type="checkbox" checked={!!pole} onChange={event =>
+          change("periodic_pole", event.target.checked ? [1, 1] : undefined)} />周期面局部控制点改形</label>
+        {pole ? <>{numericInput("周期控制点 U", pole[0], value => change("periodic_pole", [value, pole[1]]), 1, 100000, 1)}
+          {numericInput("周期控制点 V", pole[1], value => change("periodic_pole", [pole[0], value]), 1, 100000, 1)}</> :
         <label>位移幅值变化轴<select value={String(feature.driver ?? "X")} onChange={event => {
           const driver = event.target.value;
           setFeature({ ...feature, driver, motion: (feature.motion ?? "Z") === driver ? (driver === "Z" ? "X" : "Z") : feature.motion });
-        }}>{options(["X", "Y", "Z"])}</select></label>
-        {select("motion", "位移方向轴", ["X", "Y", "Z"].filter(axis => axis !== feature.driver), "Z")}
+        }}>{options(["X", "Y", "Z"])}</select></label>}
+        {select("motion", "位移方向轴", ["X", "Y", "Z"].filter(axis => !!pole || axis !== feature.driver), "Z")}
         {decimal("amplitude", "变形幅值 mm", 1, -1000, 1000)}
         {decimal("maximum_deviation", "全域允许位移 mm", 1, 0.000001, 1000)}
         <label>共享接缝校验<select aria-label="共享接缝校验" value={String(feature.continuity ?? "preserve")}
@@ -577,6 +623,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
           <option value="preserve">维持原接缝</option><option value="g2">G2 曲率连续</option><option value="g3">G3 曲率变化率连续</option>
         </select></label>
       </>;
+      }
       default: return <>{select("surface", "源曲面", surfaces)}{dimension("thickness", "加厚 mm", 3)}</>;
     }
   }
@@ -607,7 +654,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
       {!existing && !["curve", "surface_corner_patch"].includes(feature.kind) && <label className="feature-check"><input type="checkbox" checked={keep}
         onChange={event => setKeep(event.target.checked)} />保留源几何可见</label>}
       <button type="submit" className="primary" disabled={(!!feature.retention && (feature.retention as PanelRetention).sources.length < 2) ||
-        (feature.kind === "surface_region_deform" && (feature.driver === feature.motion || feature.amplitude === 0))}>应用曲面命令</button>
+        (feature.kind === "surface_region_deform" && ((!feature.periodic_pole && feature.driver === feature.motion) || feature.amplitude === 0))}>应用曲面命令</button>
     </form>
   </section>;
 }

@@ -1065,7 +1065,13 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
               {regionDeformation.maximum_at && <div><dt>上界达成位置</dt><dd>{regionDeformation.maximum_at.map(value => number.format(value)).join(" / ")} mm</dd></div>}
               <div><dt>保留曲面</dt><dd>{regionDeformation.face_count}</dd></div>
               <div><dt>保留内环</dt><dd>{regionDeformation.inner_loops}</dd></div>
-              <div><dt>共享接缝</dt><dd>{regionDeformation.shared_edges}{regionDeformation.continuity && ` · ${regionDeformation.continuity.toUpperCase()}`}</dd></div></dl>
+              <div><dt>共享接缝</dt><dd>{regionDeformation.shared_edges}{regionDeformation.continuity && !regionDeformation.periodic_pole &&
+                " · " + (regionDeformation.continuity === "preserve" ? "维持原接缝" : regionDeformation.continuity.toUpperCase())}</dd></div>
+              {regionDeformation.periodic_pole && regionDeformation.continuity && <div><dt>接缝校验</dt><dd>{regionDeformation.continuity === "preserve" ? "维持原接缝" : regionDeformation.continuity.toUpperCase()}</dd></div>}
+              {regionDeformation.periodic_pole && <div><dt>局部控制点 U / V</dt><dd>{regionDeformation.periodic_pole.join(" / ")}</dd></div>}
+              {Object.entries(regionDeformation.periodic_seams ?? {}).map(([axis, check]) => <div key={axis}>
+                <dt>{axis} 周期接缝</dt><dd>间距 {number.format(check.position_gap_mm)} mm
+                  {check.derivative_gaps.map((gap, i) => <span key={i}> · {i + 1} 阶导数差 {number.format(gap)}</span>)}</dd></div>)}</dl>
           </section>}
           {flat && <section className="measurements" aria-label="钣金展开">
             <h2>钣金展开</h2>
