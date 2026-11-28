@@ -248,7 +248,9 @@ class ConversationStore:
                 """, (turn["id"], turn["lease"])).fetchone()
                 if active is None:
                     return
-                committed, = publish(connection, turn["id"], thread["project_id"], options, turn["owner"])
+                refs = turn["context"].get("references", [])
+                committed, = publish(connection, turn["id"], thread["project_id"], options, turn["owner"],
+                                     **({"references": refs} if refs else {}))
                 result = {**result, "commit": {"candidate": options[0]["id"], **committed}}
             connection.execute("""
                 UPDATE design_turns SET state = %s, result = %s, updated_at = now(), lease = NULL, lease_until = NULL
@@ -277,9 +279,13 @@ class ConversationStore:
                 SELECT 1 FROM design_turns WHERE thread_id = %s AND sequence > %s AND state NOT IN ('failed', 'cancelled')
             """, (identifier, turn["sequence"])).fetchone():
                 raise CommandConflict("已收到更新的要求。请从最新一轮确认设计。")
-            if group:
-                commits = publish_group(connection, turn_id, thread["project_id"], list(editable.values()), owner)
-                result["commit"] = {"candidate": group, "documents": commits}
+            refs = turn["context"].get("references", [])
+            if group or refs:
+                options = list(editable.values()) if group else [editable[str(candidate)]]
+                commits = publish_group(connection, turn_id, thread["project_id"], options, owner,
+                                        **({"references": refs} if refs else {}))
+                result["commit"] = ({"candidate": group, "documents": commits} if group
+                                    else {"candidate": str(candidate), **commits[0]})
             else:
                 target = editable[str(candidate)].get("destination") or result.get("destination")
                 revision = publish(thread["project_id"], target, candidate, uuid5(turn_id, str(candidate)), owner)

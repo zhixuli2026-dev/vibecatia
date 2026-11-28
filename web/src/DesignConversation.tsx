@@ -5,6 +5,8 @@ import { Api } from "./api";
 import { ContactResult } from "./ContactStudy";
 import type { ContactSummary } from "./ContactStudy";
 import { SheetPreview } from "./DrawingWorkbench";
+import { mergePin, pinKey, PinSummary, ReferenceComposer, requestPin } from "./ConversationReferences";
+import type { DimensionPick, DocumentPin, DraftPin } from "./ConversationReferences";
 import type { Sheet } from "./drawingDocument";
 import { geometryMeasurementNames, measurementUnits } from "./GeometryMeasurements";
 import { MachiningVerification } from "./MachiningPanel";
@@ -18,7 +20,7 @@ const pending = (turn: Turn) => turn.state === "queued" || turn.state === "runni
 const formatNumber = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
 const selectionLabels = { feature: "特征", component: "组件", face: "面", edge: "边", vertex: "顶点" };
 
-type ObjectSelection = { kind: "feature" | "component"; source: string };
+type ObjectSelection = { kind: "feature" | "component"; source: string; path?: string[] };
 type Selection = ObjectSelection | ({ kind: "face" | "edge" | "vertex" } & FacePick);
 export type PartHandoff = { projectId: string; revision: number; selections: Selection[] };
 type RecordedSelection = { kind: Selection["kind"]; source?: string; path?: string[]; name?: string; names?: string[];
@@ -55,7 +57,8 @@ type Result = {
 type Turn = {
   id: string; prompt: string; state: "queued" | "running" | "ready" | "failed" | "cancelled" | "superseded";
   context: { part?: { project_id: string; revision: number; selections: RecordedSelection[] };
-    assembly?: { id: string; revision: number; selections: RecordedSelection[] }; save_when_valid?: boolean };
+    assembly?: { id: string; revision: number; selections: RecordedSelection[] }; references?: DocumentPin[];
+    edit_target?: Pick<DesignDestination, "kind" | "id">; save_when_valid?: boolean };
   result?: Result;
 };
 type ThreadInfo = { id: string; title: string; project_id: string | null };
@@ -63,8 +66,8 @@ type Attachment = { id: string; part_id: string; revision: number; asset_id: str
 type Thread = ThreadInfo & { turns: Turn[]; attachments?: Attachment[] };
 type View = { bytes?: ArrayBuffer; sheet?: Sheet; revision?: Revision; caption: string; proposal?: string;
   destination?: DesignDestination; savedNumber?: number; componentNames?: Record<string, string>; inspectionPreview?: boolean;
-  referenceHighlights?: string[] };
-type ReferenceView = { number: number; points: Point3[]; highlights: string[] };
+  occurrences?: { path: string[]; names: string[] }[]; referenceHighlights?: string[] };
+type ReferenceView = { number: number; points: Point3[]; highlights: string[]; dimensions?: DimensionPick[] };
 const states = { queued: "已排队", running: "正在规划设计", ready: "已完成", failed: "无法完成",
   cancelled: "已取消", superseded: "已由更新的要求接替" };
 const continuity = { g0: "G0 位置连续", g1: "G1 切向连续", g2: "G2 曲率连续", g3: "G3 曲率变化率连续", disconnected: "未找到匹配接缝" };
@@ -199,6 +202,10 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const [view, setView] = useState<View | null>(null);
   const [guides, setGuides] = useState<Point3[][]>([]);
   const [picks, setPicks] = useState<Selection[]>([]);
+  const [pins, setPins] = useState<DocumentPin[]>([]);
+  const [editTarget, setEditTarget] = useState("");
+  const [dimensions, setDimensions] = useState<DimensionPick[]>([]);
+  const [sheetPage, setSheetPage] = useState(1);
   const [pickMode, setPickMode] = useState<Selection["kind"] | null>(null);
   const [saveWhenValid, setSaveWhenValid] = useState(false);
   const [chosenFocus, setChosenFocus] = useState<{ destination: DesignDestination; turnId?: string }>();
@@ -225,7 +232,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const focusName = chosen?.name ?? lastDestination?.name ?? physicalPart?.name;
   const changedInWorkbench = !view?.proposal && !view?.inspectionPreview && !!physicalPart && focusKind === "part" && focusId === physicalPart.id &&
     workbenchRevision > (view?.savedNumber ?? 0);
-  const switchingAssembly = chosen?.kind === "assembly" && (viewBusy || view?.destination?.id !== chosen.id);
+  const switchingDocument = !!chosen && (viewBusy || view?.destination?.id !== chosen.id);
 
   const refresh = useCallback(async (threadId: string) => {
     const ticket = ++update.current;
@@ -267,6 +274,10 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     setChosenFocus(undefined);
     appliedAssembly.current = undefined;
     setPicks([]);
+    setPins([]);
+    setEditTarget("");
+    setDimensions([]);
+    setSheetPage(1);
     setPickMode(null);
     setGuides([]);
     setError("");
@@ -282,6 +293,8 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     setViewBusy(true);
     setPickMode(null);
     setPicks([]);
+    setDimensions(reference?.dimensions ?? []);
+    setSheetPage(reference?.dimensions?.[0]?.page ?? 1);
     setGuides([]);
     try {
       const root = documentPath(source, destination);
@@ -297,9 +310,10 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
       if (destination?.kind === "drawing") {
         next = { sheet: await api.json<Sheet>(path + "/sheet") };
       } else if (destination?.kind === "assembly") {
-        const [bytes, row] = await Promise.all([api.mesh(path + "/export/glb"),
-          api.json<{ document: { instances: { id: string; name: string }[] } }>(path)]);
-        next = { bytes, componentNames: Object.fromEntries(row.document.instances.map(item => [item.id, item.name])) };
+        const [bytes, row, occurrences] = await Promise.all([api.mesh(path + "/export/glb"),
+          api.json<{ document: { instances: { id: string; name: string }[] } }>(path),
+          api.json<NonNullable<View["occurrences"]>>(path + "/occurrences")]);
+        next = { bytes, occurrences, componentNames: Object.fromEntries(row.document.instances.map(item => [item.id, item.name])) };
       } else {
         const [bytes, revision] = await Promise.all([api.mesh(path + "/export/glb"), api.json<Revision>(path)]);
         next = { bytes, revision };
@@ -338,6 +352,8 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     setViewBusy(true);
     setPickMode(null);
     setPicks([]);
+    setDimensions([]);
+    setSheetPage(1);
     setGuides(candidate.measurements?.surface_checks?.flatMap(check => check.boundaries.map(boundary => boundary.points)) ?? []);
     try {
       const destination = candidate.destination;
@@ -407,18 +423,51 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     });
   }
 
-  function send(event: FormEvent) {
-    event.preventDefault();
-    if (!prompt.trim() || busy || changedInWorkbench || switchingAssembly || (id && !current)) return;
-    const content = prompt.trim();
-    const selections = picks.map(item => !("point" in item) ? item : item.kind === "face"
+  function geometryPicks() {
+    return picks.map(item => !("point" in item) ? item : item.kind === "face"
         ? { kind: item.kind, source: item.source, point: item.point, normal: item.normal }
         : { kind: item.kind, source: item.source, point: item.point, tolerance: item.tolerance });
+  }
+
+  function currentPin(): DraftPin | undefined {
+    if (!view?.destination || !view.savedNumber || view.inspectionPreview || view.proposal || viewBusy) return;
+    const picks = view.destination.kind === "drawing" ? dimensions : geometryPicks();
+    if (picks.length) return { ...view.destination, revision: view.savedNumber, picks };
+  }
+
+  function resolvePin(pin: DraftPin) {
+    if (!projectId) return;
+    void run(async () => {
+      const next = mergePin(pins, pin);
+      if (next.length > 12 || next.some(item => item.picks.length > 12)) {
+        throw new Error("每轮最多引用 12 份文档，每份最多选择 12 个元素。");
+      }
+      const merged = next.find(item => pinKey(item) === pinKey(pin))!;
+      const [resolved] = await api.json<DocumentPin[]>(endpoint + "/references/preview",
+        { project_id: projectId, references: [requestPin(merged)] });
+      setPins(next.map(item => pinKey(item) === pinKey(resolved) ? resolved : pins.find(old => pinKey(old) === pinKey(item))!));
+      setPicks([]);
+      setPickMode(null);
+      setDimensions([]);
+    });
+  }
+
+  function send(event: FormEvent) {
+    event.preventDefault();
+    if (!prompt.trim() || busy || changedInWorkbench || switchingDocument || (id && !current)) return;
+    const content = prompt.trim();
+    const selections = geometryPicks();
     const part = projectId && view?.revision && !view.inspectionPreview ? { project_id: view.destination?.id ?? projectId,
       revision: view.revision.revision, selections } : undefined;
     const assembly = view?.destination?.kind === "assembly" && view.savedNumber && !view.inspectionPreview
       ? { id: view.destination.id, revision: view.savedNumber, selections } : undefined;
-    const signature = JSON.stringify({ prompt: content, projectId, part, assembly, saveWhenValid });
+    const draft = currentPin();
+    const contextual = pins.length > 0 || draft?.kind === "drawing";
+    const references = contextual ? (draft ? mergePin(pins, draft) : pins).map(requestPin) : undefined;
+    const selectedTarget = pins.find(pin => pinKey(pin) === editTarget);
+    const context = references ? { references, edit_target: selectedTarget && { id: selectedTarget.id, kind: selectedTarget.kind } }
+      : { part, assembly };
+    const signature = JSON.stringify({ prompt: content, projectId, context, saveWhenValid });
     const previous = submission.current;
     const command = previous?.signature === signature && (!id || id === previous.threadId) ? previous :
       { signature, threadId: id ?? crypto.randomUUID(), turnId: crypto.randomUUID() };
@@ -426,9 +475,10 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     void run(async () => {
       const target = command.threadId;
       await ensureThread(target);
-      await api.json<Turn>(endpoint + "/" + target + "/turns", { id: command.turnId, prompt: content, part, assembly,
+      await api.json<Turn>(endpoint + "/" + target + "/turns", { id: command.turnId, prompt: content, ...context,
         save_when_valid: saveWhenValid || undefined });
       submission.current = null;
+      if (contextual) { setPins([]); setEditTarget(""); setPicks([]); setDimensions([]); }
       setPrompt("");
       setSaveWhenValid(false);
       if ((view?.proposal || view?.inspectionPreview) && projectId) {
@@ -516,12 +566,29 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     void showSaved(projectId, target, { number: context.revision, points, highlights });
   }
 
+  function revisitPin(pin: DocumentPin) {
+    if (!projectId) return;
+    const points = pin.selections.flatMap(pick => pick.point_mm ? [pick.point_mm] : pick.coordinates ? [pick.coordinates] : []);
+    const highlights = pin.selections.flatMap(pick => pick.kind === "feature" && pick.source ? [pick.source]
+      : pick.kind === "component" && pick.path?.length ? [pick.path[0]] : []);
+    const dimensions = pin.picks.filter((pick): pick is DimensionPick => pick.kind === "dimension");
+    void showSaved(projectId, pin, { number: pin.revision, points, highlights, dimensions });
+  }
+
+  function toggleDimension(annotation: string) {
+    setDimensions(current => current.some(item => item.page === sheetPage && item.annotation === annotation)
+      ? current.filter(item => item.page !== sheetPage || item.annotation !== annotation)
+      : [...current, { kind: "dimension" as const, page: sheetPage, annotation }].slice(0, 12));
+  }
+
   const names = useMemo(() => Object.fromEntries((view?.revision?.document.features ?? [])
     .map(feature => [feature.id, feature.id])), [view?.revision]);
   const selectedObjects = picks.flatMap(item => item.kind === "feature" || item.kind === "component" ? [item.source] : []);
   const allowedPicks = view?.componentNames ? ["component", "face", "edge", "vertex"] as const
     : ["feature", "face", "edge", "vertex"] as const;
   const clearPicks = () => { setPicks([]); setPickMode(null); };
+  const displayedSheet = sheetPage === 1 ? view?.sheet : view?.sheet?.additional_pages?.[sheetPage - 2];
+  const canSelectDimension = !!view?.sheet && !!view.savedNumber && !view.inspectionPreview && !viewBusy;
   const actionReady = latestTurn?.state === "ready" && !latestTurn.result?.commit;
   return <section className="conversation" hidden={!active} aria-label="设计对话工作区">
     <div className="conversation-thread">
@@ -543,7 +610,15 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
           return <li className="conversation-turn" key={turn.id}>
             <p className="conversation-request">{turn.prompt}</p>
             {turn.context.save_when_valid && <small>请求校验通过后保存单项方案</small>}
-            {context && <div className="conversation-chips" aria-label="随消息发送的选区">
+            {!!turn.context.references?.length && <div aria-label="随消息发送的文档引用">
+              {turn.context.references.map(pin => <div className="conversation-chips" key={pinKey(pin)}>
+                <PinSummary pin={pin} />
+                {turn.context.edit_target && pinKey(turn.context.edit_target) === pinKey(pin) && <strong>本轮编辑目标</strong>}
+                <button type="button" disabled={viewBusy} onClick={() => revisitPin(pin)}>回看 {pin.name}</button>
+                <button type="button" disabled={busy} onClick={() => resolvePin(pin)}>再次引用 {pin.name}</button>
+              </div>)}
+            </div>}
+            {context && !turn.context.references && <div className="conversation-chips" aria-label="随消息发送的选区">
               <span>修订 {context.revision}</span>
               {context.selections.map((item, index) => <span key={index}>
                 {selectionLabels[item.kind]} {item.names?.join(" / ") ?? item.name ?? item.reference?.source ?? item.source} {item.reference?.side}
@@ -628,6 +703,13 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
       </ol>
       <form className="conversation-composer" onSubmit={send}>
         {error && <p role="alert" className="error">{error}</p>}
+        {projectId && <ReferenceComposer api={api} projectId={projectId} destination={view?.destination}
+          refreshKey={latestTurn?.id + "/" + latestTurn?.state} pins={pins} busy={busy || viewBusy}
+          canPin={!!currentPin()} editTarget={editTarget} target={setEditTarget} report={setError}
+          choose={destination => { setChosenFocus({ destination, turnId: latestTurn?.id });
+            if (view?.inspectionPreview || view?.proposal) void showSaved(projectId, destination); }}
+          pin={() => { const pin = currentPin(); if (pin) resolvePin(pin); }}
+          remove={pin => { setPins(pins.filter(item => pinKey(item) !== pinKey(pin))); if (editTarget === pinKey(pin)) setEditTarget(""); }} />}
         {!!current?.attachments?.length && <div className="conversation-chips" aria-label="设计附件">
           {current.attachments.map(item => <button type="button" key={item.id}
             onClick={() => setChosenFocus({ destination: { kind: "part", id: item.part_id, name: item.name },
@@ -656,7 +738,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
           <button type="button" disabled={busy || (!!id && !current)} onClick={() => attachmentInput.current?.click()}>添加几何文件</button>
           <label className="save-intent"><input type="checkbox" checked={saveWhenValid} disabled={busy}
             onChange={event => setSaveWhenValid(event.target.checked)} />校验通过后直接保存</label>
-          <button className="primary" disabled={busy || changedInWorkbench || switchingAssembly || !prompt.trim() || (!!id && !current)}>发送</button>
+          <button className="primary" disabled={busy || changedInWorkbench || switchingDocument || !prompt.trim() || (!!id && !current)}>发送</button>
         </div>
       </form>
     </div>
@@ -664,10 +746,10 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
       <div className="conversation-view-tools">
         <h2>{view?.caption ?? "三维视图"}</h2>
         {(viewBusy || changedInWorkbench) && <span role="status">正在载入几何</span>}
-        {switchingAssembly && !viewBusy && projectId && error && <button type="button" onClick={() => {
+        {switchingDocument && !viewBusy && projectId && error && <button type="button" onClick={() => {
           setError("");
           void showSaved(projectId, chosen);
-        }}>重试载入装配</button>}
+        }}>{chosen?.kind === "assembly" ? "重试载入装配" : "重试载入文档"}</button>}
         {!projectId && !view && <button type="button" disabled={busy} onClick={showSample}>查看安装板样件</button>}
         {!projectId && view?.bytes && <button type="button" disabled={busy} onClick={copySample}>从样件新建项目</button>}
         {projectId && <button type="button" disabled={busy} onClick={() => openDocument(projectId, view?.destination)}>
@@ -681,8 +763,19 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         {allowedPicks.map(mode =>
           <button key={mode} type="button" aria-pressed={pickMode === mode}
             onClick={() => setPickMode(pickMode === mode ? null : mode)}>拾取{selectionLabels[mode]}</button>)}
+        {!!view.occurrences?.length && <label>装配实例路径<select aria-label="装配实例路径" value="" onChange={event => {
+          const item = view.occurrences?.find(entry => entry.path.join("/") === event.target.value);
+          if (item) setPicks(list => list.some(pick => pick.kind === "component" && pick.path?.join("/") === item.path.join("/"))
+            ? list : [...list, { kind: "component" as const, source: item.path[0], path: item.path }].slice(0, 12));
+        }}><option value="">选取实例</option>{view.occurrences.map(item => <option key={item.path.join("/")} value={item.path.join("/")}>
+          {item.names.join(" / ")} · {item.path.join("/")}</option>)}</select></label>}
       </div>}
-      {active && (view?.sheet ? <div className="conversation-sheet"><SheetPreview sheet={view.sheet} /></div>
+      {active && (view?.sheet ? <div className="conversation-sheet">
+        {!!view.sheet.additional_pages?.length && <label>对话图纸页<select aria-label="对话图纸页" value={sheetPage} onChange={event => setSheetPage(Number(event.target.value))}>
+          {[view.sheet, ...view.sheet.additional_pages].map((_, i) => <option value={i + 1} key={i}>第 {i + 1} 页</option>)}</select></label>}
+        {displayedSheet && <SheetPreview sheet={displayedSheet} onDimension={canSelectDimension ? toggleDimension : undefined}
+          selectedDimensions={dimensions.filter(item => item.page === sheetPage).map(item => item.annotation)} />}
+      </div>
       : <Viewport mesh={view?.bytes ?? null} twoSided guideLines={guides} label="设计三维视口"
         emptyMessage="模型生成后在这里预览和拾取几何。"
         items={view?.referenceHighlights?.length ? { names: view.componentNames ?? names, selected: view.referenceHighlights,

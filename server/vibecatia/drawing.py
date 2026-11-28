@@ -327,10 +327,13 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
                 summary["edge_anchors"] = [external for external, _ in edge_anchors]
         for mark in drawing.annotations:
             if mark.view == view.id:
+                line_index, text_index = len(lines), len(texts)
                 annotations.append(drawing_annotations.render(
                     mark, (bounds.min.X, bounds.min.Y, bounds.max.X, bounds.max.Y), paper,
                     anchors, outlines, view_occurrences, lines, texts, edge_anchors,
                 ))
+                for entity in (*lines[line_index:], *texts[text_index:]):
+                    entity["annotation"] = mark.id
         summaries.append(summary)
         title = VIEW_TITLES[view.kind]
         if custom:

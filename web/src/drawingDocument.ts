@@ -37,7 +37,7 @@ export type Sheet = { width: number; height: number; scale_label: string;
   bom?: { item: number; name: string; revision: number; quantity: number }[];
   annotations?: { id: string; kind: Annotation["kind"]; view: string; text: string }[];
   additional_pages?: Sheet[];
-  lines: { layer: string; points: Point[]; circle?: { center: Point; radius: number } }[];
-  texts: { layer: string; text: string; position: Point; size: number }[] };
+  lines: { layer: string; annotation?: string; points: Point[]; circle?: { center: Point; radius: number } }[];
+  texts: { layer: string; annotation?: string; text: string; position: Point; size: number }[] };
 
 export const formatNumber = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });

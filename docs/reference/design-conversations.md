@@ -7,7 +7,8 @@
 | GET | `/api/design/threads` | 最近设计任务，包含 ID、标题、项目及更新时间 |
 | POST | `/api/design/threads` | 浏览器生成的 UUID、可选标题和项目。新任务也可等到首次实际建模时建立项目 |
 | GET | `/api/design/threads/{thread_id}` | 私有任务及按提交顺序排列的消息 |
-| POST | `/api/design/threads/{thread_id}/turns` | 消息 UUID、要求 `prompt` 和可选零件上下文 `part`。返回 202，由规划循环处理 |
+| POST | `/api/design/threads/references/preview` | 传入项目 ID 和文档引用，在拾取的修订中解析几何、叶实例或尺寸，返回已解析参考清单 |
+| POST | `/api/design/threads/{thread_id}/turns` | 消息 UUID、要求 `prompt` 和可选文档上下文。返回 202，由规划循环处理 |
 | POST | `/api/design/threads/{thread_id}/turns/{turn_id}/cancel` | 取消排队或规划中的消息。保留消息及终态 |
 | POST | `/api/design/threads/{thread_id}/turns/{turn_id}/confirm` | 候选 UUID `candidate`。确认有效方案并保存原生修订 |
 | GET | `/api/design/threads/{thread_id}/turns/{turn_id}/candidates/{candidate_id}/view` | 读取候选零件或装配的 GLB，或候选工程图矢量 JSON。比较方案可在提交后回看 |
@@ -17,6 +18,10 @@
 | POST | `/api/design/threads/{thread_id}/attachments/{format}` | 上传 STEP、IGES 或 DXF 二进制。查询参数为文件名 `filename` 和幂等 UUID `attachment_id`。返回可打开的源零件及修订 |
 
 `part` 包含 `project_id`、已保存 `revision` 和 `selections`。特征参考使用 `kind=feature` 及 `source`。面使用视口拾取点和法向，边与顶点使用拾取点和容差。输入坐标为 CAD 毫米，法向为无量纲向量。服务端对照已保存修订定位面和边，消息保存解析后的引用。
+
+同一轮可用 `references` 发送最多 12 份项目文档，每份最多 12 个元素，允许多份同类型文档。`kind=part` 使用 `project_id`，装配和图纸使用 `id`，均指定修订和选区。装配组件可通过 `path` 选中某个工位的叶实例。图纸尺寸用 `kind=dimension`、从 1 开始的 `page` 和标注 ID `annotation`。可用 `edit_target` 指定其中一份文档接受修改。
+
+预览、发送、规划与确认均复核引用修订。保存时在同一数据库事务锁定引用文档，再写入目标修订及消息结果。过期引用返回 409 并标明文档。重试已接受的消息 UUID 和原输入可读回原结果。历史消息保存原始拾取和解析结果，支持按原修订回看。
 
 装配上下文 `assembly` 使用文档 `id`、`revision` 和 `selections`。组件参考用 `kind=component` 和顶层实例标识。精确面、边和顶点拾取以单个匹配的叶实例为准，消息带实际实例路径、源零件和修订。零件的精确面引用同时保留面中心及本地二维坐标。
 

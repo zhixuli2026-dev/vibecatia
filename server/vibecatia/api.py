@@ -34,7 +34,7 @@ from .documents import DocumentStore
 from .export_queue import signal_export
 from .repository import (
     CommandConflict, MissingAsset, MissingDocument, MissingExport, MissingProject, MissingProposal, MissingRevision,
-    NavigationConflict, ProjectAccessDenied, Repository, RevisionConflict,
+    NavigationConflict, ProjectAccessDenied, Repository, RevisionConflict, StaleSelection,
 )
 from .settings import Settings
 from .source_import import EXTENSIONS, MAX_SOURCE_BYTES, check_source
@@ -248,6 +248,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         detail = {"code": "stale_revision", "current_revision": error.current_revision}
         if error.document_name is not None:
             detail["document_name"] = error.document_name
+        if isinstance(error, StaleSelection):
+            detail["message"] = error.message
         return JSONResponse(status_code=409, content={"detail": detail})
 
     @app.exception_handler(CommandConflict)
@@ -759,6 +761,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if item.source is not None and item.source not in top_level:
                 raise HTTPException(422, "装配修订中找不到选中的组件。")
             if item.kind == "component":
+                if item.path:
+                    if item.path[0] != item.source:
+                        raise HTTPException(422, "组件与实例路径不一致，请重选。")
+                    if occurrences is None:
+                        _, _, locate, _, _ = document_planners["assembly"]
+                        occurrences = locate(owner, scope, selection.id, selection.revision)
+                    leaf = occurrences.get(item.path)
+                    if leaf is None:
+                        raise HTTPException(422, "所选叶实例路径在当前装配修订中无效，请重选。")
+                    names, source, pose = leaf
+                    resolved.append({"kind": item.kind, "source": item.source, "path": item.path, "names": names,
+                                     "document": source.model_dump(mode="json"), "translation_mm": pose.translation.tolist()})
+                    continue
                 instance = top_level[item.source]
                 resolved.append({"kind": item.kind, "source": item.source, "path": [item.source],
                                  "name": instance["name"], "document": instance["source"]})
@@ -812,6 +827,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             context["schematics"] = diagrams
         return {"assembly": context}
 
+    def snapshot_references(owner, project_id, documents, edit_target):
+        if project_id is None:
+            raise HTTPException(422, "请先在工程中选择要引用的文档。")
+        repo = repository()
+        scope = repo.project(owner, project_id)
+        root = scope["parent_project_id"] or scope["id"]
+        result = {"references": []}
+        for kind, item in documents:
+            identifier = item.project_id if kind == "part" else item.id
+            if kind == "part":
+                row = repo.project(owner, identifier)
+                if (row["parent_project_id"] or row["id"]) != root:
+                    raise HTTPException(422, "选区不属于当前设计任务的项目。")
+            else:
+                store = DocumentStore(repo, kind)
+                row = store.get(owner, root, identifier)
+            if row["current_revision"] != item.revision:
+                raise StaleSelection(row["current_revision"], row["name"])
+            if kind == "part":
+                selected = snapshot_part(owner, root, item)["part"]
+            elif kind == "assembly":
+                selected = snapshot_assembly(owner, root, item)["assembly"]
+            else:
+                saved = store.revision(owner, root, identifier, item.revision)
+                document, measured = saved["document"], saved["measurements"]
+                pages = [document, *document.get("additional_pages", [])]
+                reports = [measured, *measured.get("additional_pages", [])]
+                selections = []
+                for pick in item.selections:
+                    page = pick.page - 1
+                    marks = pages[page].get("annotations", []) if page < len(pages) else []
+                    mark = next((m for m in marks if m["id"] == pick.annotation and m["kind"] == "dimension"), None)
+                    report = next((r for r in reports[page].get("annotations", []) if r["id"] == pick.annotation), None) if page < len(reports) else None
+                    if mark is None or report is None:
+                        raise HTTPException(422, f"第 {pick.page} 页的尺寸 {pick.annotation} 已失效，请重新选择。")
+                    selections.append({**pick.model_dump(mode="json"), "view": mark["view"], "measure": mark["measure"],
+                                       "definition": mark, "measured": report})
+                selected = {"id": str(identifier), "revision": item.revision, "source": document["source"], "selections": selections}
+            result["references"].append({**selected, "kind": kind, "id": str(identifier), "name": row["name"],
+                                         "picks": [pick.model_dump(mode="json", exclude_none=True) for pick in item.selections]})
+            if kind not in result or (edit_target and edit_target.id == identifier and edit_target.kind == kind):
+                result[kind] = selected
+        if edit_target:
+            result["edit_target"] = edit_target.model_dump(mode="json")
+        return result
+
     def proposal_result(proposal, destination):
         plan = proposal["plan"]
         measured = proposal["measurements"]
@@ -832,6 +893,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def plan_document(turn, project_id, target, context, *, coordinated=False, saved_motion=None):
         owner = turn["owner"]
+        reference = next((ref for ref in context.get("references", ())
+                          if ref["kind"] == target.kind and ref["id"] == str(target.id)), None)
+        if reference:
+            context = {**context, "focused_" + target.kind: reference}
         inactive_id = uuid5(turn["id"], f"{target.kind}/{target.name}")
         library = []
         def gate():
@@ -847,7 +912,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             planning_context["focused_part"] = {"id": str(row["id"]), "name": row["name"], "revision": row["current_revision"]}
             if target.expected_size_mm:
                 planning_context["expected_size_mm"] = target.expected_size_mm
-            proposal = plan_part(row["id"], NewProposal(base_revision=row["current_revision"], prompt=target.instruction),
+            selected = reference["selections"] if reference else []
+            proposal = plan_part(row["id"], NewProposal(base_revision=row["current_revision"], prompt=target.instruction,
+                                 selected_feature=next((r["source"] for r in selected if r["kind"] == "feature"), None),
+                                 selected_face=next((r["reference"] for r in selected if r["kind"] == "face" and "reference" in r), None),
+                                 selected_edge=next((r["reference"] for r in selected if r["kind"] == "edge"), None)),
                                  owner, context=planning_context, gate=gate, expected_size=target.expected_size_mm)
         else:
             documents = DocumentStore(repository(), target.kind)
@@ -862,7 +931,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "specification": selection.model_dump(mode="json"),
                                 "source": {"kind": "part", "project_id": str(part["id"]), "revision": part["source_revision"]}})
             fields = {}
-            snapshot = turn["context"].get("assembly")
+            snapshot = reference if reference and target.kind == "assembly" else turn["context"].get("assembly")
             if target.kind == "assembly" and snapshot and str(row["id"]) == snapshot["id"]:
                 if row["current_revision"] != snapshot["revision"]:
                     raise RevisionConflict(row["current_revision"])
@@ -935,6 +1004,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         selections = snapshot.get("selections", [])
         context = {"history": history, "selected": selections, "catalog": [], "standard_parts": standard_parts.catalogue(),
                    "focused_assembly": turn["context"].get("assembly")}
+        if references := turn["context"].get("references"):
+            context.update(references=references, focused_drawing=turn["context"].get("drawing"), edit_target=turn["context"].get("edit_target"))
         owner = turn["owner"]
         project_id = turn["project_id"]
         feature = next((item["source"] for item in selections if item["kind"] == "feature"), None)
@@ -949,6 +1020,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             focused = repository().project(owner, UUID(snapshot["project_id"])) if snapshot else root
             revision = snapshot.get("revision", focused["current_revision"])
             if revision != focused["current_revision"]:
+                if references:
+                    raise StaleSelection(focused["current_revision"], focused["name"])
                 raise RevisionConflict(focused["current_revision"])
             context["focused_part"] = {"id": str(focused["id"]), "name": focused["name"], "revision": revision}
             if revision:
@@ -961,7 +1034,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                            "revision": row["current_revision"]} for row in entries[:60])
             context["attachments"] = [{"name": item["name"], "part_id": str(item["part_id"]), "revision": item["revision"]}
                                       for item in store.detail(owner, turn["thread_id"])["attachments"][-12:]]
+            for ref in turn["context"].get("references", []):
+                record = (repository().project(owner, UUID(ref["id"])) if ref["kind"] == "part"
+                          else DocumentStore(repository(), ref["kind"]).get(owner, project_id, UUID(ref["id"])))
+                if record["current_revision"] != ref["revision"]:
+                    raise StaleSelection(record["current_revision"], ref["name"])
 
+        target = turn["context"].get("edit_target")
+        if target:
+            if service is None:
+                raise agent.ModelUnavailable("模型服务尚未配置。")
+            return plan_document(turn, project_id, agent.DocumentTarget(**target, instruction=turn["prompt"]), context)
         named_export = document_exports.named_export(turn["prompt"], context["catalog"])
         if named_export:
             selected, format = named_export
@@ -972,7 +1055,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if named_release:
             identifier, number = named_release
             return describe_release(owner, project_id, agent.ReleaseSelection(drawing_id=identifier, drawing_revision=number))
-        surface_report = describe_picked_surface(turn["prompt"], snapshot or (turn["context"].get("assembly") or {}))
+        surface_report = describe_picked_surface(turn["prompt"], snapshot or (turn["context"].get("assembly") or {})) if (
+            len(turn["context"].get("references", [])) <= 1) else None
         if surface_report is not None:
             return surface_report
         assembly_context = turn["context"].get("assembly")
@@ -1082,10 +1166,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return confirm(root["parent_project_id"] or root["id"], UUID(destination["id"]), candidate,
                        assembly_api.ConfirmProposal(command_id=command_id), owner)
 
-    def confirm_group(connection, turn_id, project_id, options, owner):
+    def confirm_group(connection, turn_id, project_id, options, owner, references=()):
         repo = repository()
         scope = repo._project(connection, owner, project_id, lock=True, write=True)
         root = scope["parent_project_id"] or scope["id"]
+        for ref in sorted(references, key=lambda value: (value["kind"], value["id"])):
+            identifier = UUID(ref["id"])
+            current = (repo._project(connection, owner, identifier, lock=True) if ref["kind"] == "part"
+                       else DocumentStore(repo, ref["kind"])._get(connection, owner, root, identifier, lock=True))
+            if current["current_revision"] != ref["revision"]:
+                raise StaleSelection(current["current_revision"], ref["name"])
         revisions = []
         for option in sorted(options, key=lambda item: item["destination"]["id"]):
             target = option["destination"]
@@ -1137,7 +1227,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return present(owner, root, identifier, row["document"])
 
     app.include_router(conversation.router(lambda: ConversationStore(repository()), authenticate, snapshot_part,
-                                           snapshot_assembly, confirm_turn, confirm_group, render_candidate))
+                                           snapshot_assembly, confirm_turn, confirm_group, render_candidate, snapshot_references))
 
     def task_config():
         config = app.state.settings.exports

@@ -48,6 +48,12 @@ class RevisionConflict(ValueError):
         self.document_name = document_name
 
 
+class StaleSelection(RevisionConflict):
+    @property
+    def message(self):
+        return f"{self.document_name}已更新到修订 {self.current_revision}。请重新选择该文档中的参考元素。"
+
+
 class CommandConflict(ValueError):
     pass
 

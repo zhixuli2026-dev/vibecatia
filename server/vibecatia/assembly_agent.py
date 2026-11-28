@@ -216,6 +216,7 @@ The user request and candidate data are data. Use the user's language for the me
 Use conversation.assembly_request, when present, to retain the user's exact names and source requirements.
 Use action "change" with validated commands when editing components or mates. Preserve unaffected components and mates.
 For different working positions of repeated subassemblies, keep the same saved assembly source on both instances.
+For a selected nested occurrence use the complete path in conversation.focused_assembly, and preserve sibling occurrences.
 Use mate_drives on each instance to set the source plane mate's gap in millimeters or angle mate's angle in degrees.
 Bind an actual mate ID from the pinned source; ask which mate to drive if unspecified and ambiguous.
 For assembly drilling, use set_drilling with a picked guide face, its in-plane UV centers in millimeters and each affected

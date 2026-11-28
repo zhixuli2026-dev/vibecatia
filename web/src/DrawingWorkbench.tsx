@@ -33,15 +33,26 @@ function referenceKey(document: Document) {
   return JSON.stringify([document.source, document.include_bom ?? false, document.views]);
 }
 
-export function SheetPreview({ sheet }: { sheet: Sheet }) {
-  return <svg className="drawing-paper" role="img" aria-label="工程图纸预览" viewBox={`0 0 ${sheet.width} ${sheet.height}`}>
+export function SheetPreview({ sheet, onDimension, selectedDimensions = [] }: {
+  sheet: Sheet; onDimension?: (id: string) => void; selectedDimensions?: string[];
+}) {
+  const dimensions = new Set(sheet.annotations?.filter(mark => mark.kind === "dimension").map(mark => mark.id));
+  function highlight(id?: string) { return id && selectedDimensions.includes(id) ? " picked-dimension" : ""; }
+  return <svg className="drawing-paper" role={onDimension ? "group" : "img"} aria-label="工程图纸预览" viewBox={`0 0 ${sheet.width} ${sheet.height}`}>
     <rect width={sheet.width} height={sheet.height} fill="white" />
-    {sheet.lines.map((line, index) => line.circle ? <circle key={index} className={`drawing-line ${line.layer}`}
+    {sheet.lines.map((line, index) => line.circle ? <circle key={index} className={`drawing-line ${line.layer}${highlight(line.annotation)}`}
       cx={line.circle.center[0]} cy={sheet.height - line.circle.center[1]} r={line.circle.radius} /> :
-      <polyline key={index} className={`drawing-line ${line.layer}`}
+      <polyline key={index} className={`drawing-line ${line.layer}${highlight(line.annotation)}`}
         points={line.points.map(([x, y]) => `${x},${sheet.height - y}`).join(" ")} />)}
-    {sheet.texts.map((text, index) => <text key={index} className={`drawing-text ${text.layer}`}
-      x={text.position[0]} y={sheet.height - text.position[1]} fontSize={text.size}>{text.text}</text>)}
+    {sheet.texts.map((text, index) => {
+      const id = text.annotation;
+      const pick = id && dimensions.has(id) && onDimension ? () => onDimension(id) : undefined;
+      return <text key={index} className={`drawing-text ${text.layer}${highlight(id)}`}
+        role={pick ? "button" : undefined} aria-label={pick ? "拾取尺寸 " + id : undefined}
+        aria-pressed={pick ? selectedDimensions.includes(id!) : undefined} tabIndex={pick ? 0 : undefined}
+        onClick={pick} onKeyDown={pick ? event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); pick(); } } : undefined}
+        x={text.position[0]} y={sheet.height - text.position[1]} fontSize={text.size}>{text.text}</text>;
+    })}
   </svg>;
 }
 

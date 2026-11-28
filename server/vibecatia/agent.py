@@ -757,6 +757,10 @@ according to their measured topology. A dxf_import provides an XY sketch for fea
 To temporarily disable or re-enable a feature, use set_suppression. Suppressed machining features pass through
 their preceding body. Suppressed standalone features cannot be used as inputs by downstream active features.
 Use set_publication to name a plane, point or axis. For a picked plane, copy selected_face to the publication reference.
+When conversation.references is present, each reference identifies a saved document and revision. Part face references,
+assembly occurrence paths and drawing page/annotation IDs belong to their respective documents. Resolve follow-up pronouns
+against these references and the preceding messages. For an ambiguous referent ask which document or instance the user means.
+Delegate a drawing dimension or assembly occurrence change to its actual document, preserving the other referenced documents.
 For the center or axis of a picked complete circular rim, use circular_edge with component point or axis and
 copy the exact selected_edge including its rim. A linked datum_point or datum_axis may consume a pinned named publication.
 For a hole modeled by a native holes feature, preserve an existing named center {"id":"locator","point":[30,15]}

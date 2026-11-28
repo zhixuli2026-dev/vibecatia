@@ -294,6 +294,7 @@ export class Api {
     if (!response.ok) {
       const { detail } = await response.json().catch(() => ({}));
       if (detail?.code === "stale_revision") {
+        if (detail.message) throw new Error(detail.message);
         if (detail.document_name) {
           throw new Error(detail.document_name + "已更新到修订 " + detail.current_revision + "。请基于最新版本重新规划。");
         }
