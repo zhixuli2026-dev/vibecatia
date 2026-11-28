@@ -1023,6 +1023,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"action": "inspect", "base_revision": snapshot["revision"],
                 "message": f"选中的是{kind}，内核实测面积为 {surface['area_mm2']:,.4f} mm²。"}
 
+    def tooling_summary(measured):
+        return {key: {"status":details["status"], "issues":details["issues"][:12],
+                      "ejectors":list(details["ejectors"]), "circuits":list(details["circuits"]),
+                      "min_opened_cavity_gap_mm":details["min_opened_cavity_gap_mm"]}
+                for key, mold in measured.get("molds", {}).items() if (details := mold.get("equipment"))}
+
     def plan_turn(turn):
         service = app.state.settings.model_service
         store = ConversationStore(repository())
@@ -1048,6 +1054,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if paths := verified.get("service_paths"):
                 entry["service_paths"] = {key: {field: report[field] for field in
                     ("status", "interfering_steps", "minimum_gap_mm")} for key, report in paths.items()}
+            if tooling := tooling_summary(verified):
+                entry["mold_equipment"] = tooling
             if contact := verified.get("contact"):
                 entry["checked_revision"] = result.get("base_revision")
                 entry["contact"] = contact
@@ -1080,6 +1088,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 document = repository().revision(owner, focused["id"], revision)
                 draft = agent.Draft.model_validate(document["document"])
                 measured = document["measurements"] or {}
+                if tool_reports := tooling_summary(measured):
+                    context["focused_part"]["mold_equipment"] = tool_reports
                 if studies := measured.get("experiments"):
                     context["focused_part"]["experiments"] = studies
                 if clouds := measured.get("point_clouds"):

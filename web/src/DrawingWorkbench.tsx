@@ -30,7 +30,7 @@ function sourceId(source: Source | null) {
 }
 
 function referenceKey(document: Document) {
-  return JSON.stringify([document.source, document.include_bom ?? false, document.include_frame_schedule ?? false, document.views]);
+  return JSON.stringify([document.source, document.include_bom ?? false, document.include_frame_schedule ?? false, document.include_tooling_bom ?? false, document.views]);
 }
 
 export function SheetPreview({ sheet, onDimension, selectedDimensions = [] }: {
@@ -203,7 +203,8 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
     const source: Source = kind === "part" ? { kind, project_id: id, revision: available[0] }
       : { kind: "assembly", assembly_id: id, revision: available[0] };
     change({ source, include_bom: source.kind === "assembly" && draft.include_bom,
-      include_frame_schedule: source.kind === "part" && draft.include_frame_schedule });
+      include_frame_schedule: source.kind === "part" && draft.include_frame_schedule,
+      include_tooling_bom: source.kind === "part" && draft.include_tooling_bom });
     setVersions(available);
   }
 
@@ -422,6 +423,9 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
               {draft.source?.kind === "part" && <label className="feature-check"><input type="checkbox"
                 checked={!!draft.include_frame_schedule} disabled={locked} onChange={event => change({ include_frame_schedule: event.target.checked })}/>
                 型材下料与焊缝表</label>}
+              {draft.source?.kind === "part" && <label className="feature-check"><input type="checkbox"
+                checked={!!draft.include_tooling_bom} disabled={locked} onChange={event => change({ include_tooling_bom:event.target.checked })}/>
+                模架明细表</label>}
             </div>
             <section aria-label="选用图纸视图" className="assembly-inspector-section"><h2>视图</h2>
               {Object.entries(viewNames).filter(([kind]) => !specialKinds.has(kind)).map(([kind, title]) => {

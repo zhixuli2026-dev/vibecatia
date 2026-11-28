@@ -21,6 +21,7 @@ class PageSettings(Record):
     dimension_extents: bool | None = None
     include_bom: bool | None = None
     include_frame_schedule: bool | None = None
+    include_tooling_bom: bool | None = None
 
 
 class Settings(PageSettings):

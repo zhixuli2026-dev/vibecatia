@@ -149,7 +149,16 @@ type MoldStage = MoldTravel & { status: MoldStageStatus; co_moves?: MoldTravel[]
   continuous?: { status: "interference" | "indeterminate" | "continuous_clear"; pairs_checked: number;
     intervals: { moving: string; obstacle: string; progress: [number, number]; status: "interference" | "indeterminate";
       witness?: { progress: number; overlap_mm3: number; point_mm: Point3 } }[] } };
+export type MoldEquipmentReport = {series:string; stock_bounds_mm:[Point3,Point3]; status:"clear"|"conflict";
+  opening_mm:number; ejection_stroke_mm:number; min_opened_cavity_gap_mm:number;
+  issues:{first:string;second:string;reason:string;world_point_mm?:Point3;gap_mm?:number;overlap_mm3?:number}[];
+  ejectors:Record<string,{tip_mm:Point3;wall_mm:number;diameter_mm:number;opened_cavity:{gap_mm:number}}>;
+  circuits:Record<string,{half:"core"|"cavity"; connected:boolean; length_mm:number;diameter_mm:number;ports_mm:Point3[];
+    pin_checks:{first:string;axis_distance_mm:number;gap_mm:number;steel_web_mm:number}[]}>;
+  feed?:{connected:boolean;inlet_mm:Point3;gate_mm:Point3}|null;
+  bom:{id:string;quantity:number;size_mm:Point3;volume_mm3:number}[]};
 export type MoldReport = { axis: string; parting_loops: number; parting_length_mm: number; parting_area_mm2: number; parting_point_mm: Point3;
+  equipment?:MoldEquipmentReport;
   parting_surface?: string; parting_faces?: number;
   core_volume_mm3: number; cavity_volume_mm3: number; minimum_sampled_draft_deg: number | null; maximum_overlap_mm3: number;
   opening_direction?: Point3;

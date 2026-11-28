@@ -857,6 +857,55 @@ class MoldOpeningInterlock(Record):
     minimum_mm: Dimension
 
 
+class EjectorPin(Record):
+    id: Identifier
+    center: tuple[FiniteFloat, FiniteFloat]
+    diameter_mm: Annotated[FiniteFloat, Field(gt=0, le=100)]
+
+
+class MoldPassage(Record):
+    id: Identifier
+    half: Literal["core", "cavity"] = "core"
+    diameter_mm: Annotated[FiniteFloat, Field(gt=0, le=100)]
+    points: Annotated[list[Vector], Field(min_length=2, max_length=12)]
+
+    @model_validator(mode="after")
+    def distinct_points(self):
+        if len(set(self.points)) != len(self.points):
+            raise ValueError("冷却回路需要不同的钻孔站点及独立的进出口。")
+        return self
+
+
+class MoldFeed(Record):
+    inlet_xy: tuple[FiniteFloat, FiniteFloat]
+    gate_xy: tuple[FiniteFloat, FiniteFloat]
+    sprue_diameter_mm: Annotated[FiniteFloat, Field(gt=0, le=60)] = 5
+    runner_diameter_mm: Annotated[FiniteFloat, Field(gt=0, le=40)] = 3
+    gate_diameter_mm: Annotated[FiniteFloat, Field(gt=0, le=20)] = 1.5
+
+
+class MoldEquipment(Record):
+    series: Literal["M80-63", "M100-80", "M125-100", "custom"] = "M80-63"
+    custom_size_mm: tuple[Annotated[FiniteFloat, Field(gt=0, le=4000)], Annotated[FiniteFloat, Field(gt=0, le=4000)]] | None = None
+    plate_mm: Annotated[FiniteFloat, Field(gt=0, le=200)] = 6
+    guide_diameter_mm: Annotated[FiniteFloat, Field(gt=0, le=80)] = 3
+    running_clearance_mm: Annotated[FiniteFloat, Field(gt=0, le=2)] = .05
+    eject_stroke_mm: Annotated[FiniteFloat, Field(gt=0, le=500)] = 6
+    minimum_web_mm: Annotated[FiniteFloat, Field(gt=0, le=80)] = 1
+    ejectors: Annotated[list[EjectorPin], Field(min_length=1, max_length=16)]
+    circuits: Annotated[list[MoldPassage], Field(max_length=8)] = Field(default_factory=list)
+    feed: MoldFeed | None = None
+
+    @model_validator(mode="after")
+    def catalogue_size(self):
+        if (self.series == "custom") != (self.custom_size_mm is not None):
+            raise ValueError("自定义模架需要明确的宽度和深度。")
+        names = [item.id for item in [*self.ejectors, *self.circuits]]
+        if len(set(names)) != len(names):
+            raise ValueError("顶针和冷却回路的标识须各不相同。")
+        return self
+
+
 class MoldTooling(Record):
     kind: Literal["mold_tooling"]
     id: Identifier
@@ -867,6 +916,8 @@ class MoldTooling(Record):
     parting_offset: Dimension = 0
     parting_surface: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     stock_margin: Dimension
+    equipment: MoldEquipment | None = Field(default=None, exclude_if=lambda value: value is None)
+    equipment_member: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     minimum_draft_deg: Annotated[FiniteFloat, Field(ge=0, le=45)] = 1
     opening_mm: Dimension
     opening_samples: Annotated[int, Field(ge=3, le=21)] = 7
@@ -879,6 +930,8 @@ class MoldTooling(Record):
 
     @model_validator(mode="after")
     def side_action_limits(self):
+        if self.equipment_member and not self.equipment:
+            raise ValueError("按模架件号输出需要先定义模架。")
         slides = {item.id for item in self.side_pulls}
         if len(slides) != len(self.side_pulls):
             raise ValueError("Mold side pulls need distinct identifiers")

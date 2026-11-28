@@ -27,7 +27,7 @@ export type Annotation = Dimension | GeometricTolerance | (EdgeMark & { kind: "d
   | (Positioned & {kind:"manufacturing_projection"; source_mark:string});
 export type DrawingPage = { title: string; paper: "A4" | "A3";
   projection: "first_angle" | "third_angle"; scale: number | null; hidden_lines: boolean;
-  dimension_extents: boolean; include_bom?: boolean; include_frame_schedule?: boolean; views: View[]; notes: Note[]; annotations?: Annotation[] };
+  dimension_extents: boolean; include_bom?: boolean; include_frame_schedule?: boolean; include_tooling_bom?: boolean; views: View[]; notes: Note[]; annotations?: Annotation[] };
 export type Document = DrawingPage & { source: Source | null; additional_pages?: DrawingPage[] };
 export type Sheet = { width: number; height: number; scale_label: string;
   views: { id: string; kind: ViewKind; size: Point; scale?: number; projection_center_mm?: Point;

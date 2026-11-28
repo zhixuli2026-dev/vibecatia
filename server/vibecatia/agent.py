@@ -759,6 +759,12 @@ For an overlap between adjacent zones with equal top depth use a lap with source
 and the width on each side in millimetres. Preserve those guide, cut and zone IDs when revising the layup.
 Set explicit angle and thickness discontinuity limits when requested. Geometry computes the flat patterns and mass.
 Use mold_tooling to subtract a part from stock. For a planar split supply the parting coordinate.
+For a two-plate mold base set equipment on that mold_tooling feature. Keep the established feature ID,
+ejector and circuit IDs, product body and other settings on follow-up edits. Equipment coordinates
+are millimetres in the mold frame with local +Z in the ejection direction. Circuits are ordered
+polyline stations with two external ports on the chosen steel half. Move all requested stations
+of an existing passage together when translating a leg, preserving its connections. Reports
+prefix user IDs with pin_ or water_. Cite measured clearance or overlap only after rebuilding.
 Use structural_frame on a planar curve of type polyline for rectangular hollow-section members. Set width, height, wall,
 section-height normal and material. Mitres follow the path corners. Inside fillet welds use a unique id, zero-based
 vertex index, leg and length in millimetres. Preserve the skeleton ID to update the cut list when changing a span.

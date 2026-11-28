@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MoldEquipmentReport } from "./MoldEquipmentReport";
 import { ScanInspection } from "./ScanCylinderEditor";
 import type { FormEvent } from "react";
 import { Api, CadRequestError } from "./api";
@@ -917,7 +918,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           base_revision: revision, feature, operation, parameters: effectiveParameters,
           ...(operation.kind === "project" || feature.projections?.length ? { context: draft } : {}),
         })} apply={applySketch} cancel={() => setSketchEditing(null)} /> :
-      project && featureEditing ? <FeatureEditor document={draft} selection={selected} face={faceSelection?.reference}
+      project && featureEditing ? <FeatureEditor document={draft} selection={selected} face={faceSelection?.reference} measurements={measurements ?? undefined}
         recognized={typeof featureEditing === "object" ? measurements?.recognized_sheets?.[featureEditing.id] : undefined}
         scanReport={typeof featureEditing === "object" ? measurements?.scan_surfaces?.[featureEditing.id] : undefined}
         edge={edgeSelection?.reference} initialKind={featureEditing === "fillet" || featureEditing === "chamfer" || featureEditing === "draft" ?
@@ -1171,6 +1172,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           </section>}
           {mold && <section className="measurements" aria-label="模具分型结果">
             <h2>模具分型</h2>
+            {mold.equipment && <MoldEquipmentReport report={mold.equipment} locate={isPreview ? undefined : markFeature} revision={isPreview ? undefined : revision}/>}
             <dl>
               <div><dt>闭合分型线</dt><dd>{mold.parting_loops} 条 · {number.format(mold.parting_length_mm)} mm</dd></div>
               {mold.parting_surface && <div><dt>分型曲面</dt><dd>{mold.parting_surface} · {mold.parting_faces} 面 · {number.format(mold.parting_area_mm2)} mm²</dd></div>}

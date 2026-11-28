@@ -168,7 +168,7 @@ def _projected_occurrences(occurrences, view, origin, paper):
 
 
 def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), flat_profiles=None, source_revision=None,
-          threads=(), frames=None, drilled=None, frame_reports=None, manufacturing=None) -> dict:
+          threads=(), frames=None, drilled=None, frame_reports=None, manufacturing=None, tooling_rows=()) -> dict:
     width, height = spec.PAPER_SIZES[drawing.paper]
     if drawing.include_bom and len(bom) > (12 if drawing.paper == "A4" else 20):
         raise GeometryError("bom", "明细表超出当前图幅容量，请增大图幅或调整装配分组。")
@@ -188,6 +188,14 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
         if len(schedule_rows) > (12 if drawing.paper == "A4" else 20):
             raise GeometryError("frame_schedule", "下料与焊缝表超出图幅容量，请选择更大图幅或拆分框架。")
         reserve += 8 + 5 * len(schedule_rows)
+    if drawing.include_tooling_bom:
+        if not tooling_rows:
+            raise GeometryError("tooling_bom", "来源修订的输出没有模架组件。")
+        row_count = (len(tooling_rows) + 1) // 2
+        if row_count > (13 if drawing.paper == "A4" else 22):
+            raise GeometryError("tooling_bom", "模架明细超出图幅容量，请增大图幅或拆分输出。")
+        tooling_bottom = 33 + reserve
+        reserve += 9 + 5 * row_count
     sheet_box = (8, 32 + reserve, width - 8, height - 8)
     columns = max(2, (len(drawing.views) + 1) // 2)
     cell_width, cell_height = (sheet_box[2] - sheet_box[0]) / columns, (sheet_box[3] - sheet_box[1]) / 2
@@ -405,8 +413,24 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
             if role == "weld":
                 x = columns[-1]-5
                 lines.append(_line(layer, [(x-1,y), (x+3,y), (x,y+3), (x,y), (x+4,y)]))
+    if drawing.include_tooling_bom:
+        middle = width / 2
+        for index, row in enumerate(tooling_rows):
+            y = tooling_bottom + 5 * (row_count - index % row_count)
+            x = 8 if index < row_count else middle
+            label = f"{row['feature']} / {row['id']}   ×{row['quantity']}"
+            size = min(2.6, (middle - 14) / max(1, len(label)))
+            texts.append(_text(label, (x + 2, y - 3.8), size, "BOM"))
+        for step in range(row_count + 1):
+            y = tooling_bottom + 5 * step
+            lines.append(_line("BOM", [(8, y), (width - 8, y)]))
+        for x in (8, middle, width-8):
+            lines.append(_line("BOM", [(x, tooling_bottom), (x, tooling_bottom+5*row_count)]))
+        state = "存在干涉或余量不足" if any(row["status"]=="conflict" for row in tooling_rows) else "已通过模架检查"
+        texts.append(_text(f"模架明细  R{source_revision}  {state}", (10, tooling_bottom+5*row_count+1), 2.8, "BOM"))
     return {"width": width, "height": height, "scale": sheet_scale, "scale_label": _scale_label(sheet_scale),
             "views": summaries, "lines": lines, "texts": texts, **({"bom": bom} if drawing.include_bom else {}),
+            **({"tooling_bom": tooling_rows} if drawing.include_tooling_bom else {}),
             **({"annotations": annotations} if annotations else {}), **({"frame_schedule": frame_reports} if schedule_rows else {})}
 
 
@@ -521,10 +545,11 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         has_flat = any(view.kind == "flat_pattern" for page in layouts for view in page.views)
         has_bom = any(page.include_bom for page in layouts)
         has_schedule = any(page.include_frame_schedule for page in layouts)
+        has_tooling = any(page.include_tooling_bom for page in layouts)
         hole_callouts = any(view.hole_callouts for page in layouts for view in page.views)
         has_frames = any(view.kind in ("auxiliary", "stepped_section") for page in layouts for view in page.views)
         has_pmi = any(isinstance(mark, spec.ManufacturingProjection) for page in layouts for mark in page.annotations)
-        exported = ({}, {}) if has_bom or has_flat or hole_callouts or has_frames or has_schedule or has_pmi else None
+        exported = ({}, {}) if has_bom or has_flat or hole_callouts or has_frames or has_schedule or has_pmi or has_tooling else None
         shape, _, _, _, quantities = assemble(root, definitions, assets, exported=exported)
         quantities = work.quantities(quantities)
         bom = [{"item": number, "name": definitions[source][0], "revision": source.revision, "quantity": count}
@@ -557,11 +582,27 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         if has_schedule:
             frame_reports = {key: report for key, report in exported[0][drawing.source].engineering.get("structural_frames", {}).items()
                              if key in definitions[drawing.source][1].outputs}
+        tooling_rows = []
+        if has_tooling:
+            doc = definitions[drawing.source][1]
+            reports = exported[0][drawing.source].engineering.get("molds", {})
+            for feature in doc.features:
+                if feature.id not in doc.outputs or not (equipment := reports.get(feature.id, {}).get("equipment")):
+                    continue
+                for row in equipment["bom"]:
+                    member = feature.equipment_member
+                    if member and row["id"] != member:
+                        continue
+                    if not member and feature.output != "both" and not (
+                        row["id"] == feature.output or feature.output == "inserts" and row["id"].startswith("slide_")
+                    ):
+                        continue
+                    tooling_rows.append({**row, "feature":feature.id, "revision":drawing.source.revision, "status":equipment["status"]})
         pages = []
         for index, layout in enumerate(layouts, 1):
             try:
                 pages.append(sheet(shape, layout, definitions[drawing.source][0], bom, occurrences, flats, drawing.source.revision,
-                                   threads, frames, drilled, frame_reports, manufacturing))
+                                   threads, frames, drilled, frame_reports, manufacturing, tooling_rows))
             except (GeometryError, RuntimeError, ValueError) as error:
                 if len(layouts) == 1:
                     raise
@@ -569,7 +610,7 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         if output is not None:
             exporters = {"pdf": _pdf, "dxf": _dxf}
             exporters[format](pages, output)
-        summaries = [{key: page[key] for key in ("width", "height", "scale", "scale_label", "views", "bom", "annotations", "frame_schedule") if key in page}
+        summaries = [{key: page[key] for key in ("width", "height", "scale", "scale_label", "views", "bom", "annotations", "frame_schedule", "tooling_bom") if key in page}
                      for page in pages]
         preview = {**pages[0], **({"additional_pages": pages[1:]} if len(pages) > 1 else {})}
         summary = {**summaries[0], **({"additional_pages": summaries[1:]} if len(pages) > 1 else {})}

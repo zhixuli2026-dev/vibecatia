@@ -3336,6 +3336,114 @@ test("E65A makes two mold halves, checks opening travel, and finds reversed draf
   await expect(page.locator(".viewport-marks")).toContainText("拔模风险 -5°");
 });
 
+function ribbedHousing() {
+  return {features:[...plate(40,26,12).features,{id:"housing",kind:"shell",body:"solid",opening:"-Z",thickness:2},
+    {id:"web",kind:"rib",body:"housing",plane:"XY",offset:6,points:[[-12,0],[12,0]],thickness:4,height:4}],outputs:["web"]};
+}
+
+test("E84 machines a ribbed housing mold, locates a cooling interference and reissues the mold bill of materials",async({page,request})=>{
+  test.setTimeout(240_000);
+  const housing=ribbedHousing();
+  const {project,root}=await seed(request,"E84 壳体模架",{features:housing.features.slice(0,-1),outputs:["housing"]});
+  await open(page,project.id,"零件");
+  async function editFields(values:Record<string,number|string>) {
+    for(const [name,value] of Object.entries(values)) await label(page,name).fill(String(value));
+  }
+  await button(page,"更多特征").click();
+  await label(page,"特征类型").selectOption("rib");
+  await label(page,"筋基准").selectOption("plane");
+  await editFields({"基准偏移 mm":6,"端点 1 X mm":-12,"端点 2 X mm":12,"筋厚 mm":4,"筋高 mm":4});
+  await button(page,"应用特征").click();
+  await save(page,project.id,2);
+  await button(page,"更多特征").click();
+  await label(page,"特征类型").selectOption("mold_tooling");
+  await editFields({"分型面坐标 mm":11,"模具毛坯余量 mm":6,"开模行程 mm":18});
+  await label(page,"配置双板模架").check();
+  await button(page,"添加顶针").click();
+  await editFields({"顶针 1 件号":"left","顶针 1 中心 X mm":-6,"顶针 1 中心 Y mm":5,"顶针 1 直径 mm":3,
+    "顶针 2 件号":"rib","顶针 2 中心 X mm":6,"顶针 2 中心 Y mm":0,"顶针 2 直径 mm":2});
+  await button(page,"添加冷却水路").click();
+  await button(page,"插入水路站点").click();
+  await editFields({"水路 1 编号":"supply","水路 1 站点 1 X mm":-26,"水路 1 站点 1 Y mm":-8,"水路 1 站点 1 Z mm":-3,
+    "水路 1 站点 2 X mm":8,"水路 1 站点 2 Y mm":-8,"水路 1 站点 2 Z mm":-3,
+    "水路 1 站点 3 X mm":8,"水路 1 站点 3 Y mm":-19,"水路 1 站点 3 Z mm":-3});
+  await label(page,"配置浇注通路").check();
+  await editFields({"主浇道入口 X mm":-8,"主浇道入口 Y mm":-4,"浇口位置 X mm":0,"浇口位置 Y mm":-4});
+  await button(page,"应用特征").click();
+  const first=await save(page,project.id,3),id=first.document.outputs[0];
+  const report=first.measurements.molds[id].equipment;
+  expect(first.measurements.solid_count).toBe(13);
+  expect(report.status).toBe("clear");
+  expect([report.ejectors.pin_left.wall_mm,report.ejectors.pin_rib.wall_mm]).toEqual([2,6]);
+  expect(report.circuits.water_supply.pin_checks[0].axis_distance_mm).toBeCloseTo(13);
+  expect(report.circuits.water_supply.pin_checks[0].steel_web_mm).toBeCloseTo(9.95);
+  expect(report.circuits.water_supply.connected && report.feed.connected).toBe(true);
+  expect(report.min_opened_cavity_gap_mm).toBeGreaterThan(10);
+  async function shift(y:number,revision:number) {
+    await page.locator(".feature-list button").filter({has:page.getByText(id,{exact:true})}).click();
+    await button(page,"编辑特征").click();
+    await editFields({"水路 1 站点 1 Y mm":y,"水路 1 站点 2 Y mm":y});
+    await button(page,"应用特征").click();
+    return save(page,project.id,revision);
+  }
+  const bad=await shift(5,4);
+  expect(bad.measurements.molds[id].equipment.status).toBe("conflict");
+  await button(page,"定位 pin_left / water_supply").click();
+  await expect(page.locator(".viewport-marks")).toContainText("pin_left / water_supply");
+  await button(page,"工程图").click();
+  await label(page,"新图纸名称").fill("模具总图");
+  await button(page,"新建图纸").click();
+  await label(page,"图纸源模型").selectOption("part:"+project.id);
+  await label(page,"模架明细表").check();
+  const target=root+"/drawings/"+await label(page,"打开图纸").inputValue();
+  async function release(revision:number) {
+    await button(page,"保存图纸修订").click();
+    await expect(page.getByText("已保存 · 图纸修订 "+revision,{exact:true})).toBeVisible({timeout:40_000});
+    return data(request,target+"/revisions/"+revision+"/sheet");
+  }
+  const a=await release(1);
+  expect(a.tooling_bom).toHaveLength(13);
+  expect(a.tooling_bom.every((row:{status:string;revision:number})=>row.status==="conflict" && row.revision===4)).toBe(true);
+  await button(page,"零件").click();
+  const fixed=await shift(-8,5);
+  expect(fixed.measurements.molds[id].equipment).toEqual(report);
+  await button(page,"工程图").click();
+  await label(page,"打开图纸").selectOption(target.split("/").at(-1)!);
+  await button(page,"采用图纸来源新修订").click();
+  const b=await release(2);
+  expect(b.tooling_bom.map((row:{id:string})=>row.id)).toEqual(report.bom.map((row:{id:string})=>row.id));
+  expect(b.tooling_bom.every((row:{status:string;revision:number})=>row.status==="clear" && row.revision===5)).toBe(true);
+  expect((await data(request,target+"/revisions/1/sheet")).tooling_bom).toEqual(a.tooling_bom);
+  const download=page.waitForEvent("download");
+  await button(page,"下载图纸").click();
+  expect((await readFile((await (await download).path())!)).subarray(0,5).toString()).toBe("%PDF-");
+});
+
+test("E84B real conversation moves the interfering mold passage and preserves the other mold components",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const tool={id:"tool",kind:"mold_tooling",body:"web",stock_margin:6,parting_offset:11,opening_mm:18,
+    equipment:{series:"M80-63",ejectors:[{id:"left",center:[-6,5],diameter_mm:3},{id:"rib",center:[6,0],diameter_mm:2}],
+      circuits:[{id:"supply",half:"core",diameter_mm:3,points:[[-26,-8,-3],[8,-8,-3],[8,-19,-3]]}]}};
+  const {project,root}=await seed(request,"E84 模架对话",{features:[...ribbedHousing().features,tool],outputs:["tool"]});
+  await open(page,project.id,"零件");
+  await button(page,"设计对话").click();
+  async function message(s:string,n:number) {
+    await label(page,"校验通过后直接保存").check();
+    await label(page,"设计要求").fill(s);
+    await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:120_000});
+    return data(request,root+"/revisions/"+n);
+  }
+  const original=await data(request,root+"/revisions/1");
+  const bad=await message("把当前模架供水回路 supply 的第一、二个站点 Y 改为 5 mm，末站保持，保存并测量它和顶针的干涉。",2);
+  expect(bad.measurements.molds.tool.equipment.issues.some((issue:{first:string;second:string})=>issue.first==="pin_left" && issue.second==="water_supply")).toBe(true);
+  await expect(designTurns(page).last().getByRole("region",{name:"模架校核"})).toContainText("模架有冲突");
+  const fixed=await message("把刚才和顶针干涉的这段水路退回原来的 Y = -8 mm，保持另一端、顶针和模架规格，重新校核并保存。",3);
+  expect(fixed.document.features).toEqual(original.document.features);
+  await expect(designTurns(page).last().getByRole("region",{name:"模架校核"})).toContainText("模架校核通过");
+});
+
 test("E65E divides stock along a nonplanar parting surface and exports the two native halves", async ({ page, request }) => {
   test.setTimeout(150_000);
   const { project, root } = await seed(request, "E65E 自由曲面分型", {

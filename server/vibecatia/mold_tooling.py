@@ -11,6 +11,7 @@ from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_REVERSED
 from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec
 
+from . import mold_equipment
 from .mold_parting import PartingSurface
 from .mold_motion import continuous
 
@@ -148,7 +149,14 @@ def build(feature, source, dim, *, parting_source=None):
                  else getattr(bd.Axis, feature.axis).direction)
     bounds = body.bounding_box()
     padding = bd.Vector(stock_margin, stock_margin, stock_margin)
-    box = bd.Box(*(bounds.size + 2 * padding), align=(bd.Align.MIN,) * 3).translate(bounds.min - padding)
+    if feature.equipment:
+        frame = mold_equipment.tooling_frame(direction)
+        corners = [tuple(frame.to_local_coords(bd.Vector(p))) for p in product(*zip(bounds.min, bounds.max))]
+        low = bd.Vector(*(min(axis) for axis in zip(*corners))) - padding
+        high = bd.Vector(*(max(axis) for axis in zip(*corners))) + padding
+        box = frame.from_local_coords(bd.Solid.make_box(*(high-low)).translate(low))
+    else:
+        box = bd.Box(*(bounds.size + 2 * padding), align=(bd.Align.MIN,) * 3).translate(bounds.min - padding)
     if parting_source is not None:
         parting = PartingSurface(parting_source, direction, box)
         section_faces, outlines = parting.product_section(body)
@@ -199,6 +207,22 @@ def build(feature, source, dim, *, parting_source=None):
         report["parting_surface"] = feature.parting_surface
         report["parting_faces"] = len(section_faces)
         del report["parting_offset_mm"]
+    if feature.equipment:
+        members, detail = mold_equipment.build(feature.equipment, body, core, cavity, box, direction, travel)
+        report["equipment"] = detail
+        for pull, insert, _, _ in pending:
+            key = "slide_" + pull.id
+            insert.label = key
+            members[key] = insert
+            detail["bom"].append({"id":key, "quantity":1, "volume_mm3":insert.volume, "size_mm":tuple(insert.bounding_box().size)})
+        report.update(core_volume_mm3=members["core"].volume, cavity_volume_mm3=members["cavity"].volume)
+        if feature.equipment_member:
+            if feature.equipment_member not in members:
+                raise ValueError(f"模架中找不到选定件号 {feature.equipment_member}。")
+            return members[feature.equipment_member], report
+        if feature.output == "both":
+            return bd.Compound(children=list(members.values())), report
+        core, cavity = members["core"], members["cavity"]
     output = {"both": [core, cavity, *inserts], "core": [core], "cavity": [cavity], "inserts": inserts}[feature.output]
     return bd.Compound(children=[*output, *outlines]), report
 

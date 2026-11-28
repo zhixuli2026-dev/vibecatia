@@ -11,6 +11,8 @@ import { canSupplySolid, faceLabel, isSketch, kinds, nextFeatureId, sheetSurface
 import { SheetMetalDetails } from "./SheetMetalDetails";
 import type { AllowanceRow, SheetCut, SheetPanel } from "./SheetMetalDetails";
 import { MoldOpeningEditor } from "./MoldOpeningEditor";
+import { MoldEquipmentEditor, toolingBounds, type MoldEquipment } from "./MoldEquipmentEditor";
+import type { Measurements, Point3 } from "./api";
 import type { Stage } from "./MoldOpeningEditor";
 
 const axes = ["X", "Y", "Z"];
@@ -145,6 +147,7 @@ type Props = {
   selection: string;
   recognized?: RecognizedSheetReport;
   scanReport?: ScanSurfaceReport;
+  measurements?: Measurements;
   face?: PlanarFaceReference;
   edge?: EdgeReference;
   initialKind?: Kind;
@@ -153,7 +156,7 @@ type Props = {
   cancel: () => void;
 };
 
-export function FeatureEditor({ document, selection, recognized, scanReport, face, edge, initialKind, existing, apply, cancel }: Props) {
+export function FeatureEditor({ document, selection, recognized, scanReport, measurements, face, edge, initialKind, existing, apply, cancel }: Props) {
   const prior = existing ? document.features.slice(0, document.features.findIndex(item => item.id === existing.id)) : document.features;
   const sketches = prior.filter(isSketch).map(item => item.id);
   const allBodies = prior.filter(canSupplySolid).map(item => item.id);
@@ -505,6 +508,11 @@ export function FeatureEditor({ document, selection, recognized, scanReport, fac
           }}>添加角焊缝</button></>;
       }
       case "mold_tooling": {
+        const equipment = feature.equipment as MoldEquipment | undefined;
+        const opening = (feature.opening_direction ?? axes.map(axis=>axis===(feature.axis ?? "Z") ? 1 : 0)) as Point3;
+        const bounds = !existing && document.outputs.length===1 && document.outputs[0]===feature.body && measurements?.minimum ?
+          toolingBounds(measurements.minimum, measurements.size, Number(feature.stock_margin), opening) :
+          measurements?.molds?.[feature.id]?.equipment?.stock_bounds_mm;
         const pulls = (feature.side_pulls ?? []) as SidePull[];
         const surfaces = prior.filter(item => [...sheetSurfaceKinds, "step_import", "iges_import"].includes(item.kind)).map(item => item.id);
         const sideOptions = sides.filter(side => feature.opening_direction || side[1] !== (feature.axis ?? "Z"));
@@ -533,12 +541,19 @@ export function FeatureEditor({ document, selection, recognized, scanReport, fac
         {dimension("stock_margin", "模具毛坯余量 mm", 4)}
         {dimension("opening_mm", "开模行程 mm", 12)}
         {positiveCount("opening_samples", "开模样点数", 5)}
+        <MoldEquipmentEditor equipment={equipment} bounds={bounds} change={value=>{
+          change("equipment",value);
+          if(!value) change("equipment_member",undefined);
+        }}/>
         <label>最小拔模角 °<input aria-label="最小拔模角 °" type="number" min={0} max={45} step="any" required
           value={Number(feature.minimum_draft_deg ?? 1)} onChange={event => change("minimum_draft_deg", event.target.valueAsNumber || 0)} /></label>
         <label>输出模具<select aria-label="输出模具" value={String(feature.output ?? "both")} onChange={event => change("output", event.target.value)}>
-          <option value="both">凸模与凹模</option><option value="core">仅凸模</option><option value="cavity">仅凹模</option>
+          <option value="both">{equipment ? "完整模架" : "凸模与凹模"}</option><option value="core">仅凸模</option><option value="cavity">仅凹模</option>
           {!!pulls.length && <option value="inserts">仅侧抽芯</option>}
         </select></label>
+        {equipment && <label>单独导出模架件<select value={String(feature.equipment_member ?? "")} onChange={event=>change("equipment_member",event.target.value || undefined)}>
+          <option value="">按输出模具设置</option>{choices(["core","cavity","top_clamp","lower_clamp","left_rail","right_rail","retainer",
+            ...[1,2,3,4].map(i=>"guide_"+i),...equipment.ejectors.map(pin=>"pin_"+pin.id),...pulls.map(pull=>"slide_"+pull.id)])}</select></label>}
         {pulls.map((item, index) => {
           const label = `侧抽芯 ${index + 1}`;
           return <fieldset key={item.id}><legend>{label}</legend>
