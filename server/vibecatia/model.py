@@ -1006,6 +1006,33 @@ class MoldTooling(Record):
         return self
 
 
+class RollDimensions(Record):
+    kind: Literal["dimensions"]
+    inner_radius: Dimension
+    sweep_angle: Dimension
+    start_angle: Dimension = 0
+    plane: PlaneName = "XY"
+    center: Position = (0, 0, 0)
+
+
+class RollEdge(Record):
+    kind: Literal["edge"]
+    source: Identifier | EdgeReference
+    position: Literal["inner", "middle", "outer"] = "inner"
+
+
+class RolledWall(Record):
+    kind: Literal["rolled_wall"]
+    id: Identifier
+    profile: Annotated[RollDimensions | RollEdge, Field(discriminator="kind")]
+    width: Dimension
+    thickness: Dimension
+    k_factor: Dimension = 0.4
+    seam_angle: Dimension | None = Field(default=None, exclude_if=lambda v: v is None)
+    reverse_width: bool = False
+    unfolded: bool = False
+
+
 class SheetBend(Record):
     radius: Dimension
     angle: Dimension
@@ -2003,7 +2030,7 @@ SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, S
 
 Feature = Annotated[
     LayoutView | Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
-    | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray
+    | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray | RolledWall
     | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | ScanFreeform | SubdivisionCage | BranchedCage | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
     | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
@@ -2047,6 +2074,9 @@ def references(feature: Feature) -> tuple[str, ...]:
         return (feature.body, feature.parting_surface) if feature.parting_surface else (feature.body,)
     if isinstance(feature, StructuralFrame):
         return (feature.skeleton,)
+    if isinstance(feature, RolledWall) and isinstance(feature.profile, RollEdge):
+        source = feature.profile.source
+        return (source if isinstance(source, str) else source.source,)
     if isinstance(feature, RecognizedSheet):
         return (feature.source,)
     if isinstance(feature, ScanFreeform):

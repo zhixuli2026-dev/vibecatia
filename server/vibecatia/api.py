@@ -27,7 +27,7 @@ from pydantic import Field, FiniteFloat, StringConstraints, ValidationError
 from redis.exceptions import RedisError
 
 from . import (agent, analysis_api, assembly_agent, assembly_api, change_branches, conversation, document_exports, drafts,
-               drawing_agent, drawing_api, engineering_releases, feature_templates, inspection_model, knowledge, model,
+               drawing_agent, drawing_api, drawing_model, engineering_releases, feature_templates, inspection_model, knowledge, model,
                package_api, preview_api, publication_links, release_groups, standard_parts, enterprise_catalog)
 from .artifacts import ArtifactStore, MEDIA_TYPES
 from .conversation_store import ConversationStore
@@ -757,6 +757,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             command_id=request.command_id,
         ), proposal_id=proposal_id)
 
+    def whole_document_formats(kind, formats, measurements):
+        if kind != "part" or "dxf" not in formats:
+            return list(dict.fromkeys(formats))
+        measured = measurements or {}
+        if not drawing_model.flat_profiles(measured.get("sheet_metal", {}), measured.get("coupled_blends", {}),
+                                           measured.get("developed_faces")):
+            raise agent.InvalidPlan("这个零件修订没有可交付的下料轮廓。请生成钣金或可展面展开，工程图 DXF 则应交付图纸修订。")
+        # Flat DXFs are feature-scoped. Each pattern has its own revision-pinned download.
+        return list(dict.fromkeys(f for f in formats if f != "dxf"))
+
     def validate_plan(owner, project_id: UUID, draft: agent.Draft, plan: agent.Plan, expected_size=None, *, request=None):
         def measured(document):
             if plan.inspections:
@@ -769,6 +779,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      **geometry_request(project_id, document, evaluate_surface_continuity, check)}
                     for check in plan.surface_checks
                 ]
+            whole_document_formats("part", plan.delivery_formats, result)
             if "stl" in plan.delivery_formats and not result["solid_count"]:
                 raise agent.InvalidPlan("STL 交付需要实体。可以使用 STEP 或 IGES 交付线框和曲面。")
             return result
@@ -1009,7 +1020,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "action": plan["action"], "message": plan["message"], "base_revision": proposal["base_revision"],
             "measurements": measured, "candidates": candidates, "destination": destination,
-            "formats": list(dict.fromkeys(formats)), "basis": plan.get("basis", []),
+            "formats": whole_document_formats(destination["kind"], formats, measured), "basis": plan.get("basis", []),
             **({"geometry_moves": geometry_moves} if geometry_moves else {}),
             **({"cage_edits": cage_edits} if cage_edits else {}),
             **({"confirmation_note": plan["confirmation_note"]} if plan.get("confirmation_note") else {}),
@@ -1341,7 +1352,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 formats = initial.delivery_formats
                 if initial.target.kind == "drawing":
                     formats = [*formats, *document_exports.mentioned_drawing_formats(turn["prompt"])]
-                result["formats"] = list(dict.fromkeys([*result["formats"], *formats]))
+                result["formats"] = whole_document_formats(initial.target.kind, [*result["formats"], *formats], result.get("measurements"))
             return {**result, "basis": result["basis"] or basis}
         if initial.targets:
             options = []

@@ -696,12 +696,14 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
               {result?.measurements?.contact && current?.project_id && result.destination &&
                 <ContactResult result={result.measurements.contact} api={api}
                   endpoint={documentPath(current.project_id, result.destination)} />}
-              {result?.destination?.kind === "part" && Object.entries(developedPatterns(result.measurements)).map(([id, profile]) => {
-                const revision = result.commit?.revision ?? (result.action === "inspect" ? result.base_revision : undefined);
+              {result?.destination?.kind === "part" && Object.entries({...result.measurements?.sheet_metal, ...developedPatterns(result.measurements)}).map(([id, profile]) => {
+                const developed = "cut_area_mm2" in profile;
+                const revision = result.commit?.revision ?? (result.action === "inspect" || result.action === "deliver" ? result.base_revision : undefined);
                 return <section key={id} aria-label={id + " 展开下料"}>
-                  <p>{id} · 下料面积 {formatNumber.format(profile.cut_area_mm2)} mm² · 轮廓公差 {profile.tolerance_mm} mm{"inner_contours" in profile && ` · ${profile.inner_contours.length} 个内轮廓`}</p>
+                  {developed ? <p>{id} · 下料面积 {formatNumber.format(profile.cut_area_mm2)} mm² · 轮廓公差 {profile.tolerance_mm} mm{"inner_contours" in profile && ` · ${profile.inner_contours.length} 个内轮廓`}</p> :
+                    <p>{id} · 下料外形 {formatNumber.format(profile.length)} × {formatNumber.format(profile.width)} mm{profile.roll && ` · 卷壁中性层半径 ${formatNumber.format(profile.roll.neutral_radius_mm)} mm`}</p>}
                   {revision && <button type="button" disabled={busy} onClick={() => void run(() =>
-                    api.download(`/projects/${result.destination!.id}/revisions/${revision}/developable/${id}/flat.dxf`, `${id}-r${revision}.dxf`))}>
+                    api.download(`/projects/${result.destination!.id}/revisions/${revision}/${developed ? "developable" : "sheet-metal"}/${id}/flat.dxf`, `${id}-r${revision}.dxf`))}>
                     下载 {id} 展开 DXF</button>}
                 </section>;
               })}

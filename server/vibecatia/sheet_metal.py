@@ -381,6 +381,13 @@ def export_flat(profile: dict, path):
         drawing.layers.new("RULINGS", dxfattribs={"linetype": "DASHED"})
         for start, end in rulings:
             canvas.add_line(start, end, dxfattribs={"layer": "RULINGS"})
+    if roll := profile.get("roll"):
+        drawing.appids.new("VIBECATIA")
+        perimeter.set_xdata("VIBECATIA", [
+            (1000, "rolled_wall"), (1040, roll["inner_radius_mm"]), (1040, roll["neutral_radius_mm"]),
+            (1040, roll["sweep_deg"]), (1040, roll["seam_deg"]),
+            (1010, roll["seam_line_mm"][0]), (1010, roll["seam_line_mm"][1]), (1010, roll["flat_direction"]),
+        ])
     if material := profile.get("forming_material"):
         drawing.layers.new("GRAIN", dxfattribs={"linetype": "Continuous"})
         drawing.appids.new("VIBECATIA")

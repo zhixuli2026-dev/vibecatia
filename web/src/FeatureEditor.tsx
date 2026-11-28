@@ -9,6 +9,7 @@ import type { DatumAxisReference, DatumPlaneReference, Dimension, Document, Edge
 import { DatumAxisSelect, DatumPlaneSelect, datumPlanes } from "./DatumSelection";
 import type { Axis } from "./DatumSelection";
 import { canSupplySolid, faceLabel, isSketch, kinds, nextFeatureId, sheetSurfaceKinds, supportLabel } from "./model";
+import { RolledWallEditor, rollDimensions } from "./RolledWallEditor";
 import { SheetMetalDetails } from "./SheetMetalDetails";
 import type { AllowanceRow, SheetCut, SheetPanel } from "./SheetMetalDetails";
 import { MoldOpeningEditor } from "./MoldOpeningEditor";
@@ -20,7 +21,7 @@ const axes = ["X", "Y", "Z"];
 const planes = ["XY", "XZ", "YZ"];
 const sides = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
 const types = ["extrude", "revolve", "loft", "sweep", "holes", "boolean", "transform", "mirror",
-  "fillet", "chamfer", "shell", "pocket", "groove", "rib", "draft", "rectangular_pattern", "circular_pattern", "sheet_metal", "sheet_tray",
+  "fillet", "chamfer", "shell", "pocket", "groove", "rib", "draft", "rectangular_pattern", "circular_pattern", "sheet_metal", "sheet_tray", "rolled_wall",
   "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet", "scan_cylinder", "scan_freeform", "subdivision_cage", "branched_cage"] as const;
 type Kind = typeof types[number];
 type Vector = [Dimension, Dimension, Dimension];
@@ -104,6 +105,7 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
     case "branched_cage": return {...common,...threePortHandle,crease_edges:[],semi_sharp_edges:[]};
     case "rectangular_pattern": return { ...common, source: body, directions: [{ axis: "X", count: 2, spacing: 100 }], merge: false };
     case "circular_pattern": return { ...common, source: body, axis: "Z", origin: [0, 0, 0], count: 4, angle: 360, merge: false };
+    case "rolled_wall": return {...common, profile:edge ? {kind:"edge",source:edge,position:"inner"} : rollDimensions(), width:30,thickness:2,k_factor:.4};
     case "sheet_metal": return { ...common, width: 40, thickness: 2, k_factor: 0.4,
       panels: [{ id: "base", length: 60, bend: { angle: 90, radius: 3 } }, { id: "flange", length: 25 }], holes: [] };
     case "sheet_tray": return { ...common, length: 60, width: 40, thickness: 2, k_factor: 0.4,
@@ -115,6 +117,11 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
 
 function replaceOutputs(document: Document, feature: Feature) {
   const consumed = new Set([feature.source, feature.body, feature.base, feature.tool, feature.sketch, feature.skeleton]);
+  if (feature.kind === "rolled_wall") {
+    const source=(feature.profile as {source?:string|EdgeReference}).source;
+    const id=typeof source === "string" ? source : source?.source;
+    if (id && document.features.some(f=>f.id===id && isSketch(f))) consumed.add(id);
+  }
   if (feature.kind === "scan_cylinder" || feature.kind === "scan_freeform") {
     for (const scan of [...feature.scans as {source:string}[], ...(feature.check_scans ?? []) as {source:string}[]]) consumed.add(scan.source);
   }
@@ -178,7 +185,7 @@ export function FeatureEditor({ document, selection, recognized, scanReport, cag
     if (type === "recognized_sheet") return prior.some(item => item.kind === "step_import");
     if (type === "scan_cylinder") return prior.some(item => item.kind === "xyz_import");
     if (type === "scan_freeform") return prior.filter(item => item.kind === "xyz_import").length >= 2;
-    if (type === "sheet_metal" || type === "sheet_tray" || type === "subdivision_cage" || type === "branched_cage") return true;
+    if (type === "rolled_wall" || type === "sheet_metal" || type === "sheet_tray" || type === "subdivision_cage" || type === "branched_cage") return true;
     if (type === "sheet_emboss") return trayBodies.length > 0;
     if (type === "loft") return sketches.length >= 2;
     if (type === "pocket" || type === "groove") return sketches.length > 0 && operands.length > 0;
@@ -691,6 +698,7 @@ export function FeatureEditor({ document, selection, recognized, scanReport, cag
             <p>应用并预览识别结果，再编辑此特征可选择局部展开的折弯和加工板段。</p>}
         </>;
       }
+      case "rolled_wall": return <RolledWallEditor feature={feature} prior={prior} picked={edge} update={setFeature} quantity={qty}/>;
       case "sheet_metal": {
         const panels = feature.panels as SheetPanel[];
         const holes = (feature.holes as SheetHole[] | undefined) ?? [];

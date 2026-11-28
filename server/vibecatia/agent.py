@@ -302,9 +302,12 @@ class Plan(model.Record):
                 raise ValueError("Only a change, inspection, delivery or single-document delegation can specify formats")
             if self.action == "delegate" and self.target is None:
                 raise ValueError("Choose one delivery target before specifying formats")
-            drawing = self.target is not None and self.target.kind == "drawing"
-            if any((item in ("pdf", "dxf")) != drawing for item in self.delivery_formats):
-                raise ValueError("PDF/DXF requires a single drawing destination. For a new sheet of a saved "
+            kind = self.target.kind if self.target else "part"
+            allowed = {"pdf", "dxf"} if kind == "drawing" else {"step", "iges", "stl", "glb"}
+            if kind == "part":
+                allowed.add("dxf")
+            if set(self.delivery_formats) - allowed:
+                raise ValueError("PDF and drawing DXF require a drawing destination. Part DXF requires a cutting pattern. For a new sheet of a saved "
                                  "assembly or part, return action=delegate with target.kind=drawing, target.name "
                                  "set to the requested sheet name, and the source revision in target.instruction. "
                                  "Use CAD formats for a part or assembly destination.")
@@ -1233,8 +1236,9 @@ For a rectangular tray with independent flanges, sheet_tray lists each side, tan
 and end setbacks. The K factor or bend allowance table is shared with sheet_metal.
 In conversation only, use delivery_formats with a design change to offer downloads after confirmation. Use action
 deliver with no commands to prepare a saved model for download. Include only requested supported formats.
-A cutting DXF from the boundary of an unfolded developable part is delivered directly by the part feature.
-Use a part change with developable.flat_tolerance_mm or inspect its existing pattern, omitting delivery_formats.
+For a native rolled wall, sheet metal or developable cutting pattern, deliver its flat DXF directly from the part.
+When requesting STEP and a cutting DXF together include step and dxf in delivery_formats. A developable surface
+needs a measured flat pattern (e.g. developable.flat_tolerance_mm). For a native rolled_wall its pattern is automatic.
 If a single delegated drawing needs a file after it is saved, use delivery_formats with pdf and/or dxf, and keep
 the requested format in the target instruction. For a delegated part or assembly use the requested CAD format.
 For example, a request to create a two-page drawing of a saved assembly and deliver a PDF edits one drawing:
@@ -1330,6 +1334,14 @@ For a mirror about a plane parallel to YZ at position X=60, use a mirror feature
 and keep_original true when both bodies are wanted. Use support only when referring to an existing datum or selected plane.
 Use a selected exact edge reference when including associated sketch projections. Preserve the projected
 entity identifier and distinct point identifiers. Use construction geometry for references outside the solid profile.
+For a rolled sheet wall, tube or arc-shaped sheet with a neutral-fibre cutting pattern use rolled_wall.
+For a radius and signed sweep in degrees use profile {kind:"dimensions",inner_radius,sweep_angle,start_angle,plane,center}.
+To follow a sketch circle, circular arc or a picked circular edge use profile {kind:"edge",source,position}. Copy
+the exact selected edge reference into source when given; position is inner, middle or outer on the thickness.
+Use width for axial length, thickness and k_factor. For a complete circle explicitly specify seam_angle in degrees
+from the start along the profile, asking which generator to open if unspecified. For an open arc omit seam_angle.
+Set unfolded true for a flat solid or false to refold. During follow-up edits retain the existing feature ID,
+selected profile, seam and outputs. Its neutral-length DXF is available with either shaping state.
 For constant-width folded sheet, use "sheet_metal" with tangent-to-tangent panel lengths, signed bend angles,
 inside radii and K factor or an exact allowance_table. An allowance entry matches thickness, inside radius,
 and the absolute angle. Place holes, rectangles and slots in the straight portion of the chosen panel.

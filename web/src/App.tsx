@@ -1211,6 +1211,8 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           </section>}
           {flat && <section className="measurements" aria-label="钣金展开">
             <h2>钣金展开</h2>
+            {flat.roll && <><p>卷壁内半径 {number.format(flat.roll.inner_radius_mm)} mm · 中性层半径 {number.format(flat.roll.neutral_radius_mm)} mm</p>
+              <button onClick={()=>{setShowFlat(false);markFeature(flat.roll!.seam_line_mm[0],"卷壁展开起点",[flat.roll!.seam_line_mm]);}}>定位展开起边</button></>}
             {measurements?.recognized_sheets?.[selected] && <p>识别板段 {measurements.recognized_sheets[selected].panels.length} ·
               板厚 {number.format(flat.thickness)} mm · 体积差 {number.format(measurements.recognized_sheets[selected].difference_mm3)} mm³</p>}
             <dl><div><dt>展开外形</dt><dd>{number.format(flat.length)} × {number.format(flat.width)} mm</dd></div>
@@ -1223,7 +1225,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
               }}>{showFlat ? "查看折叠模型" : "查看展开图"}</button>
               {!branchMode && revision > 0 && committedMeasurements?.sheet_metal?.[selected] && <button disabled={isLoading} onClick={() => void run(
                 () => api.download(basePath() + `/revisions/${revision}/sheet-metal/${selected}/flat.dxf`, `${selected}-r${revision}.dxf`),
-              )}>下载展开 DXF</button>}
+              )}>{dirty || isPreview ? `下载修订 ${revision} 的展开 DXF` : "下载展开 DXF"}</button>}
             </div>
           </section>}
           {laminate && <section className="measurements" aria-label="复材铺层结果">

@@ -23,6 +23,30 @@ def client():
         yield session
 
 
+def test_part_delivery_validates_actual_cutting_patterns_before_offering_dxf(client):
+    class Planner:
+        def generate(self, *args, **kwargs):
+            return agent.Plan(action="deliver", message="交付成形 STEP 和下料 DXF", delivery_formats=["step","dxf"])
+
+    client.app.state.settings = replace(client.app.state.settings, model_service=Planner())
+    auth = {"Authorization":"Bearer "+"a"*40}
+    project = client.post("/api/projects",headers=auth,json={"name":"卷壁交付"}).json()
+    root = "/api/projects/"+project["id"]
+    ready = {"features":[{"id":"roll","kind":"rolled_wall","width":30,"thickness":2,
+                          "profile":{"kind":"dimensions","inner_radius":20,"sweep_angle":270}}],"outputs":["roll"]}
+    for n,document in enumerate((plate(),ready),start=1):
+        saved = client.post(root+"/revisions",headers=auth,json={
+            "base_revision":n-1,"command_id":str(uuid4()),"document":document})
+        assert saved.status_code == 201, saved.text
+        proposed = client.post(root+"/agent/proposals",headers=auth,json={"base_revision":n,"prompt":"交付 STEP 和下料 DXF"})
+        if n==1:
+            assert proposed.status_code==422 and "没有可交付的下料轮廓" in proposed.text
+        else:
+            assert proposed.is_success, proposed.text
+            assert proposed.json()["measurements"]["sheet_metal"]["roll"]["length"] == pytest.approx(98.017690792)
+            assert client.get(root+"/revisions/2/sheet-metal/roll/flat.dxf",headers=auth).is_success
+
+
 def test_agent_comparison_measures_and_saves_only_the_chosen_alternative(client):
     class Model:
         def generate(self, *args, **kwargs):

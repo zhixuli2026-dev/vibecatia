@@ -304,6 +304,8 @@ export type RecognizedSheetReport = { width_mm: number; thickness_mm: number; di
   panels: { id: string; length: number; bend?: { angle: number; radius: number } }[]; open_bends: string[] };
 export type FlatPattern = {
   length: number; width: number; thickness: number; k_factor: number;
+  roll?: {inner_radius_mm:number;outer_radius_mm:number;neutral_radius_mm:number;sweep_deg:number;seam_deg:number;closed:boolean;
+    unfolded:boolean;center_mm:Point3;axis:Point3;seam_line_mm:[Point3,Point3];flat_direction:Point3};
   allowance_method?: "table";
   outline?: [number, number][];
   bends: { id: string; x: number; angle: number; radius: number; allowance: number; direction: "up" | "down";

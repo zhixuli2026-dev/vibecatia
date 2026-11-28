@@ -576,6 +576,9 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
             elif isinstance(feature, model.BranchedCage):
                 from . import branched_cage
                 shape, branched_cages[feature.id] = branched_cage.rebuild(feature)
+            elif isinstance(feature, model.RolledWall):
+                from .rolled_wall import build_rolled_wall
+                shape, flat_profiles[feature.id] = build_rolled_wall(feature, shapes, dim)
             elif isinstance(feature, model.SheetMetal):
                 shape, flat_profiles[feature.id] = sheet_metal.rebuild(feature, dim)
             elif isinstance(feature, model.RecognizedSheet):

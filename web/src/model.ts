@@ -12,7 +12,7 @@ export const kinds: Record<string, string> = {
   loft: "放样", sweep: "扫掠", shell: "抽壳", mirror: "镜像",
   pocket: "拉伸切除", groove: "旋转切除", rib: "直线加强筋", draft: "拔模",
   rectangular_pattern: "矩形阵列", circular_pattern: "圆周阵列",
-  sheet_metal: "钣金", sheet_tray: "多边法兰钣金", sheet_emboss: "钣金压凸",
+  rolled_wall: "钣金卷壁", sheet_metal: "钣金", sheet_tray: "多边法兰钣金", sheet_emboss: "钣金压凸",
   mold_tooling: "模具分型与开模检查",
   structural_frame: "矩形型材框架",
   recognized_sheet: "识别折弯板",
