@@ -53,7 +53,11 @@ def _detail(view, parent, origin, projected):
 def _developed(profile):
     length, width = profile["length"], profile["width"]
     boundary = profile.get("outline", [(0, 0), (length, 0), (length, width), (0, width)])
-    outline = bd.Wire.make_polygon([(x, y, 0) for x, y in boundary])
+    if bulges := profile.get("outline_bulges"):
+        from .conical_hopper import sector_wire
+        outline = sector_wire(boundary, bulges)
+    else:
+        outline = bd.Wire.make_polygon([(x, y, 0) for x, y in boundary])
     holes = [bd.Edge.make_circle(hole["diameter"] / 2, bd.Plane(origin=(hole["x"], hole["y"], 0))) for hole in profile["holes"]]
     cutouts = [edge for cut in profile.get("cutouts", ()) for edge in sheet_cutouts.opening_face(cut).edges()]
     trim_edges = [edge for loop in profile.get("inner_contours", ())

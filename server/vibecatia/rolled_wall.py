@@ -24,18 +24,23 @@ def _profile(section, shapes, thickness, dim):
             dim(section.inner_radius),
             dim(section.sweep_angle, ANGLE),
         )
-    source = section.source
+    center, axis, radial, radius, sweep = circular_profile(section.source, shapes)
+    offset = {"inner": 0, "middle": 0.5, "outer": 1}[section.position]
+    return center, axis, radial, radius - offset * thickness, sweep
+
+
+def circular_profile(source, shapes):
     if isinstance(source, str):
         circles = [
             e for e in shapes[source].edges() if e.geom_type == bd.GeomType.CIRCLE
         ]
         if len(circles) != 1:
-            raise ValueError("卷壁轮廓需要唯一的圆或圆弧，请在三维模型中选择具体圆边。")
+            raise ValueError("轮廓需要唯一的圆或圆弧，请在三维模型中选择具体圆边。")
         edge = circles[0]
     else:
         edge = resolve_edge(shapes[source.source], source)
     if edge.geom_type != bd.GeomType.CIRCLE:
-        raise ValueError("卷壁选边必须是精确的圆弧或圆。")
+        raise ValueError("选边必须是精确的圆弧或圆。")
     curve = edge.geom_adaptor()
     circle = curve.Circle()
     center = bd.Vector(circle.Location())
@@ -44,13 +49,12 @@ def _profile(section, shapes, thickness, dim):
     radial = (
         bd.Vector(curve.Value(lo if edge.is_forward else hi)) - center
     ).normalized()
-    offset = {"inner": 0, "middle": 0.5, "outer": 1}[section.position]
     sweep = 360.0 if edge.is_closed else degrees(hi - lo)
     return (
         center,
         axis,
         radial,
-        circle.Radius() - offset * thickness,
+        circle.Radius(),
         sweep if edge.is_forward else -sweep,
     )
 

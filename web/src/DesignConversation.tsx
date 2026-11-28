@@ -74,10 +74,18 @@ type Turn = {
 type ThreadInfo = { id: string; title: string; project_id: string | null };
 type Attachment = { id: string; part_id: string; revision: number; asset_id: string; name: string; format: "step" | "iges" | "dxf" | "xyz" };
 type Thread = ThreadInfo & { turns: Turn[]; attachments?: Attachment[] };
-type View = { bytes?: ArrayBuffer; sheet?: Sheet; revision?: Revision; caption: string; proposal?: string;
+type SelectionMark = {id:string;position:Point3;text:string};
+function savedMarks(items:{kind:string;point_mm?:Point3;coordinates?:Point3}[]):SelectionMark[]{
+  return items.flatMap((item,index)=>{
+    const point=item.point_mm??item.coordinates;
+    const title=selectionLabels[item.kind as Selection["kind"]];
+    return point && title ? [{id:String(index+1),position:point,text:title+" "+(index+1)}] : [];
+  });
+}
+type View = { referenceMarks?:SelectionMark[]; bytes?: ArrayBuffer; sheet?: Sheet; revision?: Revision; caption: string; proposal?: string;
   destination?: DesignDestination; savedNumber?: number; componentNames?: Record<string, string>; inspectionPreview?: boolean;
   occurrences?: { path: string[]; names: string[] }[]; referenceHighlights?: string[] };
-type ReferenceView = { number: number; points: Point3[]; highlights: string[]; dimensions?: DimensionPick[] };
+type ReferenceView = { number: number; marks: SelectionMark[]; highlights: string[]; dimensions?: DimensionPick[] };
 const states = { queued: "已排队", running: "正在规划设计", ready: "已完成", failed: "无法完成",
   cancelled: "已取消", superseded: "已由更新的要求接替" };
 const continuity = { g0: "G0 位置连续", g1: "G1 切向连续", g2: "G2 曲率连续", g3: "G3 曲率变化率连续", disconnected: "未找到匹配接缝" };
@@ -351,8 +359,8 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         next = { bytes, revision };
       }
       if (viewGeneration.current === ticket) {
-        if (reference) setGuides(reference.points.flatMap(marker));
-        setView({ ...next, destination, caption, savedNumber, inspectionPreview: !!reference, referenceHighlights: reference?.highlights });
+        if (reference) setGuides(reference.marks.flatMap(item=>marker(item.position)));
+        setView({ ...next, destination, caption, savedNumber, inspectionPreview: !!reference, referenceMarks:reference?.marks, referenceHighlights: reference?.highlights });
       }
     } catch (failure) {
       if (viewGeneration.current === ticket) setError(message(failure));
@@ -607,19 +615,19 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     if (!projectId || !context) return;
     const target: DesignDestination | undefined = part ? { kind: "part", id: part.project_id, name: "" }
       : assembly ? { kind: "assembly", id: assembly.id, name: "" } : undefined;
-    const points = context.selections.flatMap(item => item.point_mm ? [item.point_mm] : item.coordinates ? [item.coordinates] : []);
+    const marks = savedMarks(context.selections);
     const highlights = context.selections.flatMap(item => item.kind === "feature" && item.source ? [item.source]
       : item.kind === "component" && item.path?.length ? [item.path[0]] : []);
-    void showSaved(projectId, target, { number: context.revision, points, highlights });
+    void showSaved(projectId, target, { number: context.revision, marks, highlights });
   }
 
   function revisitPin(pin: DocumentPin) {
     if (!projectId) return;
-    const points = pin.selections.flatMap(pick => pick.point_mm ? [pick.point_mm] : pick.coordinates ? [pick.coordinates] : []);
+    const marks = savedMarks(pin.selections);
     const highlights = pin.selections.flatMap(pick => pick.kind === "feature" && pick.source ? [pick.source]
       : pick.kind === "component" && pick.path?.length ? [pick.path[0]] : []);
     const dimensions = pin.picks.filter((pick): pick is DimensionPick => pick.kind === "dimension");
-    void showSaved(projectId, pin, { number: pin.revision, points, highlights, dimensions });
+    void showSaved(projectId, pin, { number: pin.revision, marks, highlights, dimensions });
   }
 
   function toggleDimension(annotation: string) {
@@ -630,6 +638,9 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
 
   const names = useMemo(() => Object.fromEntries((view?.revision?.document.features ?? [])
     .map(feature => [feature.id, feature.id])), [view?.revision]);
+  const referenceMarks = picks.flatMap((item,index) => "point" in item ? [{
+    id:String(index+1),position:item.point,text:selectionLabels[item.kind]+" "+(index+1)
+  }]:[]);
   const selectedObjects = picks.flatMap(item => item.kind === "feature" || item.kind === "component" ? [item.source] : []);
   const controlGuides = useMemo(() => Object.entries(view?.revision?.measurements?.branched_cages ?? {}).flatMap(
     ([source,cage]) => cage.control_edges.map((vertices,i) => ({source, vertices, line:cage.cage_lines[i]}))
@@ -674,7 +685,8 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
             </div>}
             {context && !turn.context.references && <div className="conversation-chips" aria-label="随消息发送的选区">
               <span>修订 {context.revision}</span>
-              {context.selections.map((item, index) => <span key={index}>
+              {context.selections.map((item, index) => <span key={index} title={(item.point_mm??item.coordinates)?.map(v=>formatNumber.format(v)).join(" / ")}>
+                {context.selections.length>1 && `第 ${index+1} 项 · `}
                 {selectionLabels[item.kind]} {item.names?.join(" / ") ?? item.name ?? item.reference?.source ?? item.source} {item.vertices?.join("–") ?? item.reference?.side}
                 {item.surface && " · " + surfaceTypeName(item.surface.type)}
               </span>)}
@@ -701,6 +713,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
                 const revision = result.commit?.revision ?? (result.action === "inspect" || result.action === "deliver" ? result.base_revision : undefined);
                 return <section key={id} aria-label={id + " 展开下料"}>
                   {developed ? <p>{id} · 下料面积 {formatNumber.format(profile.cut_area_mm2)} mm² · 轮廓公差 {profile.tolerance_mm} mm{"inner_contours" in profile && ` · ${profile.inner_contours.length} 个内轮廓`}</p> :
+                    profile.hopper ? <p>{id} · 扇形下料 {formatNumber.format(profile.hopper.sector_angle_deg)}° · 内半径 {formatNumber.format(profile.hopper.sector_inner_radius_mm)} mm · 外半径 {formatNumber.format(profile.hopper.sector_outer_radius_mm)} mm</p> :
                     <p>{id} · 下料外形 {formatNumber.format(profile.length)} × {formatNumber.format(profile.width)} mm{profile.roll && ` · 卷壁中性层半径 ${formatNumber.format(profile.roll.neutral_radius_mm)} mm`}{profile.roll?.blank_area_mm2!=null && ` · 毛坯净面积 ${formatNumber.format(profile.roll.blank_area_mm2)} mm²`}</p>}
                   {revision && <button type="button" disabled={busy} onClick={() => void run(() =>
                     api.download(`/projects/${result.destination!.id}/revisions/${revision}/${developed ? "developable" : "sheet-metal"}/${id}/flat.dxf`, `${id}-r${revision}.dxf`))}>
@@ -782,8 +795,9 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
               turnId: latestTurn?.id })}>查看 {item.name}</button>)}
         </div>}
         {!!picks.length && <div className="conversation-chips" aria-label="本轮参考几何">
-          {picks.map((item, index) => <button type="button" key={index} onClick={() => setPicks(existing => existing.filter((_, i) => i !== index))}>
-            移除 {selectionLabels[item.kind]} {item.kind === "cage_edge" ? item.source+" "+item.vertices.join("–") : item.kind === "component" && item.path?.length ? item.path.join(" / ") : item.source ?? index + 1}
+          {picks.map((item, index) => <button type="button" key={index}
+            title={"point" in item ? item.point.map(v=>formatNumber.format(v)).join(" / ")+" mm" : undefined} onClick={() => setPicks(existing => existing.filter((_, i) => i !== index))}>
+            移除 {selectionLabels[item.kind]} {item.kind === "cage_edge" ? item.source+" "+item.vertices.join("–") : item.kind === "component" && item.path?.length ? item.path.join(" / ") : item.source ?? index + 1}{picks.length>1 && ` · 第 ${index+1} 项`}
           </button>)}
           <button type="button" onClick={clearPicks}>清空选区</button>
         </div>}
@@ -844,7 +858,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         {displayedSheet && <SheetPreview sheet={displayedSheet} onDimension={canSelectDimension ? toggleDimension : undefined}
           selectedDimensions={dimensions.filter(item => item.page === sheetPage).map(item => item.annotation)} />}
       </div>
-      : <Viewport mesh={view?.bytes ?? null} twoSided guideLines={showingControls ? controlGuides.map(item=>item.line) : guides} label="设计三维视口"
+      : <Viewport mesh={view?.bytes ?? null} marks={view?.inspectionPreview ? view.referenceMarks : referenceMarks} twoSided guideLines={showingControls ? controlGuides.map(item=>item.line) : guides} label="设计三维视口"
         highlightedGuide={showingControls ? highlightedControl : undefined} pickGuide={showingControls ? i => {
           const {source,vertices} = controlGuides[i];
           setPicks(existing => existing.some(pick => pick.kind === "cage_edge" && pick.source === source &&

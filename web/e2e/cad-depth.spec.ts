@@ -788,12 +788,16 @@ function verifyWindowCut(bytes:Buffer,seam:number) {
   expect(Number(entities[0].attrs["1040"][3])).toBeCloseTo(seam,6);
 }
 
-function verifyFormedWindow(step:string){
-  expect(step.match(/= MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+function stepVertices(step:string){
   // Read only CARTESIAN_POINTs referenced by actual STEP vertex entities.
   const vertexRefs=new Set([...step.matchAll(/=\s*VERTEX_POINT\s*\(\s*'[^']*'\s*,\s*#(\d+)\s*\)/g)].map(m=>m[1]));
-  const points=[...step.matchAll(/#(\d+)\s*=\s*CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(([^)]*)\)/g)]
+  return [...step.matchAll(/#(\d+)\s*=\s*CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(([^)]*)\)/g)]
     .filter(m=>vertexRefs.has(m[1])).map(m=>m[2].split(",").map(Number));
+}
+
+function verifyFormedWindow(step:string){
+  expect(step.match(/= MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+  const points=stepVertices(step);
   for(const a of [-10,10])for(const r of [20,22])for(const z of [6,14]){
     const t=a*Math.PI/180;
     expect(points.some(p=>Math.hypot(p[0]-r*Math.cos(t),p[1]-r*Math.sin(t),p[2]-z)<1e-5)).toBe(true);
@@ -816,6 +820,7 @@ test("E78D a seam-crossing window stays on the part when its developed cutting o
   await button(page,"查看展开图").click();await expect(label(page,"钣金展开图").locator("polygon")).toHaveCount(1);
   await button(page,"查看折叠模型").click();await button(page,"编辑特征").click();
   await label(page,"轴向终点 mm").fill("42");await button(page,"应用特征").click();await button(page,"预览").click();
+  await expect(button(page,"预览")).toBeEnabled({timeout:90_000});
   await expect(page.getByRole("alert")).toContainText("轴向起止");expect((await data(request,"/api/projects/"+id)).current_revision).toBe(1);
   await button(page,"编辑特征").click();await label(page,"轴向终点 mm").fill("14");await label(page,"沿轮廓的起缝角 °").fill("90");
   await button(page,"应用特征").click();const changed=await save(page,id,2);
@@ -870,6 +875,139 @@ test("E78E real conversation cuts a sleeve across its seam and keeps both formed
     const artifact=page.waitForEvent("download");await step.click();
     verifyFormedWindow(await readFile((await (await artifact).path())!,"utf8"));
   }
+});
+
+function checkHopperCut(bytes:Buffer,k:number,seam:number){
+  const [entity,...rest]=dxfEntities(bytes.toString("utf8"));expect(rest).toHaveLength(0);
+  const attrs=entity.attrs;expect(entity.type).toBe("LWPOLYLINE");expect(attrs["8"][0]).toBe("CUT");expect(Number(attrs["70"][0])&1).toBe(1);
+  const points=attrs["10"].map((v,i)=>[Number(v),Number(attrs["20"][i])]);
+  const chord=(i:number,j:number)=>Math.hypot(points[i][0]-points[j][0],points[i][1]-points[j][1]);
+  expect(chord(0,1)).toBeCloseTo(50,5);expect(chord(2,3)).toBeCloseTo(50,5);
+  const [outside,inside]=attrs["42"].map(Number);
+  expect(4*Math.atan(outside)*180/Math.PI).toBeCloseTo(216,5);expect(inside).toBeCloseTo(-outside,7);
+  expect(chord(1,2)*(1+outside**2)/(4*outside)).toBeCloseTo((50+1.6*k)/.6,6);
+  expect(chord(3,0)*(1+inside**2)/(-4*inside)).toBeCloseTo((20+1.6*k)/.6,6);
+  expect(attrs["1000"]).toContain("conical_hopper");expect(Number(attrs["1040"][3])).toBeCloseTo(seam,6);
+}
+
+function checkFormedHopper(bytes:string){
+  expect(bytes.match(/= MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+  expect(bytes.match(/= CONICAL_SURFACE/g)).toHaveLength(4);
+  const points=stepVertices(bytes);
+  for(const [r,z] of [[20,0],[50,40],[21.6,-1.2],[51.6,38.8]]){
+    expect(points.some(p=>Math.abs(Math.hypot(p[0],p[1])-r)<1e-5 && Math.abs(p[2]-z)<1e-5)).toBe(true);
+  }
+}
+
+test("E78F forms a conical hopper, unfolds its exact neutral arcs and changes the cutting seam",async({page,request})=>{
+  test.setTimeout(230_000);await enter(page);const id=await newPart(page,"圆锥料斗 "+randomUUID().slice(0,8));
+  await button(page,"零件").click();await button(page,"更多特征").click();await label(page,"特征类型").selectOption("conical_hopper");
+  await label(page,"终止内半径 mm").fill("20");await button(page,"应用特征").click();await button(page,"预览").click();
+  await expect(button(page,"预览")).toBeEnabled({timeout:90_000});
+  await expect(page.getByRole("alert")).toContainText("半径相同");
+  await button(page,"编辑特征").click();await label(page,"终止内半径 mm").fill("50");await button(page,"应用特征").click();
+  const first=await save(page,id,1),name=first.document.outputs[0];await expect(label(page,"钣金展开")).toContainText("216°");
+  await button(page,"查看展开图").click();await expect(label(page,"圆弧切割轮廓")).toHaveCount(1);await button(page,"查看折叠模型").click();
+  async function cut(n:number,k:number,seam:number){
+    const d=page.waitForEvent("download");await button(page,"下载展开 DXF").click();const file=await d;
+    expect(file.suggestedFilename()).toBe(name+"-r"+n+".dxf");checkHopperCut(await readFile((await file.path())!),k,seam);
+  }
+  await cut(1,.4,0);await button(page,"编辑特征").click();await label(page,"料斗 K 因子").fill("0.5");
+  await label(page,"料斗起缝角 °").fill("90");await label(page,"展开为扇形平板").check();await button(page,"应用特征").click();
+  const flat=await save(page,id,2);
+  expect(flat.measurements.volume).toBeCloseTo(2*Math.PI*(70+1.6)*50,4);await cut(2,.5,90);
+  await button(page,"编辑特征").click();await label(page,"展开为扇形平板").uncheck();await button(page,"应用特征").click();
+  const refold=await save(page,id,3);expect(refold.measurements.volume).toBeCloseTo(first.measurements.volume,5);
+  const root="/api/projects/"+id+"/revisions/",headers={Authorization:"Bearer "+requireTestDeployment()};
+  for(const rev of [1,3]){const step=await request.get(root+rev+"/export/step",{headers});expect(step.ok()).toBe(true);checkFormedHopper(await step.text());}
+  const blank=await request.get(root+"2/export/step",{headers});expect(blank.ok()).toBe(true);
+  expect((await blank.text()).match(/= CYLINDRICAL_SURFACE/g)).toHaveLength(2);
+  await button(page,"工程图").click();await label(page,"新图纸名称").fill("圆锥料斗下料");
+  await button(page,"新建图纸").click();await label(page,"图纸源模型").selectOption("part:"+id);
+  const views=page.getByRole("region",{name:"选用图纸视图"});
+  await views.getByRole("checkbox",{name:"等轴测",exact:true}).uncheck();await views.getByRole("checkbox",{name:"钣金展开",exact:true}).check();
+  const saved=page.waitForResponse(r=>/\/drawings\/[a-f0-9-]+\/revisions$/.test(r.url()) && r.request().method()==="POST");
+  await button(page,"保存图纸修订").click();const drawing=await saved;expect(drawing.status()).toBe(201);
+  const geom=await data(request,drawing.url()+"/1/sheet");
+  expect(geom.views.find((v:{flat_feature?:string})=>v.flat_feature===name).visible_edges).toBe(4);
+});
+
+test("E78G real design dialogue preserves both existing hopper rims and delivers the formed and cutting files",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires a live model");test.setTimeout(260_000);
+  const doc={features:[{kind:"sketch",id:"inlet",profiles:[{kind:"circle",diameter:40}]},
+    {kind:"sketch",id:"outlet",offset:40,profiles:[{kind:"circle",diameter:100}]}],outputs:["inlet","outlet"]};
+  const {project,root}=await seed(request,"料口设计对话",doc);await open(page,project.id,"零件");await button(page,"设计对话").click();
+  async function ask(prompt:string,revision:number){
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+revision,{timeout:115_000});return data(request,root+"/revisions/"+revision);
+  }
+  const one=await ask("把已经有的 inlet 和 outlet 两个圆形草图作为内侧的起、终料口，关联它们，生成完整的光滑锥形钣金料斗 hopper。法向板厚2毫米，K因子0.4，起缝0度，保留成形实体且只输出料斗，交付 STEP 和下料 DXF。",2);
+  const first=one.document.features.at(-1);expect(first).toMatchObject({kind:"conical_hopper",id:"hopper",profile:{kind:"rims",start:"inlet",end:"outlet"}});
+  expect(one.document.outputs).toEqual(["hopper"]);
+  const two=await ask("把这个料斗的 K 因子改成 0.5，起缝移到90度。保留原来的两个料口关联和成形状态，再给我这版的 STEP 和下料 DXF。",3);
+  expect(two.document.features.at(-1)).toEqual({...first,k_factor:.5,seam_angle:90});
+  for(const [i,k] of [.4,.5].entries()){
+    const turn=designTurns(page).nth(i);
+    await expect(turn.getByRole("region",{name:"hopper 展开下料"})).toContainText("扇形下料 216°");
+    const d=page.waitForEvent("download");await turn.getByRole("button",{name:"下载 hopper 展开 DXF",exact:true}).click();
+    const file=await d;expect(file.suggestedFilename()).toBe("hopper-r"+(i+2)+".dxf");checkHopperCut(await readFile((await file.path())!),k,i*90);
+    const step=turn.getByRole("button",{name:"下载 STEP",exact:true});await expect(step).toBeEnabled({timeout:60000});
+    const artifact=page.waitForEvent("download");await step.click();checkFormedHopper(await readFile((await (await artifact).path())!,"utf8"));
+  }
+});
+
+test("E78H binds two separately picked circular edges of a shaft as the hopper rims",async({page,request})=>{
+  test.setTimeout(140_000);const {project}=await seed(request,"参考阶梯轴料口",shaftBlank());await open(page,project.id,"零件");await button(page,"零件").click();
+  await button(page,"更多特征").click();await label(page,"特征类型").selectOption("conical_hopper");
+  await page.getByRole("combobox",{name:"料口定义",exact:true}).selectOption("rims",{timeout:12_000});await button(page,"在三维中选起始圆边").click();
+  const first=await pickShaftRim(page,4,"料口圆边选取视口");await expect(page.getByRole("combobox",{name:"起始圆边",exact:true})).toHaveValue("@bound");
+  await button(page,"在三维中选终止圆边").click();const last=await pickShaftRim(page,6,"料口圆边选取视口");
+  await expect(page.getByRole("combobox",{name:"终止圆边",exact:true})).toHaveValue("@bound");await button(page,"应用特征").click();
+  const result=await save(page,project.id,2), feature=result.document.features.at(-1);
+  expect(feature.profile).toEqual({kind:"rims",start:first,end:last});expect(result.document.outputs).toContain("shaft");
+  const report=result.measurements.sheet_metal[feature.id].hopper;
+  expect(report.start_radius_mm).toBeCloseTo(4,6);expect(report.end_radius_mm).toBeCloseTo(6,6);
+  expect(report.height_mm).toBeCloseTo(12,6);expect(report.slant_mm).toBeCloseTo(Math.hypot(2,12),6);
+});
+
+test("E78I real dialogue understands the order of two picked shaft rims and reseams their associated hopper",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires a live model");test.setTimeout(250_000);
+  const {project,root}=await seed(request,"拾取两道料口",shaftBlank());await open(page,project.id,"零件");await button(page,"设计对话").click();
+  const chips=label(page,"本轮参考几何").getByRole("button",{name:/^移除 边/});
+  await pickShaftRim(page,4,"设计三维视口");await expect(chips).toHaveCount(1);
+  await pickShaftRim(page,6,"设计三维视口");await expect(chips).toHaveCount(2);
+  for(const n of [1,2]){
+    await expect(chips.nth(n-1)).toContainText("第 "+n+" 项");
+    await expect(page.locator(".viewport-marks").getByText("边 "+n,{exact:true})).toBeVisible();
+  }
+  async function ask(prompt:string,revision:number){
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+revision,{timeout:115_000});
+    return data(request,root+"/revisions/"+revision);
+  }
+  const submitted=page.waitForResponse(r=>r.request().method()==="POST" && /\/design\/threads\/[a-f0-9-]+\/turns$/.test(r.url()));
+  const first=await ask("用我刚点的两条圆边做完整锥形钣金料斗，原生特征的 ID 请命名为 reducer。先选的小圆边是起口，第二条大圆边是终口，两条都要关联。法向厚0.5毫米，K因子0.4，从0度起缝。保留轴和料斗两件可见，保留成形状态，并给我下料 DXF。",2);
+  const sent=await (await submitted).json(),[start,end]=sent.context.part.selections.map((s:{reference:unknown})=>s.reference);
+  expect(start).toMatchObject({source:"shaft"});expect(end).toMatchObject({source:"shaft"});expect(start).not.toEqual(end);
+  const feature=first.document.features.at(-1);
+  expect(feature).toMatchObject({kind:"conical_hopper",id:"reducer",profile:{kind:"rims",start,end}});
+  expect(first.document.outputs.toSorted()).toEqual(["reducer","shaft"]);
+  const second=await ask("沿用刚才的两个圆边，把展开起缝改成90°；其它参数和可见零件保持原样，给我这一版下料 DXF。",3);
+  expect(second.document.features.at(-1)).toEqual({...feature,seam_angle:90});expect(second.measurements.volume).toBeCloseTo(first.measurements.volume,6);
+  const slant=Math.hypot(2,12),alpha=360*2/slant;
+  for(const [i,seam] of [0,90].entries()){
+    const turn=designTurns(page).nth(i), dl=page.waitForEvent("download");
+    await turn.getByRole("button",{name:"下载 reducer 展开 DXF",exact:true}).click();
+    const file=await dl;expect(file.suggestedFilename()).toBe("reducer-r"+(i+2)+".dxf");
+    const [{attrs}]=dxfEntities(await readFile((await file.path())!,"utf8"));
+    expect(Number(attrs["1040"][2])).toBeCloseTo(alpha,6);expect(Number(attrs["1040"][3])).toBeCloseTo(seam,6);
+    const b=Number(attrs["42"][0]);expect(4*Math.atan(b)*180/Math.PI).toBeCloseTo(alpha,6);
+    const length=Math.hypot(Number(attrs["10"][2])-Number(attrs["10"][1]),Number(attrs["20"][2])-Number(attrs["20"][1]));
+    expect(length*(1+b*b)/(4*b)).toBeCloseTo((6+.2*12/slant)*slant/2,6);
+  }
+  await designTurns(page).first().getByRole("button",{name:"回看本轮选区",exact:true}).click();
+  await expect(page.getByRole("heading",{name:/修订 1 · 引用回看/})).toBeVisible();
+  for(const n of [1,2]) await expect(page.locator(".viewport-marks").getByText("边 "+n,{exact:true})).toBeVisible();
 });
 
 test("E78 recognizes a neutral three-wall sheet, opens one bend, drills a wall and refolds it", async ({ page }) => {
@@ -2172,13 +2310,16 @@ async function pickShaftRim(page:Page, radius:4|6, viewportTitle="CAD 三维视�
   const viewport=label(page,viewportTitle);
   await expect(viewport).toHaveAttribute("aria-busy","false");
   await button(page,"俯视").click();
-  await button(page,"拾取边").click();
+  if(viewportTitle!=="料口圆边选取视口"){
+    const mode=button(page,"拾取边");
+    if(await mode.getAttribute("aria-pressed")!=="true") await mode.click();
+  }
   const {width,height}=(await viewport.boundingBox())!;
   const tan=Math.tan(19*Math.PI/180);
   const camera=Math.hypot(12,12,26)/2 / Math.sin(Math.atan(tan*Math.min(1,width/height)))*1.15;
   const distance=camera-(radius===4?13:1);
   const pixels=radius*.99*height/(2*tan*distance*Math.SQRT2);
-  const picked=viewportTitle==="CAD 三维视口" ? page.waitForResponse(r=>r.url().endsWith("/selection/edge"),{timeout:12_000}) : null;
+  const picked=viewportTitle!=="设计三维视口" ? page.waitForResponse(r=>r.url().endsWith("/selection/edge"),{timeout:12_000}) : null;
   await viewport.click({position:{x:width/2+pixels,y:height/2+pixels}});
   if(!picked) return;
   const response=await picked;

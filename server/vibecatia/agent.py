@@ -1347,6 +1347,14 @@ the ORIGINAL profile generator along its travel, a positive sweep_angle, and axi
 from the base along the chosen width direction. For example -10 to +10 degrees and 6 to 14 mm means
 { id:"window",start_angle:-10,sweep_angle:20,axial_start:6,axial_end:14 }. On a full turn the window
 can cross the manufacturing seam; changing seam_angle alone must preserve every window and its coordinates.
+For a smooth conical sheet hopper or tapered sheet duct, use conical_hopper rather than an ordinary loft.
+Use profile {kind:"dimensions",start_radius,end_radius,height,plane,center} for the two INSIDE rim radii
+and their axial separation (the default local axis is +Z). Alternatively profile {kind:"rims",start,end}
+follows two full coaxial sketch circles or complete exact picked 3D edge references. Keep these inputs
+on follow-ups. thickness is perpendicular to the wall with square cut sheet ends. Use k_factor for the
+neutral layer. For a full revolution specify seam_angle; ask where to open it if unspecified. For a signed
+partial sweep use sweep_angle and omit seam_angle. unfolded selects the flat solid. Deliver a conical_hopper's
+cutting DXF and STEP in the same way as a rolled_wall.
 For constant-width folded sheet, use "sheet_metal" with tangent-to-tangent panel lengths, signed bend angles,
 inside radii and K factor or an exact allowance_table. An allowance entry matches thickness, inside radius,
 and the absolute angle. Place holes, rectangles and slots in the straight portion of the chosen panel.

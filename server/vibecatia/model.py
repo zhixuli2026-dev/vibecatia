@@ -1021,6 +1021,32 @@ class RollEdge(Record):
     position: Literal["inner", "middle", "outer"] = "inner"
 
 
+class HopperDimensions(Record):
+    kind: Literal["dimensions"]
+    start_radius: Dimension
+    end_radius: Dimension
+    height: Dimension
+    plane: PlaneName = "XY"
+    center: Position = (0, 0, 0)
+
+
+class HopperRims(Record):
+    kind: Literal["rims"]
+    start: Identifier | EdgeReference
+    end: Identifier | EdgeReference
+
+
+class ConicalHopper(Record):
+    kind: Literal["conical_hopper"]
+    id: Identifier
+    profile: Annotated[HopperDimensions | HopperRims, Field(discriminator="kind")]
+    thickness: Dimension
+    k_factor: Dimension = 0.4
+    sweep_angle: Dimension = 360
+    seam_angle: Dimension | None = Field(default=None, exclude_if=lambda v: v is None)
+    unfolded: bool = False
+
+
 class RollWindow(Record):
     id: Identifier
     start_angle: Dimension
@@ -2045,7 +2071,7 @@ SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, S
 
 Feature = Annotated[
     LayoutView | Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
-    | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray | RolledWall
+    | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray | RolledWall | ConicalHopper
     | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | ScanFreeform | SubdivisionCage | BranchedCage | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
     | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
@@ -2089,6 +2115,8 @@ def references(feature: Feature) -> tuple[str, ...]:
         return (feature.body, feature.parting_surface) if feature.parting_surface else (feature.body,)
     if isinstance(feature, StructuralFrame):
         return (feature.skeleton,)
+    if isinstance(feature, ConicalHopper) and isinstance(feature.profile, HopperRims):
+        return tuple(ref if isinstance(ref, str) else ref.source for ref in (feature.profile.start, feature.profile.end))
     if isinstance(feature, RolledWall) and isinstance(feature.profile, RollEdge):
         source = feature.profile.source
         return (source if isinstance(source, str) else source.source,)

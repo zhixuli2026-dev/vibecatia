@@ -7,10 +7,19 @@ type DisplayProfile = Omit<FlatPattern, "thickness" | "k_factor"> & Partial<Pick
 export function FlatPatternView({ profile }: { profile: DisplayProfile }) {
   const span = Math.max(profile.length, profile.width);
   const margin = span * 0.05;
+  const boundary=profile.outline;
+  const bulges=profile.outline_bulges;
+  const curvedPath=boundary && bulges && boundary.reduce((path,p,i)=>{
+    const q=boundary[(i+1)%boundary.length], b=bulges[i];
+    if(!b) return path+` L ${q[0]} ${profile.width-q[1]}`;
+    const r=Math.hypot(q[0]-p[0],q[1]-p[1])*(1+b*b)/(4*Math.abs(b));
+    return path+` A ${r} ${r} 0 ${Math.abs(b)>1?1:0} ${b>0?0:1} ${q[0]} ${profile.width-q[1]}`;
+  },`M ${boundary[0][0]} ${profile.width-boundary[0][1]}`)+" Z";
   return <div className="drawing-canvas">
     <svg className="drawing-paper" role="img" aria-label={profile.rulings ? "可展板展开图" : "钣金展开图"}
       viewBox={`${-margin} ${-margin} ${profile.length + 2 * margin} ${profile.width + 2 * margin}`}>
-      {profile.outline ? <polygon className="drawing-line VISIBLE"
+      {curvedPath ? <path aria-label="圆弧切割轮廓" className="drawing-line VISIBLE" d={curvedPath}/> :
+        profile.outline ? <polygon className="drawing-line VISIBLE"
         points={profile.outline.map(([x, y]) => `${x},${profile.width - y}`).join(" ")} /> :
         <rect width={profile.length} height={profile.width} className="drawing-line VISIBLE" />}
       {profile.inner_contours?.map((loop, i) => <polygon key={i} aria-label={`内轮廓 ${i + 1}`} className="drawing-line VISIBLE"

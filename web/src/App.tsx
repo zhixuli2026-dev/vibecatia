@@ -960,6 +960,14 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
         })} apply={applySketch} cancel={() => setSketchEditing(null)} /> :
       project && featureEditing ? <FeatureEditor document={draft} selection={selected} face={faceSelection?.reference} measurements={measurements ?? undefined}
         cageEdge={cageEdge}
+        renderRimPicker={revision && committedMesh && !branchMode ? accept=><div className="surface-picker">
+          <Viewport mesh={committedMesh} label="料口圆边选取视口" twoSided pickLines
+            pickHint="点击料口的一条圆边。" pick={isLoading ? undefined : hit=>void run(async()=>{
+              const selected=await api.json<EdgeSelection>(basePath()+"/revisions/"+revision+"/selection/edge",
+                {point:hit.point,tolerance:hit.tolerance,source:hit.source});
+              accept(selected.reference);
+            })}/>
+        </div>:undefined}
         extrudeCage={(feature,quad,distance,port) => api.json(basePath()+"/cage/extrude",
           {feature,quad,distance,interface:port})}
         recognized={typeof featureEditing === "object" ? measurements?.recognized_sheets?.[featureEditing.id] : undefined}
@@ -1211,6 +1219,9 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           </section>}
           {flat && <section className="measurements" aria-label="钣金展开">
             <h2>钣金展开</h2>
+            {flat.hopper && <><p>料斗母线长 {number.format(flat.hopper.slant_mm)} mm · 展开扇形角 {number.format(flat.hopper.sector_angle_deg)}°</p>
+              <p>扇形内外半径 {number.format(flat.hopper.sector_inner_radius_mm)} / {number.format(flat.hopper.sector_outer_radius_mm)} mm · 净面积 {number.format(flat.hopper.blank_area_mm2)} mm²</p>
+              <button onClick={()=>{setShowFlat(false);markFeature(flat.hopper!.seam_line_mm[0],"料斗展开起边",[flat.hopper!.seam_line_mm]);}}>定位料斗起边</button></>}
             {flat.roll && <><p>卷壁内半径 {number.format(flat.roll.inner_radius_mm)} mm · 中性层半径 {number.format(flat.roll.neutral_radius_mm)} mm</p>
               {flat.roll.windows && <p>{flat.roll.windows.length} 个卷壁窗口 · 毛坯净面积 {number.format(flat.roll.blank_area_mm2!)} mm² · {flat.inner_contours?.length??0} 个内轮廓</p>}
               <button onClick={()=>{setShowFlat(false);markFeature(flat.roll!.seam_line_mm[0],"卷壁展开起点",[flat.roll!.seam_line_mm]);}}>定位展开起边</button></>}

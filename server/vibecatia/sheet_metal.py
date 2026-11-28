@@ -374,7 +374,16 @@ def export_flat(profile: dict, path):
     canvas = drawing.modelspace()
     length, width = profile["length"], profile["width"]
     outline = profile.get("outline", [(0, 0), (length, 0), (length, width), (0, width)])
-    perimeter = canvas.add_lwpolyline(outline, close=True, dxfattribs={"layer": "CUT"})
+    if bulges := profile.get("outline_bulges"):
+        perimeter = canvas.add_lwpolyline([(*p,b) for p,b in zip(outline,bulges,strict=True)], format="xyb",
+                                          close=True, dxfattribs={"layer":"CUT"})
+    else:
+        perimeter = canvas.add_lwpolyline(outline, close=True, dxfattribs={"layer": "CUT"})
+    if hopper := profile.get("hopper"):
+        drawing.appids.new("VIBECATIA")
+        perimeter.set_xdata("VIBECATIA", [(1000,"conical_hopper"), (1040,hopper["sector_inner_radius_mm"]),
+                              (1040,hopper["sector_outer_radius_mm"]), (1040,hopper["sector_angle_deg"]),
+                              (1040,hopper["seam_deg"]), *((1010,p) for p in hopper["seam_line_mm"])])
     for loop in profile.get("inner_contours", ()):
         canvas.add_lwpolyline(loop, close=True, dxfattribs={"layer": "CUT"})
     if rulings := profile.get("rulings"):

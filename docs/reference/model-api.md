@@ -65,6 +65,8 @@
 
 开放轮廓从它的第一条母线展开。整圈用 `seam_angle` 显式指定起缝，单位为度，从轮廓起点沿其走向量取。下料长度为圆心角绝对值的弧度值乘以 `内半径 + K × 板厚`。`unfolded=true` 生成与起缝处相切的平板实体，恢复 `false` 得到成形实体。修改 K 值影响平板长度，成形内外圆柱保持原尺寸。`sheet_metal[特征名].roll` 返回内外与中性层半径、实际起缝外缘母线、展开切向和成形状态。下料 DXF 的 CUT 轮廓附有 `VIBECATIA` 扩展数据，依次保存类型、内半径、中性层半径、圆心角、起缝角、外缘起缝两端和展开切向。 [几何及交换回读](../../tests/test_rolled_wall.py)
 
+`conical_hopper` 生成法向等厚的圆锥台形料斗。尺寸定义用 `profile.kind=dimensions`、起始与终止内半径 `start_radius`、`end_radius`、轴向高度 `height`、起点圆心 `center` 与平面 `plane`。也可用 `profile.kind=rims` 和 `start`、`end` 分别引用两个共轴整圆，各自接受含唯一圆边的特征编号或完整三维选边引用。高度取两圆心距离，轴向取起端指向终端，首圆的几何起点定义零度母线。角度、起缝、K 因子、折回和修订级文件的用法与卷壁相同。板端沿法向切齐，内外圆口存在轴向错位。 `sheet_metal[特征名].hopper` 给出两端中性层半径、母线长、展开圆环扇形角、扇形内外半径、净面积和实际起边。`outline_bulges` 与 `outline` 的顶点一一对应，零值表示直边。 [料斗模型约定](../decisions/0025-conical-hopper-patterns.md)
+
 `rolled_wall.windows` 为矩形贯穿窗口数组。每项提供唯一 `id`、相对原始轮廓起点的 `start_angle`、沿轮廓方向的正角宽 `sweep_angle`、沿板宽方向的 `axial_start` 与 `axial_end`。各尺寸可以引用参数。整圈允许负起始角或跨越 360°，开放圆弧的整个窗口须落在其范围内。窗口可触及板边；两个窗口须有间距，毛坯须保持为一个连通面。改起缝时窗口材料坐标保持原值。`roll.windows` 返回求值后的窗口，`roll.blank_area_mm2` 返回毛坯净面积。顶层 `outline` 返回有缺口的外边界，`inner_contours` 返回完整内孔。工程图与 DXF 使用同一组闭合边界。
 
 `recognized_sheet` 引用 STEP 导入的单实体，适用于等宽、等厚、由平行圆柱折弯连接直壁的输入。在端截面配对内外壁及同心圆弧，重建后将成品与导入实体做双向布尔差。识别报告 `recognized_sheets` 提供板厚、宽度、各直壁切点间长度、折弯角与内半径、局部基准及体积差。几何偏差、额外截面和板厚变化会触发带坐标的诊断。源 STEP 保留在零件历史中。

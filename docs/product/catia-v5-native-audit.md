@@ -8,7 +8,7 @@
 
 E77 后续已完成平面折线驱动的矩形空心型材、斜切、指定焊长的内角焊缝、切割清单及图纸更新。空间分支节点、其他型材截面和其他焊接工艺需各自样件验收。 [焊接机架实测](../quality/implementation-status.md#矩形型材焊接机架)
 
-E78 已验证中性 STEP 等厚直壁件的壁与折弯识别、局部展开打孔、折回、展开图交付及局部变厚诊断。E78A/B/C 扩展至有厚度的圆柱卷壁，分别量测成形内外径、中性层下料、关联圆边以及修改 K 因子后的旧修订。E78D/E 增加跨起缝的矩形贯穿窗口，要求在旧、新两版的切割文件和成形体中独立核对位置。锥形料斗、曲边法兰及任意形状的卷壁开口仍需独立工件。 [卷壁实测](../quality/implementation-status.md#卷壁的成形实体与中性层下料) [折弯板实测](../quality/implementation-status.md#从中性-step-识别折弯并局部展开加工) · [展开验收场景](../quality/product-e2e-requirements.md) · [达索钣金参数与关联图纸](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-sheetmetal-design-1-sm1_IUknWOluSS6nOdchWlXrgQ)
+E78 已验证中性 STEP 等厚直壁件的壁与折弯识别、局部展开打孔、折回、展开图交付及局部变厚诊断。E78A/B/C 扩展至有厚度的圆柱卷壁，分别量测成形内外径、中性层下料、关联圆边以及修改 K 因子后的旧修订。E78D/E 增加跨起缝的矩形贯穿窗口，要求在旧、新两版的切割文件和成形体中独立核对位置。E78F/G/H 增加光滑圆锥台料斗，核对法向板厚、两道实际料口、精确圆弧下料和三维关联。方圆过渡、折线压弯料斗、曲边法兰及任意形状的卷壁开口仍需独立工件。 [卷壁实测](../quality/implementation-status.md#卷壁的成形实体与中性层下料) [折弯板实测](../quality/implementation-status.md#从中性-step-识别折弯并局部展开加工) · [展开验收场景](../quality/product-e2e-requirements.md) · [达索钣金参数与关联图纸](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-sheetmetal-design-1-sm1_IUknWOluSS6nOdchWlXrgQ)
 
 E79 已验证两片 XYZ 扫描配准、清理、定位坏区、重拟合圆柱面、STEP 交付和项目包恢复。E79C/D 扩展至矩形投影域上的双曲率外板，第三测站的点号能定位到偏差位置。扫描网格修补、自动分片、带悬垂的多片自由曲面仍待开发。 [圆柱扫描](../quality/implementation-status.md#两片扫描的配准拟合与交付) · [双曲率外板](../quality/implementation-status.md#双曲率扫描外板与第三测站)
 
@@ -97,7 +97,7 @@ E70 已通过无历史板件的孔与矩形盲腔识别。双浏览器完成分�
 | 验收组与领域 | 已验证的工件与能力 | 仍待覆盖的工件与能力 |
 | --- | --- | --- |
 | E77 结构型材与焊接 | 平面骨架驱动矩形空心型材、斜切、指定焊长的内角焊缝和出图切长表。 [焊接机架](../quality/implementation-status.md#矩形型材焊接机架) | 空间分支接头、更多截面族和焊接工艺。 [机械产品目录][mechanical] · [Weld Design][weld] |
-| E78 钣金生产 | 中性 STEP 等厚三壁件识别折弯，局部展平打孔、折回及交付展开图。 [折弯板](../quality/implementation-status.md#从中性-step-识别折弯并局部展开加工) | 圆柱卷壁的参数化展开与折回已有 E78A/B/C。E78D/E 验证卷板上跨起缝的矩形切口。锥形料斗、折线近似料斗、曲边法兰、错台和曲线窗口仍需制造工件。 [钣金实现](../../server/vibecatia/sheet_metal.py) · [Sheetmetal Production][sh1] · [航空钣金][asl] |
+| E78 钣金生产 | 中性 STEP 等厚三壁件识别折弯，局部展平打孔、折回及交付展开图。 [折弯板](../quality/implementation-status.md#从中性-step-识别折弯并局部展开加工) | 圆柱卷壁的参数化展开与折回已有 E78A/B/C。E78D/E 验证卷板上跨起缝的矩形切口。光滑圆锥台料斗采用法向板厚和中性层扇形展开。折线压弯料斗、方圆过渡、曲边法兰、错台和曲线窗口仍需制造工件。 [钣金实现](../../server/vibecatia/sheet_metal.py) · [Sheetmetal Production][sh1] · [航空钣金][asl] |
 | E79 扫描逆向 | 多站 XYZ 配准、去飞点、圆柱与双曲率面拟合、独立测站偏差定位和 STEP 交付。 [外板](../quality/implementation-status.md#双曲率扫描外板与第三测站) | 扫描三角网格修补、自动分片及带悬垂的多面重建。 [导入格式](../../server/vibecatia/source_import.py) · [达索扫描与曲面重建][scan] |
 | E80 细分造型 | 规则笼可局部加密与截面挤出。三叉手柄可编折痕、移动顶点和挤出第四分支，STEP 为封闭实体。 [分支笼](../quality/implementation-status.md#三叉手柄的局部折痕和第四分支) | 开口控制笼、混合面拓扑和非常规顶点处的曲率连续性。 [曲面模型](../../server/vibecatia/model.py) · [造型目录][style] |
 | E81 数字样机与机构 | 传动、多个组件协同拆装、干涉与净距、偏心阀芯的扫掠体回读。 [维修轨迹](../quality/implementation-status.md#偏心锥阀芯的拆装轨迹) | 锥面的斜轴旋转包络、任意曲面旋转件和齿面物理接触。 [运动副契约](../../server/vibecatia/inspection_model.py) · [Fitting Simulator][fitting] · [Kinematics][kin] |
