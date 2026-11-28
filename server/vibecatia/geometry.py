@@ -492,6 +492,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
 
     shapes, sketches, flat_profiles, datums, laminates, molds = {}, {}, {}, {}, {}, {}
     panel_retention = {}
+    frame_reports = {}
     thread_history = {}
     region_deformations = {}
     sources = assets or {}
@@ -548,6 +549,10 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
             elif isinstance(feature, model.MoldTooling):
                 parting = shapes[feature.parting_surface] if feature.parting_surface else None
                 shape, molds[feature.id] = mold_tooling.build(feature, shapes[feature.body], dim, parting_source=parting)
+            elif isinstance(feature, model.StructuralFrame):
+                from . import structural_frame
+                skeleton = next((item for item in document.features if item.id == feature.skeleton), None)
+                shape, frame_reports[feature.id] = structural_frame.build(feature, skeleton, dim)
             elif isinstance(feature, model.SurfaceCornerPatch) and feature.retention:
                 shape = surface_operations.surface_corner_patch.patch(shapes, feature, panel_retention)
             elif isinstance(feature, model.SurfaceRegionDeform):
@@ -592,6 +597,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
         engineering["laminates"] = laminates
     if molds:
         engineering["molds"] = molds
+    if frame_reports:
+        engineering["structural_frames"] = frame_reports
     if panel_retention:
         engineering["panel_retention"] = panel_retention
     if region_deformations:

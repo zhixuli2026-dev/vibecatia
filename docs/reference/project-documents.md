@@ -2,6 +2,10 @@
 
 装配与工程图属于项目，分别维护自己的修订。源模型使用明确引用。零件引用包含 `kind: part`、`project_id`、`revision`，子装配引用包含 `kind: assembly`、`assembly_id`、`revision`。重建时重新验证源模型权限和修订。 [固定源修订的决策](../decisions/0004-versioned-document-sources.md)
 
+## 型材下料与焊缝表
+
+对以框架零件为来源的图页设置 `include_frame_schedule`，图纸从该零件的固定修订和实际输出框架读取件号、材料截面、每支下料长、两端切角和角焊缝。图纸测量的 `frame_schedule` 保留对应件号和三维焊缝端点。俯视图在焊缝中点投影处画出符号和编号，DXF 以 `CUT_LIST` 和 `WELD` 图层交付，PDF 和工作台预览使用同一图纸。换用新来源修订才会更新图页；旧版图纸和下料单仍可读取。
+
 ## 实例工作位
 
 距离配合还可使用对象驱动，例如 `{"kind":"external_plane","target":{"instance":"stop","publication":"止挡面"},"moving":"second","offset":2}`。目标是父级中的另一个组件，可指定外侧面 `side` 或发布名 `publication`。`moving` 选择源配合的第一面或第二面，默认第二面。偏置单位为毫米，正向随目标平面法向。求解将两面的法向平行和法向距离作为几何验收条件。当两面不平行、目标丢失或夹爪无法到达指定位置时，预览和发布均返回诊断。

@@ -168,11 +168,26 @@ def _projected_occurrences(occurrences, view, origin, paper):
 
 
 def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), flat_profiles=None, source_revision=None,
-          threads=(), frames=None, drilled=None) -> dict:
+          threads=(), frames=None, drilled=None, frame_reports=None) -> dict:
     width, height = spec.PAPER_SIZES[drawing.paper]
     if drawing.include_bom and len(bom) > (12 if drawing.paper == "A4" else 20):
         raise GeometryError("bom", "明细表超出当前图幅容量，请增大图幅或调整装配分组。")
     reserve = 8 + 5 * len(bom) if drawing.include_bom else 0
+    schedule_rows = []
+    if drawing.include_frame_schedule:
+        if not frame_reports:
+            raise GeometryError("frame_schedule", "来源修订没有输出型材框架，请重新选择零件或关闭下料表。")
+        for report in frame_reports.values():
+            stock = f"{report['material']} {report['width_mm']:g}×{report['height_mm']:g}×{report['wall_mm']:g}"
+            for member in report["members"]:
+                angles = " / ".join(f"{angle:g}°" for angle in member["end_angles_deg"])
+                schedule_rows.append(("member", member["mark"], stock, f"{member['cut_length_mm']:g} mm", angles))
+            for weld in report["welds"]:
+                schedule_rows.append(("weld", weld["id"], " / ".join(weld["members"]), f"{weld['length_mm']:g} mm",
+                                      f"z{weld['leg_mm']:g}"))
+        if len(schedule_rows) > (12 if drawing.paper == "A4" else 20):
+            raise GeometryError("frame_schedule", "下料与焊缝表超出图幅容量，请选择更大图幅或拆分框架。")
+        reserve += 8 + 5 * len(schedule_rows)
     sheet_box = (8, 32 + reserve, width - 8, height - 8)
     columns = max(2, (len(drawing.views) + 1) // 2)
     cell_width, cell_height = (sheet_box[2] - sheet_box[0]) / columns, (sheet_box[3] - sheet_box[1]) / 2
@@ -237,6 +252,16 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
         def paper(x, y):
             offset_x = custom.x(x) - (custom.x(bounds.min.X) + custom.x(bounds.max.X)) / 2 if custom else x - center.X
             return origin[0] + offset_x * scale, origin[1] + (y - center.Y) * scale
+
+        if schedule_rows and view.kind == "top":
+            for report in frame_reports.values():
+                for weld in report["welds"]:
+                    delta = (bd.Vector(weld["start_mm"]) + bd.Vector(weld["end_mm"])) * .5 - model_origin
+                    x, y = paper(delta.X, delta.Y)
+                    elbow = (x + 5, y + 5)
+                    lines.append(_line("WELD", [(x, y), elbow, (x + 16, y + 5)]))
+                    lines.append(_line("WELD", [(x + 7, y + 5), (x + 7, y + 7.5), (x + 10, y + 5)]))
+                    texts.append(_text(weld["id"], (x + 10.5, y + 5.5), 2.2, "WELD"))
 
         groups = [("VISIBLE", visible)]
         if drawing.hidden_lines:
@@ -362,9 +387,20 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
     texts.extend(_text(note.text, note.position, layer="NOTE") for note in drawing.notes)
     if drawing.include_bom:
         _bill_of_materials(width, bom, lines, texts)
+    if schedule_rows:
+        top = 33 + len(schedule_rows) * 5
+        columns = [12, width * .26, width * .63, width * .82]
+        for index, (role, *entries) in enumerate([("header", "件号 / 焊缝", "材料及截面 / 相邻件号", "下料长 / 焊长", "两端角 / 焊脚"), *schedule_rows]):
+            y = top - index * 5
+            layer = "WELD" if role == "weld" else "CUT_LIST"
+            lines.append(_line("CUT_LIST", [(8, y+3.5), (width-8, y+3.5)]))
+            texts.extend(_text(value, (x, y), 2.5, layer) for x, value in zip(columns, entries))
+            if role == "weld":
+                x = columns[-1]-5
+                lines.append(_line(layer, [(x-1,y), (x+3,y), (x,y+3), (x,y), (x+4,y)]))
     return {"width": width, "height": height, "scale": sheet_scale, "scale_label": _scale_label(sheet_scale),
             "views": summaries, "lines": lines, "texts": texts, **({"bom": bom} if drawing.include_bom else {}),
-            **({"annotations": annotations} if annotations else {})}
+            **({"annotations": annotations} if annotations else {}), **({"frame_schedule": frame_reports} if schedule_rows else {})}
 
 
 def _font():
@@ -428,7 +464,7 @@ def _dxf(pages, path):
     document.units = units.MM
     document.appids.add("VIBECATIA_VIEW")
     for name in ("FRAME", "VISIBLE", "HIDDEN", "DIMENSION", "LABEL", "NOTE", "CENTER", "HOLE", "BOM",
-                 "DATUM", "TOLERANCE", "ROUGHNESS", "BALLOON", "DETAIL", "BREAK", "HATCH", *sorted(PATTERN_LAYERS)):
+                 "DATUM", "TOLERANCE", "ROUGHNESS", "BALLOON", "DETAIL", "BREAK", "HATCH", "WELD", "CUT_LIST", *sorted(PATTERN_LAYERS)):
         document.layers.new(name, dxfattribs={"linetype": "DASHED" if name in {"HIDDEN", "CENTER", "DETAIL", *PATTERN_LAYERS} else "Continuous"})
     _dxf_page(pages[0], document.modelspace())
     for index, page in enumerate(pages[1:], 2):
@@ -477,9 +513,10 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         layouts = [drawing, *drawing.additional_pages]
         has_flat = any(view.kind == "flat_pattern" for page in layouts for view in page.views)
         has_bom = any(page.include_bom for page in layouts)
+        has_schedule = any(page.include_frame_schedule for page in layouts)
         hole_callouts = any(view.hole_callouts for page in layouts for view in page.views)
         has_frames = any(view.kind in ("auxiliary", "stepped_section") for page in layouts for view in page.views)
-        exported = ({}, {}) if has_bom or has_flat or hole_callouts or has_frames else None
+        exported = ({}, {}) if has_bom or has_flat or hole_callouts or has_frames or has_schedule else None
         shape, _, _, _, quantities = assemble(root, definitions, assets, exported=exported)
         quantities = work.quantities(quantities)
         bom = [{"item": number, "name": definitions[source][0], "revision": source.revision, "quantity": count}
@@ -507,10 +544,15 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         drilled = {hole.id: work.drilling[root.instances[0].id + "/" + hole.id]
                    for hole in getattr(definitions[drawing.source][1], "drilling", ())}
         flats = exported[0][drawing.source].flat_profiles if has_flat else None
+        frame_reports = {}
+        if has_schedule:
+            frame_reports = {key: report for key, report in exported[0][drawing.source].engineering.get("structural_frames", {}).items()
+                             if key in definitions[drawing.source][1].outputs}
         pages = []
         for index, layout in enumerate(layouts, 1):
             try:
-                pages.append(sheet(shape, layout, definitions[drawing.source][0], bom, occurrences, flats, drawing.source.revision, threads, frames, drilled))
+                pages.append(sheet(shape, layout, definitions[drawing.source][0], bom, occurrences, flats, drawing.source.revision,
+                                   threads, frames, drilled, frame_reports))
             except (GeometryError, RuntimeError, ValueError) as error:
                 if len(layouts) == 1:
                     raise
@@ -518,7 +560,7 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         if output is not None:
             exporters = {"pdf": _pdf, "dxf": _dxf}
             exporters[format](pages, output)
-        summaries = [{key: page[key] for key in ("width", "height", "scale", "scale_label", "views", "bom", "annotations") if key in page}
+        summaries = [{key: page[key] for key in ("width", "height", "scale", "scale_label", "views", "bom", "annotations", "frame_schedule") if key in page}
                      for page in pages]
         preview = {**pages[0], **({"additional_pages": pages[1:]} if len(pages) > 1 else {})}
         summary = {**summaries[0], **({"additional_pages": summaries[1:]} if len(pages) > 1 else {})}

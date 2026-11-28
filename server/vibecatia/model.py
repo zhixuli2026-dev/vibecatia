@@ -1096,6 +1096,31 @@ class Curve(Record):
         return self
 
 
+class FrameWeld(Record):
+    id: Identifier
+    vertex: Annotated[int, Field(ge=0, le=127)]
+    leg: Dimension
+    length: Dimension
+
+
+class StructuralFrame(Record):
+    kind: Literal["structural_frame"]
+    id: Identifier
+    skeleton: Identifier
+    width: Dimension
+    height: Dimension
+    wall: Dimension
+    normal: Vector = (0, 0, 1)
+    material: PublicationName = "Steel"
+    welds: Annotated[list[FrameWeld], Field(max_length=128)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def distinct_welds(self):
+        if len({w.id for w in self.welds}) != len(self.welds) or len({w.vertex for w in self.welds}) != len(self.welds):
+            raise ValueError("每个内角最多一条焊缝，焊缝编号须唯一。")
+        return self
+
+
 class CurveExtend(Record):
     kind: Literal["curve_extend"]
     id: Identifier
@@ -1598,7 +1623,7 @@ SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, S
 Feature = Annotated[
     Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
     | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray
-    | SheetEmboss | CompositeLaminate | MoldTooling | AssetImport
+    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
     | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
     | SurfaceBlend | SurfaceHeal | SurfaceBoundaryCurve | SurfaceExtract | SurfaceUntrim | SurfaceSimplify | SurfaceFillet
@@ -1635,6 +1660,8 @@ def references(feature: Feature) -> tuple[str, ...]:
         return (feature.body, *local)
     if isinstance(feature, MoldTooling):
         return (feature.body, feature.parting_surface) if feature.parting_surface else (feature.body,)
+    if isinstance(feature, StructuralFrame):
+        return (feature.skeleton,)
     if isinstance(feature, (EdgeTreatment, Shell, SheetEmboss)):
         return (feature.body,)
     if isinstance(feature, (Pocket, Groove)):

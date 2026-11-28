@@ -20,6 +20,7 @@ class PageSettings(Record):
     hidden_lines: bool | None = None
     dimension_extents: bool | None = None
     include_bom: bool | None = None
+    include_frame_schedule: bool | None = None
 
 
 class Settings(PageSettings):

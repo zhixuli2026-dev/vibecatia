@@ -59,6 +59,11 @@ RUN --mount=type=cache,target=/root/.cache/uv python -m pip install --no-cache-d
     && UV_LINK_MODE=copy uv sync --locked --no-dev --no-install-project --python 3.14 \
     && /app/.venv/bin/python -c 'import build123d; import scipy; import subprocess; assert subprocess.run(["gmsh", "--version"], check=False).returncode == 0; ccx = subprocess.run(["ccx", "-v"], capture_output=True, text=True); assert "Version" in ccx.stdout and ccx.returncode in {0, 201}'
 COPY --from=build-sheet-material /build/libVIBESHEET.so /opt/vibecatia/solvers/libVIBESHEET.so
+RUN --mount=type=bind,source=server/vibecatia/native/hill48_coupon.inp,target=/tmp/hill48_coupon.inp \
+    check_dir="$(mktemp -d)" && cd "$check_dir" \
+    && sed 's/{orientation}/0/' /tmp/hill48_coupon.inp > coupon.inp \
+    && (LD_LIBRARY_PATH=/opt/vibecatia/solvers OMP_NUM_THREADS=1 ccx -i coupon > solver.log 2>&1 || { tail -40 solver.log; exit 1; }) \
+    && grep -q 'internal state variables' coupon.dat && cd / && rm -r "$check_dir"
 COPY server/ ./server/
 COPY --from=web /web/dist ./web/dist
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin vibecatia

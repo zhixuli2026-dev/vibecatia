@@ -51,6 +51,8 @@ Linux 镜像从 Debian 安装 Gmsh。CalculiX 2.23 默认按固定源代码摘�
 
 板材拉伸成形同样走独立的文档任务租约并交付 ZIP。默认 CalculiX 构建启用外部本构接口，随镜像部署固定的 Hill48 材料库。复用其他 Linux 求解器镜像时，板材成形要求其 CalculiX 启用相同的外部材料接口。在工作进程内完成求解，用户输入只设置材料参数和模具尺寸。 [板材拉伸成形](../reference/static-analysis.md#板材拉伸成形)
 
+构建镜像时会用实际安装的求解器和材料库计算一个单轴试样，并检查材料状态变量输出。主机曾缓存的 `vibeflow/api:linux-calculix-v1-20261118` 能报告版本 2.23，但无法通过该试样。保持默认构建参数即可使用工程内支持外部材料的版本。Linux 回归还会分别检查轧向与横向试样的屈服反力和塑性应变比。
+
 系统归档包括 VibeCATIA 的 PostgreSQL 快照、S3 对象清单和内容。Linux 管理环境安装与数据库兼容的 `pg_dump`、`pg_restore` 及项目锁定的 Python 环境。以下命令从环境读取 `VIBECATIA_DATABASE_URL` 和 `VIBECATIA_S3_*`，`verify` 可离线执行。
 
 ```sh

@@ -519,6 +519,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const panelRetention = measurements?.panel_retention?.[selected];
   const regionDeformation = measurements?.region_deformations?.[selected];
   const mold = measurements?.molds?.[selected];
+  const frame = measurements?.structural_frames?.[selected];
   const marks = measurements?.manufacturing_marks?.filter(mark => !sceneSelection.hidden.includes(mark.source))
     .map(mark => ({ id: mark.id, position: mark.position_mm, text: formatMark(mark) })) ?? [];
   if (featureMarker?.project === project?.id && featureMarker?.feature === selected && featureMarker.revision === revision && !isPreview) {
@@ -1136,6 +1137,13 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
               disabled={isLoading || committedMeasurements.laminates[selected].drape?.status === "exceeds_limits"} onClick={() => void run(
               () => api.download(basePath() + `/revisions/${revision}/laminates/${selected}/flat.dxf`, `${selected}-r${revision}-plies.dxf`),
             )}>下载铺层展开 DXF</button>}
+          </section>}
+          {frame && <section className="measurements" aria-label="型材下料清单"><h2>型材下料清单</h2>
+            <p>{frame.material} · {frame.members.length} 支 · 总下料长 {number.format(frame.total_cut_length_mm)} mm</p>
+            <table><thead><tr><th>件号</th><th>切长 mm</th><th>两端锯角</th></tr></thead>
+              <tbody>{frame.members.map(item => <tr key={item.mark}><td>{item.mark}</td><td>{number.format(item.cut_length_mm)}</td>
+                <td>{item.end_angles_deg.map(a => number.format(a) + "°").join(" / ")}</td></tr>)}</tbody></table>
+            {frame.welds.map(weld => <p key={weld.id}>{weld.id} · {weld.members.join(" / ")} · 焊脚 {weld.leg_mm} mm · 焊长 {weld.length_mm} mm</p>)}
           </section>}
           {mold && <section className="measurements" aria-label="模具分型结果">
             <h2>模具分型</h2>

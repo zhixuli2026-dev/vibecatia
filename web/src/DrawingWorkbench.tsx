@@ -30,7 +30,7 @@ function sourceId(source: Source | null) {
 }
 
 function referenceKey(document: Document) {
-  return JSON.stringify([document.source, document.include_bom ?? false, document.views]);
+  return JSON.stringify([document.source, document.include_bom ?? false, document.include_frame_schedule ?? false, document.views]);
 }
 
 export function SheetPreview({ sheet, onDimension, selectedDimensions = [] }: {
@@ -75,6 +75,7 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
   const [pageIndex, setPageIndex] = useState(0);
   const currentPage = Math.min(pageIndex, document.additional_pages?.length ?? 0);
   const draft: Document = currentPage ? { ...document.additional_pages![currentPage - 1], source: document.source } : document;
+  const sourceKey = sourceId(document.source);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [committed, setCommitted] = useState<Sheet | null>(null);
   const [agentSheet, setAgentSheet] = useState<Sheet | null>(null);
@@ -184,6 +185,14 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
     return (await api.json<{ revision: number }[]>(path + "/revisions")).map(row => row.revision);
   }
 
+  useEffect(() => {
+    if (!visible || !sourceKey) return;
+    let active = true;
+    void sourceVersions(sourceKey).then(rows => { if (active) setVersions(rows); })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => { active = false; };
+  }, [visible, sourceKey, token, parent]);
+
   async function chooseSource(key: string) {
     if (!key) { change({ source: null, include_bom: false }); setVersions([]); return; }
     const [kind, id] = key.split(":");
@@ -191,7 +200,8 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
     if (!available.length) throw new Error("该源模型没有可用的已保存修订。");
     const source: Source = kind === "part" ? { kind, project_id: id, revision: available[0] }
       : { kind: "assembly", assembly_id: id, revision: available[0] };
-    change({ source, include_bom: source.kind === "assembly" && draft.include_bom });
+    change({ source, include_bom: source.kind === "assembly" && draft.include_bom,
+      include_frame_schedule: source.kind === "part" && draft.include_frame_schedule });
     setVersions(available);
   }
 
@@ -407,6 +417,9 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
                 checked={!!draft.include_bom} disabled={locked || !!draft.annotations?.some(mark => mark.kind === "balloon")}
                 onChange={event => change({ include_bom: event.target.checked })} />
                 装配明细表</label>}
+              {draft.source?.kind === "part" && <label className="feature-check"><input type="checkbox"
+                checked={!!draft.include_frame_schedule} disabled={locked} onChange={event => change({ include_frame_schedule: event.target.checked })}/>
+                型材下料与焊缝表</label>}
             </div>
             <section aria-label="选用图纸视图" className="assembly-inspector-section"><h2>视图</h2>
               {Object.entries(viewNames).filter(([kind]) => !specialKinds.has(kind)).map(([kind, title]) => {

@@ -576,6 +576,50 @@ test("E72 scopes counterbored, through and tapped assembly holes to one three-pl
   await check(imported, 3, 2);
 });
 
+test("E77 cuts a mitred hollow frame from a skeleton and reissues the drawing after a span changes", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E77 焊接机架", { features: [{ id: "rail", kind: "curve", curve_type: "polyline",
+    closed: true, points: [[0,0,0],[100,0,0],[100,60,0],[0,60,0]] }], outputs: ["rail"] });
+  await open(page, project.id, "零件");
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("structural_frame");
+  await label(page, "型材材料").fill("S235");
+  await button(page, "添加角焊缝").click();
+  await label(page, "weld1 骨架顶点").selectOption("1");
+  await button(page, "应用特征").click();
+  const built = await save(page, project.id, 2);
+  const frame = built.document.outputs[0];
+  const mark = frame + "-01";
+  expect(built.measurements.solid_count).toBe(5);
+  expect(built.measurements.structural_frames[frame].members[0]).toMatchObject({ mark, cut_length_mm: 110 });
+  await expect(page.getByLabel("型材下料清单")).toContainText("4 支");
+  await button(page, "工程图").click();
+  await label(page, "新图纸名称").fill("机架加工单");
+  await button(page, "新建图纸").click();
+  await label(page, "图纸源模型").selectOption("part:" + project.id);
+  await label(page, "型材下料与焊缝表").check();
+  await button(page, "保存图纸修订").click();
+  const preview = page.getByRole("img", { name: "工程图纸预览" });
+  for (const label of [mark, "110 mm", "70 mm", "45° / 45°", "6 mm", "z3"]) await expect(preview).toContainText(label);
+  const drawing = root + "/drawings/" + await label(page, "打开图纸").inputValue();
+  const old = await data(request, drawing + "/revisions/1");
+  expect(old.document.source.revision).toBe(2);
+  await button(page, "零件").click();
+  await page.locator(".feature-list").getByText("rail", { exact: true }).click();
+  await button(page, "编辑曲面特征").click();
+  await label(page, "点 2 X mm").fill("125");
+  await label(page, "点 3 X mm").fill("125");
+  await button(page, "应用曲面命令").click();
+  const revised = await save(page, project.id, 3);
+  expect(revised.measurements.structural_frames[frame].total_cut_length_mm).toBeCloseTo(410, 5);
+  await button(page, "工程图").click();
+  await label(page, "图纸源修订").selectOption("3");
+  await button(page, "保存图纸修订").click();
+  await expect(preview).toContainText("135 mm");
+  const next = await data(request, drawing + "/revisions/2");
+  expect(next.measurements.frame_schedule[frame].welds[0]).toMatchObject({ members: [mark, frame+"-02"], length_mm: 6 });
+  expect((await data(request, drawing + "/revisions/1")).measurements.frame_schedule[frame].members[0].cut_length_mm).toBe(110);
+});
+
 test("E73A updates an offset section when a named hole moves and publishes its auxiliary view on page two", async ({ page, request }) => {
   const stock = plate(80, 26, 10);
   const { project, root } = await seed(request, "E73 剖视板", { ...stock, features: [...stock.features,

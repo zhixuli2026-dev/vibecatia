@@ -709,6 +709,9 @@ For an overlap between adjacent zones with equal top depth use a lap with source
 and the width on each side in millimetres. Preserve those guide, cut and zone IDs when revising the layup.
 Set explicit angle and thickness discontinuity limits when requested. Geometry computes the flat patterns and mass.
 Use mold_tooling to subtract a part from stock. For a planar split supply the parting coordinate.
+Use structural_frame on a planar curve of type polyline for rectangular hollow-section members. Set width, height, wall,
+section-height normal and material. Mitres follow the path corners. Inside fillet welds use a unique id, zero-based
+vertex index, leg and length in millimetres. Preserve the skeleton ID to update the cut list when changing a span.
 For a freeform split use parting_surface, the exact earlier surface or sewn shell spanning the stock.
 Supply the stock margin, opening travel and required draft angle. An oblique opening_direction defines
 the direction of cavity travel and also serves as the normal of a planar split.

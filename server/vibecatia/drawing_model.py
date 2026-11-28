@@ -184,6 +184,7 @@ class Page(Record):
     hidden_lines: bool = True
     dimension_extents: bool = True
     include_bom: bool = Field(default=False, exclude_if=lambda value: not value)
+    include_frame_schedule: bool = Field(default=False, exclude_if=lambda value: not value)
     views: Annotated[list[View], Field(max_length=8)] = Field(default_factory=lambda: [
         View(id="front", kind="front"), View(id="top", kind="top"), View(id="right", kind="right"),
         View(id="isometric", kind="isometric"),
@@ -211,6 +212,8 @@ class Drawing(Draft):
         return self
 
     def validate_page(self, page: Page):
+        if page.include_frame_schedule and self.source.kind != "part":
+            raise ValueError("型材下料与焊缝表需要型材框架零件来源。")
         standard = [view.kind for view in page.views if view.kind in {"front", "top", "right", "isometric", "flat_pattern"}]
         if not page.views or len(page.views) > (4 if page.paper == "A4" else 8):
             raise ValueError("An A4 page needs one to four views and an A3 page one to eight")

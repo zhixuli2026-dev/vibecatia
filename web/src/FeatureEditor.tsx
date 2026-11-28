@@ -14,9 +14,11 @@ const planes = ["XY", "XZ", "YZ"];
 const sides = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
 const types = ["extrude", "revolve", "loft", "sweep", "holes", "boolean", "transform", "mirror",
   "fillet", "chamfer", "shell", "pocket", "groove", "rib", "draft", "rectangular_pattern", "circular_pattern", "sheet_metal", "sheet_tray",
-  "sheet_emboss", "mold_tooling"] as const;
+  "sheet_emboss", "mold_tooling", "structural_frame"] as const;
 type Kind = typeof types[number];
 type Vector = [Dimension, Dimension, Dimension];
+type FrameWeld = { id: string; vertex: number; leg: Dimension; length: Dimension };
+const skeletons = (items: Feature[]) => items.filter(item => item.kind === "curve" && (item.curve_type ?? "polyline") === "polyline");
 type SidePull = { id: string; side: string; origin: Vector; size: Vector; stroke_mm: Dimension; direction?: [number, number, number] };
 type PatternDirection = { axis: string; count: number; spacing: Dimension };
 type HoleSeat = { kind: "counterbore"; diameter: Dimension; depth: Dimension }
@@ -80,6 +82,8 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
       faces: face?.source === body ? [face] : [{ source: body, side: "+X" }, { source: body, side: "-X" }] };
     case "mold_tooling": return { ...common, body, axis: "Z", parting_offset: 0, stock_margin: 4,
       opening_mm: 12, opening_samples: 5, minimum_draft_deg: 1, output: "both" };
+    case "structural_frame": return { ...common, skeleton: skeletons(document.features).at(-1)?.id ?? "",
+      width: 10, height: 8, wall: 1, normal: [0,0,1], material: "Steel", welds: [] };
     case "rectangular_pattern": return { ...common, source: body, directions: [{ axis: "X", count: 2, spacing: 100 }], merge: false };
     case "circular_pattern": return { ...common, source: body, axis: "Z", origin: [0, 0, 0], count: 4, angle: 360, merge: false };
     case "sheet_metal": return { ...common, width: 40, thickness: 2, k_factor: 0.4,
@@ -92,7 +96,7 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
 }
 
 function replaceOutputs(document: Document, feature: Feature) {
-  const consumed = new Set([feature.source, feature.body, feature.base, feature.tool, feature.sketch]);
+  const consumed = new Set([feature.source, feature.body, feature.base, feature.tool, feature.sketch, feature.skeleton]);
   return document.outputs.filter(output => !consumed.has(output)).concat(feature.id);
 }
 
@@ -144,6 +148,7 @@ export function FeatureEditor({ document, selection, face, edge, initialKind, ex
   const operands = existing ? allBodies : document.outputs.filter(id => allBodies.includes(id));
   const trayBodies = operands.filter(id => prior.some(item => id === item.id && ["sheet_tray", "sheet_emboss"].includes(item.kind)));
   const available = types.filter(type => {
+    if (type === "structural_frame") return skeletons(prior).length > 0;
     if (type === "sheet_metal" || type === "sheet_tray") return true;
     if (type === "sheet_emboss") return trayBodies.length > 0;
     if (type === "loft") return sketches.length >= 2;
@@ -437,6 +442,32 @@ export function FeatureEditor({ document, selection, face, edge, initialKind, ex
           onChange={event => change("radius_y", event.target.checked ? 8 : undefined)} />使用椭圆压凸</label>
         {feature.radius_y != null && dimension("radius_y", "压凸 Y 向外半径 mm", 8)}
       </>;
+      case "structural_frame": {
+        const welds = (feature.welds ?? []) as FrameWeld[];
+        const source = prior.find(item => item.id === feature.skeleton);
+        const corners = ((source?.points ?? []) as Vector[]).map((_, i) => i)
+          .filter((i, _, values) => source?.closed || (i > 0 && i < values.length-1));
+        const remaining = corners.filter(i => !welds.some(weld => weld.vertex === i));
+        const update = (index: number, patch: Partial<FrameWeld>) =>
+          change("welds", welds.map((weld, i) => index === i ? { ...weld, ...patch } : weld));
+        return <>{pick("skeleton", "型材骨架", skeletons(prior).map(item => item.id))}
+          {dimension("width", "截面宽 mm", 10)}{dimension("height", "截面高 mm", 8)}{dimension("wall", "管壁厚 mm", 1)}
+          <label>型材材料<input value={String(feature.material ?? "Steel")} required onChange={event => change("material", event.target.value)} /></label>
+          {((feature.normal ?? [0,0,1]) as number[]).map((value, axis, normal) => <Numeric key={axis} label={"截面高度方向 " + axes[axis]} value={value}
+            update={next => change("normal", normal.map((old, i) => i === axis ? next : old))} />)}
+          {welds.map((weld, i) => <fieldset key={weld.id}><legend>{weld.id} · 角焊缝</legend>
+            <label>骨架顶点<select aria-label={weld.id + " 骨架顶点"} value={weld.vertex} onChange={event => update(i, { vertex: Number(event.target.value) })}>
+              {corners.filter(n => n === weld.vertex || remaining.includes(n)).map(n => <option value={n} key={n}>顶点 {n + 1}</option>)}</select></label>
+            {qty(weld.id + " 焊脚 mm", weld.leg, leg => update(i, { leg }))}
+            {qty(weld.id + " 焊长 mm", weld.length, length => update(i, { length }))}
+            <button type="button" onClick={() => change("welds", welds.filter((_, j) => j !== i))}>移除 {weld.id}</button>
+          </fieldset>)}
+          <button type="button" disabled={!remaining.length} onClick={() => {
+            let serial = 1;
+            while (welds.some(weld => weld.id === "weld" + serial)) serial++;
+            change("welds", [...welds, { id: "weld" + serial, vertex: remaining[0], leg: 3, length: 6 }]);
+          }}>添加角焊缝</button></>;
+      }
       case "mold_tooling": {
         const pulls = (feature.side_pulls ?? []) as SidePull[];
         const surfaces = prior.filter(item => [...sheetSurfaceKinds, "step_import", "iges_import"].includes(item.kind)).map(item => item.id);

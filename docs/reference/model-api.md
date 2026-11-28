@@ -53,6 +53,12 @@
 
 放样、扫掠与抽壳使用 OpenCASCADE 几何操作。 [build123d Operations](https://build123d.readthedocs.io/en/stable/reference/operations.html) · [OCCT Modeling Algorithms](https://www.occt3d.com/dev/doc/overview/html/occt_user_guides__modeling_algos.html)
 
+### 矩形型材框架
+
+`structural_frame` 以同一零件中已有的平面折线 `skeleton` 为骨架，每条直边生成一支独立空心矩形管。输入截面宽、高、壁厚、材料名，以及垂直于骨架平面的截面高度方向。长度可绑定零件参数。相邻边在公共角平分面斜切，开放端使用直切。折返点、重合点、过短边造成的交叉端切和超过半截面宽高的壁厚会使重建返回诊断。
+
+每个角焊缝以稳定编号、从 0 起计的骨架顶点、焊脚和焊长定义。焊缝沿截面高度方向居中，导出独立实体。`measurements.structural_frames` 按特征编号返回各支件号、中心长、毛坯下料长、两端相对于直切的锯角、实际体积，以及焊缝两端坐标和相邻件号。零件 STEP 保存型材和焊缝实体。修改同一条骨架边上的尺寸后重算这些值。 [图纸下料与焊缝表](project-documents.md#型材下料与焊缝表)
+
 ### 钣金展开
 
 板段 `length` 取折弯切点之间的直段长度。`bend` 保存内半径 `radius` 和带符号的 `angle`，末段结束后无折弯。圆孔以 `panel`、沿板段距离和横向距离定位。圆孔必须完全落在直段内。

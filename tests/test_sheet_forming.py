@@ -7,48 +7,7 @@ from subprocess import run
 import pytest
 
 
-COUPON = """*HEADING
-E61B uniaxial sheet coupon
-*NODE,NSET=NODES
-1,0,0,0
-2,1,0,0
-3,1,1,0
-4,0,1,0
-5,0,0,1
-6,1,0,1
-7,1,1,1
-8,0,1,1
-*ELEMENT,TYPE=C3D8,ELSET=COUPON
-1,1,2,3,4,5,6,7,8
-*NSET,NSET=XM
-1,4,5,8
-*NSET,NSET=YM
-1,2,5,6
-*NSET,NSET=ZM
-1,2,3,4
-*NSET,NSET=XP
-2,3,6,7
-*MATERIAL,NAME=@ABAQUSNL_VIBESHEET_HILL48
-*USER MATERIAL,CONSTANTS=8
-70000,0.32,180,2000,1.7,1.1,2.2,{orientation}
-20.
-*DEPVAR
-7
-*SOLID SECTION,ELSET=COUPON,MATERIAL=@ABAQUSNL_VIBESHEET_HILL48
-*STEP,NLGEOM,INC=100
-*STATIC
-0.05,1,0.00001,0.05
-*BOUNDARY
-XM,1,1,0
-YM,2,2,0
-ZM,3,3,0
-XP,1,1,0.06
-*NODE PRINT,NSET=XP,TOTALS=ONLY
-RF
-*EL PRINT,ELSET=COUPON
-SDV
-*END STEP
-"""
+COUPON = (Path(__file__).resolve().parents[1] / "server/vibecatia/native/hill48_coupon.inp").read_text(encoding="ascii")
 
 
 @pytest.mark.parametrize(("orientation", "active_axis", "strain_ratio", "coefficient"), [

@@ -221,6 +221,9 @@ export type Measurements = {
   manufacturing_marks?: MeasuredMark[];
   laminates?: Record<string, LaminateReport>;
   molds?: Record<string, MoldReport>;
+  structural_frames?: Record<string, { material: string; total_cut_length_mm: number;
+    members: { mark: string; quantity: number; cut_length_mm: number; end_angles_deg: [number, number] }[];
+    welds: { id: string; leg_mm: number; length_mm: number; members: string[] }[] }>;
   machining?: Record<string, MachiningReport>;
 };
 
