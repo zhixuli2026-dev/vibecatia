@@ -8,13 +8,17 @@ from pydantic import Field, FiniteFloat
 from . import model
 
 
-class PatternRequest(model.Record):
-    action: Literal["edit", "picked_face", "download", "clarify", "other"]
+class ExistingPatternRequest(model.Record):
+    action: Literal["edit", "download", "clarify", "other"]
     message: str
     sheet: model.Identifier | None = None
     flat_tolerance_mm: Annotated[FiniteFloat, Field(ge=0.001, le=1)] | None = None
     first_source: model.Identifier | None = None
     second_source: model.Identifier | None = None
+
+
+class PatternRequest(ExistingPatternRequest):
+    action: Literal["edit", "picked_face", "download", "clarify", "other"]
 
 
 def pattern_plan(service, draft, request, selection, context, feedback):
@@ -104,16 +108,19 @@ def pattern_plan(service, draft, request, selection, context, feedback):
     ]
     if not sheets and not eligible:
         return None
+    can_create = any(pick["source"] not in sheets for pick in eligible)
+    schema = PatternRequest if can_create else ExistingPatternRequest
+    face_instruction = (
+        "For the first cutting pattern of the explicitly picked imported or trimmed face use picked_face. "
+        "For one explicit face leave sheet unset; its ID and geometry will be bound by the workbench. "
+        if can_create else ""
+    )
+    if any(isinstance(f, model.SurfaceDevelop) for f in sheets.values()):
+        face_instruction += "To change the tolerance of a saved surface_develop, use edit with its existing feature ID. "
     choice = service.complete(
         "Classify a manufacturing request concerning existing developable sheets in the focused CAD part. "
         "A cutting-pattern DXF is available directly on the part. Creating the flat boundary, changing its "
         "tolerance, or substituting an existing whole rail while retaining the pattern uses edit. "
-        "Use picked_face to create the first cutting pattern of a selected face from an imported part, solid, "
-        "or trimmed surface. Its exact outer and inner trim loops must come from geometry. For picked_face "
-        "leave sheet unset when there is one explicit face. Never invent a hole, a workplane or hole parameters. "
-        "Use edit to revise an existing named surface_develop pattern, including the tolerance of the "
-        "pattern created in a previous confirmed turn. For an existing surface_blend with developable "
-        "always use edit to generate its pattern. "
         "Use download for a read-only request for the current saved cutting pattern. Identify its sheet using "
         "the selection, sheet names and conversation. For 'this face' use the source of its picked_geometry; "
         "when the user refers to the previous sheet, use the confirmed geometry and document history. "
@@ -123,8 +130,8 @@ def pattern_plan(service, draft, request, selection, context, feedback):
         "formats, cross-document or compound work outside these operations, a new 3D feature, explicit support "
         "or continuity changes, disabling unfolding, comparisons or unrelated questions. Use clarify for an "
         "ambiguous sheet, boundary or unsupported tolerance. Respond in the user's language. Schema: "
-        + json.dumps(PatternRequest.model_json_schema()),
-        PatternRequest,
+        + json.dumps(schema.model_json_schema()) + " " + face_instruction,
+        schema,
         {
             "request": request,
             "selected": selection,
