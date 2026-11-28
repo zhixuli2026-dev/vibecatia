@@ -34,6 +34,7 @@ import type { DocumentRevision, HistoryAction } from "./documentHistory";
 import { buildPreview } from "./PreviewJobs";
 import { SceneSelectionTools, useSceneSelection } from "./SceneSelectionTools";
 import { RenderScenes, type RenderScene } from "./RenderScenes";
+import { ReachStudies, type ReachStudy, type ReachReport } from "./ReachStudies";
 import { Viewport } from "./Viewport";
 
 type Assembly = { id: string; name: string; current_revision: number };
@@ -45,11 +46,13 @@ type Instance = { id: string; name: string; source: Source; translation: Point3;
   mate_drives?: MateDrives };
 export type AssemblyDocument = { instances: Instance[]; default_representation?: Representation; mates?: Mate[]; mechanisms?: MechanismDefinition[];
   render_scenes?: RenderScene[];
+  reach_studies?: ReachStudy[];
   service_paths?:ServicePath[];
   tolerance_stacks?: ToleranceStack[]; routes?: RouteDefinition[]; harness_circuits?: Circuit[]; manufacturing_marks?: AssemblyMark[];
   schematics?: Schematic[]; annotation_views?: AnnotationView[]; drilling?: AssemblyHole[] };
 type Document = AssemblyDocument;
 export type AssemblyMeasurements = Omit<Measurements, "manufacturing_marks"> & { instance_count: number;
+  reach_studies?:Record<string,ReachReport>;
   service_paths?:Record<string,ServiceReport>;
   constraints?: MateDiagnostics; placements?: Record<string, { translation: Point3; rotation: Point3 }>;
   subassembly_bom?: { assembly_id: string; revision: number; name: string; quantity: number }[];
@@ -132,6 +135,7 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
   const [dragAxis, setDragAxis] = useState<Axis | "screen">("screen");
   const [dragResult, setDragResult] = useState<DragResult["drag"] | null>(null);
   const [exploded, setExploded] = useState<ArrayBuffer | null>(null);
+  const [reachLines,setReachLines]=useState<Point3[][]>([]);
   const [explosion, setExplosion] = useState<{ axis: Axis; spacing: number }>({ axis: "X", spacing: 20 });
 
   useEffect(() => {
@@ -164,6 +168,7 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
   });
 
   useEffect(() => { setIsolated(null); }, [destination, revision, dirty, previewed]);
+  useEffect(()=>setReachLines([]),[destination,revision,dirty,previewed,selected]);
   useEffect(() => { setLocatedLine(null); }, [destination, revision, dirty, previewed]);
   useEffect(() => { setAnnotationView(null); setAnnotationOrientation(undefined); }, [destination, revision]);
   const instance = draft.instances.find(item => item.id === selected);
@@ -521,6 +526,7 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
         </div>
         <div className="view-layout">
           <Viewport key={active.id + (isolated ? "-isolated" : "")} mesh={isolated ?? exploded ?? mechanismView?.mesh ?? mesh}
+            guideLines={!isolated && !exploded && !mechanismView && !envelopeVisible ? reachLines : undefined}
             orientation={!isolated && !exploded && !mechanismView ? annotationOrientation : undefined}
             marks={mechanismView ? mechanismView.points.map((position, i) => ({ id: "collision-" + i, text: "干涉位置", position })) :
               !isolated && !exploded ? locatedMark ? [{ id: locatedMark.id, text: "总装标注", position: locatedMark.position_mm }] :
@@ -669,6 +675,10 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
               scenes={draft.render_scenes ?? []} instances={draft.instances} selected={selected}
               size={measurements?.size} minimum={measurements?.minimum} saved={revision>0 && !dirty && !previewed}
               editable={editable && !busy} run={run} change={render_scenes=>update({...draft,render_scenes})}/>
+            <ReachStudies key={"reach-"+destination} instances={draft.instances} selected={selected} studies={draft.reach_studies ?? []}
+              reports={previewed || !dirty ? measurements?.reach_studies : undefined} editable={editable && !busy}
+              saved={revision>0 && !dirty && !previewed} change={reach_studies=>update({...draft,reach_studies})} show={setReachLines}
+              download={id=>void run(()=>api.download(destination+"/revisions/"+revision+"/reach/"+id+".json",id+"-r"+revision+".json"))}/>
             {draft.instances.length >= 2 && <details className="assembly-inspector-section">
               <summary>组件爆炸视图</summary>
               <label>爆炸方向<select aria-label="爆炸方向" value={explosion.axis} disabled={busy} onChange={event => {

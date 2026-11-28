@@ -872,11 +872,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             context["schematics"] = diagrams
         if scenes := stored["document"].get("render_scenes"):
             context["render_scenes"] = scenes
+        if studies := stored["document"].get("reach_studies"):
+            context["reach_studies"] = studies
+            context["reach_results"] = reach_summary(stored["measurements"])
         boards = {item["id"]: item["formboard"] for item in stored["document"].get("harness_circuits", [])
                   if item.get("formboard")}
         if boards:
             context["formboards"] = boards
         return {"assembly": context}
+
+    def reach_summary(measured):
+        return {key: {name: {"status": op["status"], "visible":op["sight"]["visible"],
+                             "first_collision":(op.get("first_collision") or {}).get("instance"),
+                             "first_obstruction":(op["sight"].get("first_obstruction") or {}).get("instance")}
+                      for name,op in report["operators"].items()}
+                for key,report in measured.get("reach_studies",{}).items()}
 
     def snapshot_references(owner, project_id, documents, edit_target):
         if project_id is None:
@@ -1077,6 +1087,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if paths := verified.get("service_paths"):
                 entry["service_paths"] = {key: {field: report[field] for field in
                     ("status", "interfering_steps", "minimum_gap_mm")} for key, report in paths.items()}
+            if reach := reach_summary(verified):
+                entry["reach_studies"] = reach
             if tooling := tooling_summary(verified):
                 entry["mold_equipment"] = tooling
             if placement := ply_summary(verified):

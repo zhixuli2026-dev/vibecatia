@@ -730,6 +730,8 @@ The assembly specialist can change saved rendering scenes through set_render_sce
 housing's appearance, a material binding, camera or light, delegate to the focused assembly that owns
 render_scenes, including requests referring to the scene from the previous turn. Pass the requested field
 and its value to the assembly planner; use the saved instance and scene IDs to identify it.
+Delegate operator reach, posture and visibility study changes to the assembly that owns reach_studies.
+Use reach_results to identify the component implicated in arm collision or sight obstruction on follow-ups.
 Delegate general mechanisms with closure joints and follower limits to the assembly specialist for the saved assembly.
 Delegate slider impact, contact with thermal response, and contact reruns to the assembly specialist for the saved
 assembly. Use the current assembly context or the assembly document from the previous contact result.

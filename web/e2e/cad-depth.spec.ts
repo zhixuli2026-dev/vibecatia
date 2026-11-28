@@ -1324,6 +1324,86 @@ test("E90B real conversation changes the chosen housing face finish and then onl
   expect(lit.measurements.volume).toBe(first.measurements.volume);
 });
 
+async function valveAccess(request:APIRequestContext,configured=false){
+  const {project,root}=await seed(request,"E91 检修阀门",plate(20,24,20));
+  const guard=await data(request,root+"/parts",{id:randomUUID(),name:"手臂挡板"});
+  const screen=await data(request,root+"/parts",{id:randomUUID(),name:"视线遮板"});
+  await data(request,"/api/projects/"+guard.id+"/revisions",{base_revision:0,command_id:randomUUID(),document:plate(22,50,55)});
+  await data(request,"/api/projects/"+screen.id+"/revisions",{base_revision:0,command_id:randomUUID(),document:plate(12,65,36)});
+  const instance=(id:string,name:string,part:string,translation:number[])=>({id,name,translation,fixed:true,source:{kind:"part",project_id:part,revision:1}});
+  const assembly=await data(request,root+"/assemblies",{name:"阀门检修空间"});
+  const path=root+"/assemblies/"+assembly.id;
+  const long={id:"operator1",eye:[0,0,220],shoulder:[0,0,100],upper_mm:300,forearm_mm:260,radius_mm:12};
+  const study={id:"reach1",target_instance:"valve",target_local:[-10,0,10],obstacles:["guard","screen"],
+    operators:[long,{...long,id:"operator2",upper_mm:230,forearm_mm:210}]};
+  await data(request,path+"/revisions",{base_revision:0,command_id:randomUUID(),document:{
+    instances:[instance("valve","阀体",project.id,[510,0,90]),instance("guard","手臂挡板",guard.id,[400,0,17]),instance("screen","视线遮板",screen.id,[250,0,145])],
+    ...(configured ? {reach_studies:[study]} : {})}});
+  return {project,path,assembly};
+}
+
+test("E91 checks two operator profiles against actual arm and sight obstacles and preserves their original report",async({page,request})=>{
+  test.setTimeout(220_000);
+  const {project,path,assembly}=await valveAccess(request);
+  await open(page,project.id,"装配");await label(page,"打开装配").selectOption(assembly.id);
+  const tree=page.locator(".feature-list");
+  await tree.getByRole("button",{name:/valve/}).click();
+  await page.getByText("维修可达性与视线",{exact:true}).click();await button(page,"新建人因检查").click();
+  await label(page,"目标局部坐标 mm X").fill("-10");await label(page,"目标局部坐标 mm Z").fill("10");
+  await label(page,"operator1 肩点 mm X").fill("0");await label(page,"operator1 肩点 mm Z").fill("100");
+  await label(page,"operator1 眼点 mm X").fill("0");await label(page,"operator1 眼点 mm Z").fill("220");
+  await label(page,"障碍物 手臂挡板").check();await label(page,"障碍物 视线遮板").check();
+  await button(page,"增加人体尺寸样件").click();
+  await label(page,"operator2 上臂长 mm").fill("230");await label(page,"operator2 前臂长 mm").fill("210");
+  await button(page,"应用人因检查").click();
+  async function saveRun(n:number){
+    await button(page,"保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 "+n,{exact:true})).toBeVisible({timeout:45_000});
+    return data(request,path+"/revisions/"+n);
+  }
+  const blocked=await saveRun(2);
+  const result=page.getByRole("region",{name:"人因结果 operator1",exact:true});
+  await expect(result).toContainText("首次接触 guard");await expect(result).toContainText("视线被 screen 遮挡");
+  await expect(page.getByRole("region",{name:"人因结果 operator2",exact:true})).toContainText("臂长不足");
+  await button(page,"查看姿态与视线 operator1").click();
+  const download=page.waitForEvent("download");await button(page,"下载人因报告 reach1").click();
+  const old=JSON.parse(await readFile((await (await download).path())!,"utf8"));
+  expect(old.revision).toBe(2);expect(old.assembly).toBe(assembly.id);
+  expect(old.measurements.operators.operator1.first_collision.time_fraction).toBeGreaterThan(0);
+  expect(old.measurements.operators.operator1.sight.first_obstruction.point_mm[0]).toBeCloseTo(244);
+  await tree.getByRole("button",{name:/guard/}).click();await label(page,"位移 Y mm").fill("140");
+  const clearArm=await saveRun(3);
+  expect(clearArm.measurements.reach_studies.reach1.operators.operator1.status).toBe("reachable");
+  expect(clearArm.measurements.reach_studies.reach1.operators.operator1.sight.visible).toBe(false);
+  await tree.getByRole("button",{name:/screen/}).click();await label(page,"位移 Y mm").fill("140");
+  const clear=await saveRun(4);expect(clear.measurements.reach_studies.reach1.operators.operator1.sight.visible).toBe(true);
+  await page.reload();await button(page,"打开列表").click();await label(page,"打开项目").selectOption(project.id);
+  await button(page,"装配").click();await label(page,"打开装配").selectOption(assembly.id);
+  await page.getByText("维修可达性与视线",{exact:true}).click();await expect(result).toContainText("目标可见");
+  expect((await data(request,path+"/revisions/2")).measurements.reach_studies).toEqual(blocked.measurements.reach_studies);
+});
+
+test("E91B real conversation removes the first arm obstruction then separately clears the operator's line of sight",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(320_000);
+  const {project,path,assembly}=await valveAccess(request,true);
+  await open(page,project.id,"装配");await label(page,"打开装配").selectOption(assembly.id);
+  await page.locator(".feature-list").getByRole("button",{name:/valve/}).click();await button(page,"设计对话").click();
+  async function ask(prompt:string,n:number){
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:135_000});
+    return data(request,path+"/revisions/"+n);
+  }
+  const before=await data(request,path+"/revisions/1");
+  const arm=await ask("根据当前阀门人因检查 reach1，找出 operator1 手臂运动首次碰到的那个组件。只把该组件现有装配位置的 Y 改为 140 mm，保留其余坐标和两个人体样件，保存后重算。",2);
+  expect(arm.measurements.reach_studies.reach1.operators.operator1.status).toBe("reachable");
+  expect(arm.measurements.reach_studies.reach1.operators.operator1.sight.visible).toBe(false);
+  const sight=await ask("刚才手臂已经能到，再把仍挡住 operator1 眼睛到阀门视线的另一块板的位置 Y 改成 140 mm，其余不动并保存。",3);
+  expect(sight.measurements.reach_studies.reach1.operators.operator1.sight.visible).toBe(true);
+  expect(sight.document.reach_studies).toEqual(before.document.reach_studies);
+  expect(sight.measurements.reach_studies.reach1.operators.operator2.status).toBe("out_of_reach");
+});
+
 async function pickShaftRim(page:Page, radius:4|6) {
   const viewport=label(page,"CAD 三维视口");
   await expect(viewport).toHaveAttribute("aria-busy","false");

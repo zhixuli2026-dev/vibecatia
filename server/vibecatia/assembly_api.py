@@ -424,6 +424,19 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
                                  "diagram": diagram.model_dump(mode="json"), "measurements": report}, headers=headers)
         return Response(schematic.svg(report, revision), media_type="image/svg+xml", headers=headers)
 
+    @api.get("/{assembly_id}/revisions/{revision}/reach/{study_id}.json")
+    def ergonomic_report(project_id: UUID, assembly_id: UUID, revision: Revision, study_id: model.Identifier,
+                         owner: str = Depends(authenticate)):
+        row = store().revision(owner, project_id, assembly_id, revision)
+        document = spec.Assembly.model_validate(row["document"])
+        load_source_models(repository(), owner, project_id, assembly_id, document)
+        study = next((s for s in document.reach_studies if s.id == study_id), None)
+        report = row["measurements"].get("reach_studies", {}).get(study_id)
+        if not study or not report:
+            raise HTTPException(404, "此装配修订没有相应的人因检查报告。")
+        return JSONResponse({"assembly":str(assembly_id), "revision":revision, "study":study.model_dump(mode="json"),
+                             "measurements":report},headers={"Content-Disposition":f'attachment; filename="{study_id}-r{revision}.json"'})
+
     @api.get("/{assembly_id}/revisions/{revision}/scenes/{scene_id}.png")
     def render_scene(project_id: UUID, assembly_id: UUID, revision: Revision, scene_id: model.Identifier,
                      owner: str = Depends(authenticate)):

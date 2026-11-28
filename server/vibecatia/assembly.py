@@ -278,6 +278,15 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
                     binding_map(scene, local_shapes)
                 except ValueError as error:
                     raise GeometryError(scene.id, str(error)) from error
+        if document.reach_studies and pair is None and path is None:
+            from .ergonomics import inspect as inspect_reach
+            reports = {}
+            for study in document.reach_studies:
+                try:
+                    reports[study.id] = inspect_reach(study, instances, poses)
+                except (ValueError,RuntimeError) as error:
+                    raise GeometryError(study.id,str(error)) from error
+            response["measurements"]["reach_studies"] = reports
         if document.service_paths and path is None:
             from .service_path import travel
             response["measurements"]["service_paths"] = {

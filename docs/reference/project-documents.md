@@ -264,3 +264,11 @@
 装配修订的 `render_scenes` 保存摄像机、背景、平行光、材质表、表面绑定和像素尺寸。摄像机的眼点和瞄准点使用装配毫米坐标，垂直视场角使用度，正交投影使用垂直取景高度。灯向量从模型指向远光源，颜色采用六位十六进制 sRGB。材质包含底色、金属度和粗糙度。绑定可覆盖整个实例，也可用实例局部的语义平面覆盖该实例的默认材质。重复指定同一面或无法重建的面会令该场景校验失败。
 
 `GET /api/projects/{project_id}/assemblies/{assembly_id}/revisions/{revision}/scenes/{scene_id}.png` 根据固定装配和组件修订生成 PNG，项目权限沿用装配规则。Linux 进程使用实际 B-rep 面三角化、装配求解位置、透视或正交投影、近平面裁剪和逐像素深度比较。着色在线性空间组合漫反射与高光，再转换成 sRGB。PNG 文本元数据记录装配 ID、修订、场景 ID。场景使用定向直接光和常量环境光；纹理、物体投射的阴影、环境反射和全局光照属于后续覆盖。 [原生图像回归](../../tests/test_appearance.py) · [达索实时渲染功能范围](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/real-time-rendering-2-rtr_ua9zJx-JQzig60EL7LbqPA)
+
+## 维修可达性和视线
+
+`reach_studies` 保存目标装配实例、该实例局部坐标下的表面操作点、待检查的障碍物，以及每位操作员的肩点、眼点、视向、视场、两段臂长、手臂半径、起始角及关节限位。肩点、眼点和方向使用装配坐标。服务端按装配求解位姿变换目标点，并验证该点位于目标的实际边界。每个人体样件采用用户输入的尺寸。手臂模型用肩部偏航、仰角和肘部屈曲模拟伸手，沿选定的向上或向下肘部姿态解析求解。几何不可达、越过关节限位和途中首次接触分别报告。
+
+从起始角到目标角按归一化时间做关节角线性插值。碰撞检查将两段手臂视作胶囊体，以其中心线至障碍实体的距离减去半径作为间隙，使用各关节角速度和臂长给出的空间速度上界推进。首次接触容差为 0.02 mm。视线使用从眼点通往目标点的有限线段，按实际 B-rep 交点距离确定第一个遮挡物，并检验水平、垂直视场和目标自身遮挡。该样件覆盖单臂和固定躯干的几何校核，全身姿态舒适度、力量及其他动作路径需独立验证。
+
+`GET /api/projects/{project_id}/assemblies/{assembly_id}/revisions/{revision}/reach/{study_id}.json` 下载该修订的输入、目标、各人体姿态、运动接触与目视结果。 [解析位置和独立碰撞校核](../../tests/test_ergonomics.py) · [达索人体姿态分析范围](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/human-posture-analysis-2-hpa_Zef1pXjOT8qTT4uLdkTgXA)

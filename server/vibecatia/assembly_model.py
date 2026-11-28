@@ -11,6 +11,7 @@ from .model import (AxisName, DatumMark, EdgeReference, FaceSide, HoleSeat, Iden
                     PublicationName, Record, SurfaceToleranceMark)
 from .schematic_model import Schematic
 from .appearance_model import RenderScene
+from .ergonomics_model import ReachStudy
 
 
 MAX_DIRECT_INSTANCES = 512
@@ -442,6 +443,7 @@ class AnnotationView(Record):
 class Assembly(Record):
     instances: Annotated[list[Instance], Field(min_length=1, max_length=MAX_DIRECT_INSTANCES)]
     render_scenes: Annotated[list[RenderScene], Field(max_length=16)] = Field(default_factory=list, exclude_if=lambda value: not value)
+    reach_studies: Annotated[list[ReachStudy], Field(max_length=12)] = Field(default_factory=list, exclude_if=lambda value: not value)
     default_representation: Literal["exact", "envelope"] | None = Field(default=None, exclude_if=lambda value: value is None)
     drilling: Annotated[list[AssemblyHole], Field(max_length=48)] = Field(default_factory=list, exclude_if=lambda value: not value)
     mates: Annotated[list[Mate], Field(max_length=96)] = Field(default_factory=list, exclude_if=lambda value: not value)
@@ -474,6 +476,11 @@ class Assembly(Record):
         for scene in self.render_scenes:
             if any(b.instance not in identifiers for b in scene.bindings):
                 raise ValueError(f"外观场景 {scene.id} 含未找到的装配实例。")
+        if len({s.id for s in self.reach_studies}) != len(self.reach_studies):
+            raise ValueError("人因检查必须使用唯一 ID。")
+        for study in self.reach_studies:
+            if not {study.target_instance, *study.obstacles} <= identifiers:
+                raise ValueError(f"人因检查 {study.id} 含未找到的装配实例。")
         for item in self.instances:
             for name, drive in item.mate_drives.items():
                 if isinstance(drive, ExternalPlaneDrive) and (drive.target.instance not in identifiers or drive.target.instance == item.id):
