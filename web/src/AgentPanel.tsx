@@ -7,6 +7,7 @@ import type { AgentProposal, Document, EdgeReference, PlanarFaceReference } from
 import { faceLabel } from "./model";
 
 const commandNames: Record<string, string> = {
+  define_geometry_set: "定义几何集", move_geometry_member: "移动几何集成员",
   set_parameter: "设置参数", add_feature: "添加特征", replace_feature: "修改特征",
   remove_feature: "删除特征", set_outputs: "设置输出", set_suppression: "设置特征抑制", set_publication: "更新发布几何",
   set_configuration: "切换配置", set_design_check: "更新设计检查", set_material: "设置材料",

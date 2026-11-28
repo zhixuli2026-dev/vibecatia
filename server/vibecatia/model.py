@@ -2343,7 +2343,17 @@ class CatalogOrigin(Record):
     category: Annotated[str, StringConstraints(min_length=1, max_length=120)]
 
 
+class GeometrySet(Record):
+    id: Identifier
+    name: PublicationName
+    kind: Literal["geometrical", "ordered"] = "geometrical"
+    parent: Identifier | None = None
+    members: list[Identifier] = Field(default_factory=list)
+
+
 class PartSettings(Record):
+    geometry_sets: Annotated[list[GeometrySet], Field(max_length=128)] = Field(
+        default_factory=list, exclude_if=lambda values: not values)
     catalog_origin: CatalogOrigin | None = Field(default=None, exclude_if=lambda v:v is None)
     parameters: dict[Identifier, ParameterValue] = Field(default_factory=dict)
     configurations: Annotated[dict[Identifier, dict[Identifier, ParameterValue]], Field(max_length=64)] = Field(
@@ -2417,6 +2427,10 @@ class Document(PartSettings):
         ids = {feature.id for feature in self.features}
         if len(ids) != len(self.features):
             raise ValueError("Feature identifiers must be unique")
+        if self.geometry_sets:
+            from .geometry_sets import ordered_features
+            if ordered_features(self.features, self.geometry_sets) != self.features:
+                raise ValueError("特征历史与有序几何集或建模依赖不一致。")
         if len(set(self.outputs)) != len(self.outputs) or not set(self.outputs) <= ids:
             raise ValueError("Outputs must be distinct existing feature identifiers")
         if any(item.reference.source not in self.outputs for item in self.manufacturing_marks):

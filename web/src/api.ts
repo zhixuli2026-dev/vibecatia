@@ -214,7 +214,9 @@ export type MachiningReport = { postprocessor: string; verified: boolean; residu
     | { kind: "xyzac"; start: MachinePose; poses: MachinePose[]; phase: "rough" | "finish" | "multi_axis"; support_area_mm2?: number }
   ))[] };
 
+export type GeometrySet = {id:string;name:string;kind:"geometrical"|"ordered";parent:string|null;members:string[]};
 export type Document = {
+  geometry_sets?: GeometrySet[];
   parameters: Record<string, ParameterValue>;
   features: Feature[];
   outputs: string[];

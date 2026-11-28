@@ -1575,6 +1575,80 @@ test("E93B real conversation restricts an existing supplier release then renames
   }
 });
 
+function hybridPanel(withGroups=false) {
+  return {features:[
+    {id:"rail",kind:"curve",curve_type:"polyline",points:[[0,0,0],[30,0,0]]},
+    {id:"main",kind:"surface_extrude",curve:"rail",axis:"Y",distance:20},
+    {id:"wall",kind:"surface_extrude",curve:"rail",axis:"Z",distance:7},
+    {id:"trim",kind:"surface_trim",surface:"main",plane:"YZ",offset:15},
+    {id:"solid",kind:"surface_thicken",surface:"trim",thickness:3}
+  ],outputs:["solid"],publications:{Mount:{kind:"plane",reference:{source:"solid",side:"+X"}}},
+  geometry_sets:withGroups?[{id:"skeleton",name:"骨架",members:["rail"]},
+    {id:"master",name:"主面",kind:"ordered",members:["main","wall"]},
+    {id:"finish",name:"修边",kind:"ordered",parent:"master",members:["trim","solid"]}]:[]};
+}
+
+test("E94 organizes a hybrid panel, previews dependent faces, rejects a cycle and restores the nested tree from a package",async({request,page})=>{
+  test.setTimeout(200_000);
+  page.setDefaultTimeout(20_000);
+  const {project,root}=await seed(request,"E94 曲面工程",hybridPanel());
+  await open(page,project.id,"零件");await page.getByText("几何集与构建顺序",{exact:true}).click();
+  async function define(id:string,name:string,kind:string,parent=""){
+    await label(page,"集合标识").fill(id);await label(page,"集合名称").fill(name);
+    await label(page,"集合类型").selectOption(kind);await label(page,"上级集合").selectOption(parent);
+    await button(page,"预览集合定义").click();await button(page,"应用几何集变更").click();
+  }
+  async function preview(feature:string,to:string,before=""){
+    await label(page,"待移动特征").selectOption(feature);await label(page,"目标几何集").selectOption(to);
+    await label(page,"插入到成员之前").selectOption(before);await button(page,"预览移动影响").click();
+  }
+  await define("skeleton","骨架","geometrical");await define("master","主面","ordered");await define("finish","修边","ordered","master");
+  for(const [feature,to] of [["rail","skeleton"],["main","master"],["wall","master"],["trim","finish"],["solid","finish"]]){
+    await preview(feature,to);await button(page,"应用几何集变更").click();
+  }
+  const grouped=await save(page,project.id,2);
+  expect(grouped.measurements.volume).toBeCloseTo(900);expect(grouped.document.geometry_sets[2].parent).toBe("master");
+  const query=(path:string,revision:number,kind:string,payload:object)=>data(request,path+"/revisions/"+revision+"/selection/"+kind,payload);
+  const z=grouped.measurements.minimum[2]+1.5;
+  const face={point:[30,10,z],normal:[1,0,0],source:"solid"},edge={point:[30,20,z],tolerance:.1,source:"solid"};
+  const originalFace=await query(root,2,"face",face),originalEdge=await query(root,2,"edge",edge);
+  await preview("main","finish","trim");
+  const impact=page.getByRole("region",{name:"几何集变更预览"});await expect(impact).toContainText("main、trim、solid");
+  await expect(impact).toContainText("Mount");await button(page,"应用几何集变更").click();
+  await preview("wall","finish","main");await button(page,"应用几何集变更").click();
+  const changed=await save(page,project.id,3);
+  expect(changed.document.features.map((f:{id:string})=>f.id)).toEqual(["rail","wall","main","trim","solid"]);
+  expect(changed.measurements.volume).toBeCloseTo(900);expect(changed.measurements.publications).toEqual(grouped.measurements.publications);
+  await preview("main","finish");await expect(page.getByRole("alert")).toContainText("循环");
+  await expect(button(page,"应用几何集变更")).toHaveCount(0);expect((await data(request,root)).current_revision).toBe(3);
+  await page.getByText("项目包",{exact:true}).click();const event=page.waitForEvent("download");await button(page,"下载已保存项目包").click();
+  const upload=page.waitForResponse(r=>r.url().endsWith("/api/projects/import-package"));
+  await label(page,"VibeCATIA 项目包").setInputFiles({name:"panel.vibecatia",mimeType:"application/zip",buffer:await readFile((await (await event).path())!)});
+  const res=await upload;expect(res.status(),await res.text()).toBe(201);const restored="/api/projects/"+(await res.json()).id;
+  expect((await data(request,restored+"/revisions/2")).document).toEqual(grouped.document);
+  expect((await data(request,restored+"/revisions/3")).document).toEqual(changed.document);
+  expect(await query(restored,3,"face",face)).toEqual(originalFace);expect(await query(restored,3,"edge",edge)).toEqual(originalEdge);
+});
+
+test("E94B real conversation organizes the selected surface then uses the previous destination to reorder a shared guide consumer",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");test.setTimeout(320_000);
+  const {project,root}=await seed(request,"E94 对话混合集",hybridPanel(true));
+  await open(page,project.id,"零件");await page.getByText("几何集与构建顺序",{exact:true}).click();
+  await page.getByRole("navigation",{name:"几何集树"}).getByRole("button",{name:"main",exact:true}).click();
+  await button(page,"设计对话").click();
+  async function ask(prompt:string,n:number){
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:130_000});
+    return data(request,root+"/revisions/"+n);
+  }
+  const one=await ask("把我选中的曲面特征移到名为修边的有序几何集，放在 trim 成员之前。只调整分组，保留原几何和发布接口，直接保存。",2);
+  expect(one.document.geometry_sets[2].members).toEqual(["main","trim","solid"]);
+  const two=await ask("把同样复用骨架导线的另一个曲面 wall 也移进刚才那个有序集，排在刚移动的曲面前面。别改造型或发布接口，直接保存。",3);
+  expect(two.document.geometry_sets[2].members).toEqual(["wall","main","trim","solid"]);
+  expect(two.document.features.map((f:{id:string})=>f.id)).toEqual(["rail","wall","main","trim","solid"]);
+  expect(two.measurements.publications.Mount).toEqual(one.measurements.publications.Mount);expect(two.measurements.volume).toBeCloseTo(900);
+});
+
 async function pickShaftRim(page:Page, radius:4|6) {
   const viewport=label(page,"CAD 三维视口");
   await expect(viewport).toHaveAttribute("aria-busy","false");

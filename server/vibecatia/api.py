@@ -40,6 +40,7 @@ from .settings import Settings
 from .source_import import EXTENSIONS, MAX_SOURCE_BYTES, check_source
 from .worker import (evaluate, evaluate_difference, evaluate_inspections, evaluate_measurement, evaluate_section, evaluate_surface_continuity,
                      evaluate_surface_curvature, export_flat_pattern, pick_edge, pick_face, pick_vertex, recognize_step, sketch_with_history)
+from . import geometry_sets
 
 RevisionNumber = Annotated[int, ApiPath(ge=1)]
 logger = logging.getLogger(__name__)
@@ -309,6 +310,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def installation_bores(project_id:UUID,revision:RevisionNumber,owner:str=Depends(authenticate)):
         saved=repository().revision(owner,project_id,revision)
         return geometry_request(project_id,model.Document.model_validate(saved["document"]),enterprise_catalog.measure_bores)["bores"]
+
+    @app.post("/api/projects/{project_id}/geometry-sets/preview")
+    def preview_geometry_set(project_id: UUID, request: geometry_sets.Preview, owner: str = Depends(authenticate)):
+        repository().project(owner, project_id)
+        try:
+            return geometry_sets.preview(request.document, request.edit)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
 
     @app.get("/api/projects/{project_id}/parts")
     def project_parts(project_id: UUID, owner: str = Depends(authenticate)):

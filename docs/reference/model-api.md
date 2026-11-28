@@ -398,3 +398,9 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 `datum_point.layout` 记录 `source`、`instance` 和 `hole` 三个稳定 ID，重建时取旋转和平移后的孔心并用支撑面的基变换到三维。使用常规 `datum` 发布后，其他零件可按修订引用该点。改变共享细部会联动所有引用实例，改变单个实例的放置位置只移动该实例。删除已引用的孔会在对应基准报告错误。 [源模型与独立下游零件的回归](../../tests/test_layout_view.py)
 
 `GET /api/projects/{project_id}/revisions/{revision}/layouts/{view_id}.dxf` 使用该修订已求解的布局数据。每个定义写入一个 DXF 块，每个实例写入一个 INSERT。非零 U、V 放置尺寸分别导出线性 DIMENSION，测量方向是布局局部坐标轴。孔保留 CIRCLE，外框保留闭合 LWPOLYLINE。VIBECATIA XDATA 记录项目、修订和原生对象 ID。二维文件使用布局平面坐标，空间坐标及所在平面的方向保存在修订的 `measurements.layouts` 中。
+
+## 混合零件中的嵌套几何集
+
+零件可保存 `geometry_sets`，每项包含稳定的 `id`、显示名 `name`、集合类型 `kind`、可选上级 `parent` 和直接成员序列 `members`。一个特征可以被任意后续特征引用，树上只归属于一个集合。省略集合的旧零件仍按原特征历史重建。普通集合保存组织关系，有序集合的直接成员同时约束构建顺序；各级集合可独立命名和嵌套。
+
+`POST /api/projects/{project}/geometry-sets/preview` 接收当前零件文档和一次编辑。`define_geometry_set` 可建立、重命名或调整上级。`move_geometry_member` 按特征 ID 移动，`destination` 为空时返回根节点，`before` 可指定目标集中的前插位置。重排时，同时满足建模依赖和有序集的先后约束，可同时重建的节点优先沿用旧历史顺序。预览回传候选文档、位置改变的成员及其下游特征、引用的发布接口和制造标注。层级循环、成员重复、特征缺失或顺序与依赖矛盾会返回 422。应用预览后经正常修订接口重建持久化，项目包按修订记录完整集合树。 [几何集模型与依赖算法](../../server/vibecatia/geometry_sets.py)

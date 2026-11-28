@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { GeometrySets } from "./GeometrySets";
 import { MoldEquipmentReport } from "./MoldEquipmentReport";
 import { PlyPlacement } from "./PlyPlacement";
 import { ScanInspection } from "./ScanCylinderEditor";
@@ -820,6 +821,8 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           {!branchMode && <button disabled={isLoading} onClick={() => void run(() => open(project))}>重新打开</button>}
         </div>
         <SceneSelectionTools model={sceneSelection} selection={selectedItems} available={draft.outputs} disabled={isLoading || !mesh} />
+        <GeometrySets key={project.id} api={api} project={project.id} draft={draft} selected={selectedItems} editable={canEditProject}
+          busy={isLoading} select={(id,additive)=>chooseFeatures([id],additive)} change={updateDraft} run={run} />
         <ul className="feature-list">
           {draft.features.filter(feature => sceneSelection.matches(feature.id + " " + (kinds[feature.kind] ?? feature.kind))).map(feature => <li key={feature.id}>
             <button disabled={isLoading} aria-pressed={selectedItems.includes(feature.id)} onClick={event => chooseFeatures([feature.id], event.shiftKey)}>
