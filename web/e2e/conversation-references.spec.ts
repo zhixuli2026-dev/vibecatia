@@ -263,6 +263,27 @@ test("E76G rejects a face-interior edge click before adding a chip and repairs a
   expect((await data(request,"/api/design/threads/"+turn.thread_id)).turns).toHaveLength(1);
 });
 
+test("E76H snaps a near-silhouette edge click to the real top rim of the solid",async({page,request})=>{
+  const model=await fixture(request);
+  await enter(page);await button(page,"打开列表").click();
+  await page.getByLabel("打开项目",{exact:true}).selectOption(model.project.id);
+  await button(page,"设计对话").click();await button(page,"拾取边").click();
+  const view=page.getByLabel("设计三维视口",{exact:true});
+  await expect(view).toHaveAttribute("aria-busy","false");await button(page,"俯视").click();
+  const box=(await view.boundingBox())!;
+  const tangent=Math.tan(19*Math.PI/180);
+  const distance=Math.hypot(40,24,8)*.5/Math.sin(Math.atan(tangent*Math.min(1,box.width/box.height)))*1.15;
+  const rimX=box.width/2+20*box.height/(2*tangent*(distance-4));
+  await view.click({position:{x:rimX+2,y:box.height/2}});
+  await expect(page.getByLabel("本轮参考几何")).toContainText("移除 边");
+  const turn=await send(page,"量这条边。");
+  const edge=turn.context.part.selections[0];
+  expect(edge.reference.adjacent.map((face:{side:string})=>face.side).sort()).toEqual(["+X","+Z"]);
+  expect(edge.point_on_edge[0]).toBeCloseTo(20,5);
+  expect(edge.point_on_edge[2]).toBeCloseTo(8,5);
+  expect(turn.context.part.picks[0].point).toEqual(edge.point_on_edge);
+});
+
 test("E76B real model cuts the referenced face, sets one clamp gap and tolerances the selected second-page dimension", async ({ page, request }) => {
   test.skip(process.env.VIBE_E2E_REAL_MODEL !== "1", "Requires the isolated real model service");
   test.setTimeout(460_000);
