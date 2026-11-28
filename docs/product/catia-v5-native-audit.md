@@ -1,0 +1,94 @@
+# CATIA V5 原生设计能力复核
+
+2026-11-28。对照基线为 VibeCATIA 的 `ea4e4e3` 和 Linux 镜像 `37ceb76bed9d`。**上一轮的验收范围是 E01–E67 所定义的工程样件。日常机械设计仍有缺项，专项工作台也有整类遗漏。** 例如，安装板能打沉孔、装配能算配合、工程图能出剖视，但目前做不完“三块板合装钻孔，底板攻丝，阶梯剖视出图”这一项常规设计任务。 [既有验收](../quality/implementation-status.md) · [新场景与判据](../quality/product-e2e-requirements.md#v5-原生能力复核的待建场景)
+
+## 基线与口径
+
+本轮从达索公开的 V5 产品目录反查七个领域，核对本地文档模型、内核操作、浏览器入口、对话选区、测试源码及运行中服务的 OpenAPI。P1/P2/P3 在官方目录里是产品层级，本文的“优先”只表示对 VibeCATIA 用户主流程的影响。各版本、配置和选件的命令集合不同，本轮按工程任务对标，未计算整个品牌的功能覆盖率。产品继续独立部署在 Linux 上，全部验收使用自建样件、自有项目包及中性文件。 [V5 产品范围](https://www.3ds.com/products/catia/catia-v5) · [独立产品边界](../decisions/0007-standalone-cad-exchange.md)
+
+| 官方产品领域 | 本轮重点反查的能力 |
+| --- | --- |
+| [机械设计][mechanical] | Sketcher、Part Design、特征识别、装配、关联与交互制图、FTA、焊接与型材、薄壁成型件、钣金、模具与复材 |
+| [曲面与造型][style] | GSD 线框和曲面、FreeStyle/ICEM、细分造型、扫描重建、外观渲染和白车身专项 |
+| [数字样机与知识工程][synthesis] | 空间检查、运动副、拆装、轻量化、人体工学、规则与参数优化 |
+| [设备与系统][systems] | 电气、管路、二维示意与三维布置、制造展平、风管、线槽、设备占位及工厂布置 |
+| [工程分析][analysis] | 零件和装配分析、壳与实体网格、模态与动态响应 |
+| [制造加工][machining] | 钻铣、曲面多轴、车削、多滑板及机床定义与验证 |
+| [数据基础与交换][infra] | 中性精确几何、可编辑工程历史、结构和属性的选择性交付 |
+
+## 优先影响机械设计的九组缺口
+
+| 验收组 | 用户要完成的任务 | 当前做到哪里，具体卡在哪里 |
+| --- | --- | --- |
+| E68 草图 | 在斜面上创建长圆槽，保留相切，自动补齐剩余驱动尺寸 | 已有点吸附、自动水平/垂直、手工相切和自由度反馈。求解草图的独立图元只有线、圆、弧、样条。缺长圆槽预定义轮廓、原生椭圆和选区自动标注。 [草图契约](../../server/vibecatia/model.py) · [交互](../../web/src/SketchEditor.tsx) · [达索零件设计][pd] |
+| E69 零件细节 | 在选中面建有底孔深、有效螺纹深及螺距的螺孔，将孔标注交给制图 | 已有盲孔、贯穿孔、柱形沉孔、锥形沉孔和标准螺钉参数。`Holes` 仅表示几何与孔座。普通实体边圆角也只有一个尺寸，曲面过渡中已有的变半径能力无法作为实体边圆角使用。 [零件契约](../../server/vibecatia/model.py) · [标准件](../../server/vibecatia/standard_parts.py) · [达索零件设计][pd] |
+| E70 无历史实体再设计 | 收到 STEP 后，把原有孔和型腔识别为可独立改尺寸的本地特征 | 当前可回读 B-rep、选取真实几何并在导入特征之后追加操作。未找到将已有孔、型腔识别并重构为带依赖的原生特征树的用户入口。 [导入](../../server/vibecatia/source_import.py) · [交换 E2E](../../web/e2e/exchange.spec.ts) · [达索 FR1][fr1] |
+| E71 柔性子装配 | 装入同一只夹具两次，左夹具张开 10 mm，右夹具张开 30 mm，各自受上级配合驱动 | 已有层级、复用、刚体变换、配合和机构。求解先完成子装配，再放置整体。实例没有内部自由度覆盖。修改源定义或移动整个实例，都无法表示这两个独立工作位。 [实例模型](../../server/vibecatia/assembly_model.py) · [求解顺序](../../server/vibecatia/assembly.py) · [V5 装配认证范围][cert] |
+| E72 装配级加工 | 从总装选三块板同钻，一次定义上板沉孔、中板通孔、下板攻丝，并指定受影响实例 | 装配文档有实例、配合、机构、路线和标注，缺装配级切除特征、作用对象清单及向零件传递的选择。已有发布基准和零件内开孔可参与上下文设计。 [装配契约](../../server/vibecatia/assembly_model.py) · [达索装配设计][assembly] |
+| E73 生产图纸 | 让剖切线跨过错位的孔，生成阶梯剖视；对斜面生成真形辅助视图 | 当前七种视图可制作普通投影、剖视、局部放大、展开等。剖视用 XY 平面及高度，缺多段剖切线、按斜面定向的辅助视图、局部剖和断裂视图。现有 PDF/DXF 交付流程可复用。 [视图定义](../../server/vibecatia/drawing_model.py) · [实际投影](../../server/vibecatia/drawing.py) · [达索制图][gdr] |
+| E74 线框与自由曲面 | 用可改节距的螺旋线驱动扫掠，或跨周期接缝调整有孔外壳并验形 | 缝合、修复、G2/G3 桥接、控制网和四边补片已有专项。空间曲线由点列、Bézier、样条或 NURBS 定义，缺参数化螺旋线及任意截面规律的自适应扫掠。区域变形代码明确拒绝 U/V 周期 B 样条，限制针对这一操作。 [曲面构造](../../server/vibecatia/model.py) · [区域变形](../../server/vibecatia/surface_region_deform.py) · [达索 GSD][gsd] |
+| E75 大装配与简化表示 | 只加载装配外形，定位并精确编辑一个深层实例，同时保持全装 BOM | E29 使用 120 个叶实例。每个装配文档最多 64 个直接实例，服务在遍历中累计全部展开组件，超过 256 个就拒绝。缺可保存的轻量/精确表示切换和外包络交付，这是可打开的装配规模与数据表达的功能限制。 [装配装载](../../server/vibecatia/assembly_api.py) · [E29 样件](../../web/e2e/assembly-occurrences.spec.ts) · [达索 DMU Optimizer][dmo] |
+| E76 跨文档连续对话 | 一条消息同时指向零件面、装配中指定夹具和图纸尺寸，下一轮只改其中一个 | 已有真实面、边、点和组件选区，消息固定修订，装配命中可解析叶实例路径。单条消息只能带一个零件或一个装配的显式选区，无图纸尺寸选区。此项源于 VibeCATIA 的 AI 产品要求。 [消息契约](../../server/vibecatia/conversation.py) · [真实对话用例](../../web/e2e/conversation-geometry.spec.ts) |
+
+建议首个贯穿件采用“双夹具三层钻模”。从选面建孔、装配内分配工作位，一直做到两页图纸及工程包回读，优先覆盖 E69、E71、E72、E73、E76。这里每个建模动作都会改变下游可量测的孔、装配位置或图纸内容。 [待建场景](../quality/product-e2e-requirements.md#v5-原生能力复核的待建场景)
+
+## 专项工作台与其余差距
+
+“部分”表示仓库有相邻工作流，右栏写出仍需验收的交付能力。“未见入口”表示在此基线的文档类型、UI 与用例中没有找到可执行的对应流程。各项优先次序可按首批客户的实际工件调整。
+
+| 验收组与领域 | 本地现状 | 对标遗漏 |
+| --- | --- | --- |
+| E77 结构型材与焊接 | 未见入口。当前可用实体和装配画出机架外形 | 按骨架生成型材、端切、统计切长，建立焊道、焊缝符号及材料用量。 [机械产品目录][mechanical] · [Weld Design][weld] |
+| E78 钣金生产 | 部分。原生板件能折展、开孔、处理避让并运行成形样件 | 输入等厚 STEP 折弯件后识别壁和折弯、选定折弯局部展开，卷壁、料斗及曲边法兰/错台。 [钣金实现](../../server/vibecatia/sheet_metal.py) · [Sheetmetal Production][sh1] · [航空钣金][asl] |
+| E79 扫描逆向 | 未见点云或扫描网格重建入口。当前三种输入为 STEP、IGES、DXF | 扫描配准、滤点、网格修补、分片拟合并按扫描偏差生成曲面。 [导入格式](../../server/vibecatia/source_import.py) · [达索扫描与曲面重建][scan] |
+| E80 细分造型 | 部分。可编辑有理样条控制网 | 缺细分笼的挤出、折痕、局部加密及向工程曲面转换。 [曲面模型](../../server/vibecatia/model.py) · [造型目录][style] |
+| E81 数字样机与机构 | 部分。有闭环、连续间隙和开模行程验证 | 可复用的拆装轨迹与扫掠体，以及显式齿轮、齿条和螺旋副的定义。 [运动副契约](../../server/vibecatia/inspection_model.py) · [Fitting Simulator][fitting] · [Kinematics][kin] |
+| E82 知识工程 | 部分。有单位公式、检查、配置和可复用模板 | 跨对象的专家规则集、设计试验和按目标优化，需保存可复查的输入、可行域与结果。 [知识工程实现](../../server/vibecatia/knowledge.py) · [Knowledge Expert][kwe] · [Product Engineering Optimizer][peo] |
+| E83 三维制造标注 | 部分。支持多种 PMI、总装复合位置度及 AP242 | 未见圆跳动、全跳动、圆柱度的语义类型，也缺对应的三维到二维提取与交换回读验收。 [零件标注](../../server/vibecatia/model.py) · [总装标注](../../server/vibecatia/assembly_model.py) · [达索 FTA][fta] |
+| E84 成型件和模具 | 部分。已有分型、抽芯与开模干涉 | 薄壁成型件功能特征、标准模架、顶出系统、浇口流道及冷却水路的关联设计。 [模具实现](../../server/vibecatia/mold_tooling.py) · [机械产品目录][mechanical] · [Mold Tooling Design][mold] |
+| E85 复材制造 | 部分。已有双曲率铺放、剪切与起皱评估、裁片及搭接 | 车间用逐层铺贴手册与激光投影准备、投影坐标和铺层版本的回溯。 [复材实现](../../server/vibecatia/energy_laminate.py) · [Composites Laser Projection][laser] |
+| E86 设备与系统 | 部分。已有管道、分支线束和逻辑线号 | 缺等长线束制造展平、钉板图、风管、线槽、PCB 布置和工厂空间预留等专门对象；现有连线示意图可作输入。 [示意图模型](../../server/vibecatia/schematic_model.py) · [设备目录][systems] · [Harness Flattening][harness] |
+| E87 工程分析 | 部分。已有静力及特定装配接触/传热样件 | 未见通用壳网格建模、模态和谐响应求解的浏览器任务。 [静力输入](../../server/vibecatia/analysis_model.py) · [专项接触](../../server/vibecatia/nonlinear_contact_model.py) · [分析目录][analysis] |
+| E88 制造加工 | 部分。已有钻铣、指定机型的曲面五轴程序及回读 | 缺车削、多滑板协同、机床运动链定义和跨机型验证。 [加工模型](../../server/vibecatia/model.py) · [加工目录][machining] |
+| E89 独立二维设计 | 部分。工程图来源为零件或装配，DXF 可导入平面草图 | 从空白图纸绘制可约束二维几何、复用二维细部、以概念布置驱动 3D。 [图纸模型](../../server/vibecatia/drawing_model.py) · [DXF 读取](../../server/vibecatia/dxf_sketch.py) · [机械产品目录][mechanical] |
+| E90 外观评审 | 部分。浏览器已有真实 WebGL、相机和几何选择 | 缺可持久化并交付的材质外观、灯光、场景与产品渲染。 [视口](../../web/src/Viewport.tsx) · [达索造型与渲染][scan] |
+| E91 人体工学 | 未见入口 | 数字人尺寸、姿态、维修伸手可达性与视野分析。 [数字样机目录][synthesis] |
+| E92 标准件与企业目录 | 部分。内置 ISO 4762 螺钉和 ISO 7089 垫圈，有单独的特征模板 | 缺可维护的目录分类、系列尺寸和配套选型，以及企业标准件更新对 BOM 的影响检查。 [标准件实现](../../server/vibecatia/standard_parts.py) · [达索装配设计][assembly] |
+| E93 供应商交换 | 部分。已有自有项目包、STEP 和冻结交付清单 | 缺按实例和属性选择性发布，仅交付外壳、指定接口及获准标注。 [项目包](../reference/project-package.md) · [Product Data Filtering][df1] |
+| E94 混合模型结构与工程复用 | 部分。特征按顺序保存，多实体可分别输出，有抑制和历史操作 | 缺可命名嵌套几何集、有序几何集及跨集合移动时的依赖预览；复杂曲面工程难以按骨架、主面和修边组织。 [文档模型](../../server/vibecatia/model.py) · [达索 GSD][gsd] |
+
+行业目录还有白车身连接及模板、铸锻件优化、船体分舱与通道、波导、管吊架等独立产品。现有零件、布管及装配样件没有验证这些专项。其需求仍须以相应行业的可交付工件细化，E68–E94 是本轮可定义验收的工作包。 [机械设计][mechanical] · [造型目录][style] · [设备目录][systems]
+
+## 本轮验证证据
+
+- 查询运行中服务的公开 OpenAPI，并在同一 Linux API 镜像内直接运行文档验证器。六组有效输入均被接受；添加孔螺距、阶梯剖视类型、柔性实例字段、螺旋曲线类型、同轮双文档选区、65 个直接实例这六个对照输入均被拒绝。通过源码确认剖切方向、展开组件总数和周期曲面限制。此处的拒绝是当前功能边界。
+- Windows 开发环境实跑 40 条既有回归，覆盖约束曲线草图、实体特征、曲面构造/修复、装配定位及图纸回读。隔离 Linux Compose 上，Chromium 与 Firefox 分别通过 E29、E40、E62A/B，共 6 条。E29 查找 120 个叶实例中的重复件并检验超限反馈，E40 修复接缝并量测连续性，E62 验证工程包复原、改型与重出图。 [装配用例](../../web/e2e/assembly-occurrences.spec.ts) · [缝合用例](../../web/e2e/surfaces.spec.ts) · [工程包用例](../../web/e2e/cad-depth.spec.ts)
+- 本轮 Playwright 收集 16 个文件、226 个浏览器测试项，含同场景的两个浏览器版本。E68–E94 目前均为待建测试设计。本轮复验采用既有镜像与独立 QA 数据库/桶，结束后应用健康正常。QA 启停前后 Docker 镜像 36.49 GB、构建缓存 11.83 GB，C 盘可用空间约 37.021 GB 和 37.019 GB。 [此前整套 Linux 运行记录](../quality/implementation-status.md)
+
+[mechanical]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/mechanical-design-solutions__WVQK5C9Rw-Yaii1sggq7A
+[style]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/shape-design-styling-solutions_6L3TYOZdS4Sw9kPtvq5JWg
+[synthesis]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/product-synthesis-solutions_fOcpbazWS1OqiDOKZcaKXA
+[systems]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/equipment-systems-engineering-solutions_XduAm0M1QRq0wycj3y-g7A
+[analysis]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/analysis-solutions_1WaSA7vvS1qbL9D4vj89yA
+[machining]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/machining-solutions_pARYeZIrSs-VBqSX2HcbaQ
+[infra]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/infrastructure-solutions_5k5PwKX1TDOo6l8WbhWv9A
+[pd]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-part-design-2-pdg_wUklCUysT4GXL-WVU4ZrWQ
+[cert]: https://www.3ds.com/edu/skills/certification/other-solutions
+[fr1]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-part-design-feature-recognition-1-fr1_jiTxzxRqSfah2CnHSpa9mQ
+[assembly]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-assembly-design-2-asd_Lx2jW-oPR9qcb3gZNgrKhw
+[gdr]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-generative-drafting-2-gdr_zMnLy9wbSG6u6Euasa7Phg
+[gsd]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-generative-shape-design-2-gsd_vgfymamHROiaVx-Nf0Ghhg
+[dmo]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/dmu-optimizer-2-dmo_0NkuJp9QQ7-Sa77583n9qA
+[weld]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-weld-design-1-wd1_-AUYFGDhQ7ubVvuHzco8Bg
+[sh1]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-sheetmetal-production-1-sh1_4Zwml64aQ7qbNP9hHIYsSQ
+[asl]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-aerospace-sheetmetal-design-asl_OsCcwnwBQ0CIkRiAMo4n6g
+[scan]: https://www.3ds.com/fileadmin/PRODUCTS-SERVICES/CATIA/PDF/CATIA-ICEM-Shape-Design-Brochure.pdf
+[fitting]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/dmu-fitting-simulator-2-fit__iTuXWGbQ4SPbGz7nx-Qeg
+[kin]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/dmu-kinematics-simulator-2-kin_5TFJgAkXQbuBy3zwMAj1dg
+[kwe]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-knowledge-expert-1-ke1_aDM19tBjT0G0mookEL7lJw
+[peo]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-product-engineering-optimizer-2-peo_jR1Dtn5-TKGEWh-WqPuX2w
+[fta]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-3d-functional-tolerancing-and-annotations-2-fta_g6WGTlSlT1ii20jkZdd6sQ
+[mold]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-mold-tooling-design-2-mtd_Ot9rlE_9TgiOTiOrXI7h5A
+[laser]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-composites-laser-projection-2-cla_FYZfkY2ISQmt4h_joigbUg
+[harness]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-electrical-harness-flattening-2-ehf_7rsbQTVuQvGZlk-OWA0iMg
+[df1]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-product-data-filtering-1-df1_Ixdj8HZTTYaRgrm7UM7lQg

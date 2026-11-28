@@ -1,5 +1,7 @@
 # VibeCATIA 与 CATIA 功能对标
 
+2026-11-28 按达索 V5 七个产品领域复核后，已登记 E68–E94 共 27 组待建验收。下文保留既有规划和各镜像样件的演进记录。已通过的曲面、装配和出图样件均有适用边界，当前边界及新发现以本轮复核为准。 [原生能力复核](catia-v5-native-audit.md) · [新验收场景](../quality/product-e2e-requirements.md#v5-原生能力复核的待建场景)
+
 本次以 CATIA V5 的通用机械设计工作台为主，参考 Dassault Systèmes 的机械设计课程与认证范围。首发目标是覆盖常见机械项目的完整工作流。CATIA V5 的产品组合还包括高级造型、设备与系统工程、制造及专项分析，这些能力另有行业和交付要求。 [CATIA V5 产品范围](https://www.3ds.com/products/catia/catia-v5) · [机械设计产品](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/mechanical-design-solutions__WVQK5C9Rw-Yaii1sggq7A) · [机械设计认证](https://www.3ds.com/edu/skills/certification/professional/mechanical-designer)
 
 首发覆盖按 VibeCATIA 的功能用例和样件计算。下表记录规划，[自由曲面复核](#自由曲面复核)记录当前入口、实测边界及与 CATIA 的差距。产品对标依据达索的产品说明和用户帮助。VibeCATIA 用解析样件、独立计算和交付文件回读进行工程验收。 [独立 CAD 和文件交换](../decisions/0007-standalone-cad-exchange.md)

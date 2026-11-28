@@ -5,7 +5,7 @@
 | 位置 | 记录内容 | 当前入口 |
 | --- | --- | --- |
 | `docs/product-design.md` | 产品边界、模块覆盖、总体架构、质量目标和发布计划 | [产品与技术设计](product-design.md) |
-| `docs/product/` | 产品任务、功能需求、现状复核与对标 | [产品形态与功能需求](product/product-review-and-requirements.md) · [CATIA 功能对标](product/catia-benchmark.md) |
+| `docs/product/` | 产品任务、功能需求、现状复核与对标 | [产品形态与功能需求](product/product-review-and-requirements.md) · [CATIA 功能对标](product/catia-benchmark.md) · [V5 原生能力复核与遗漏](product/catia-v5-native-audit.md) |
 | `docs/ux/` | 连续设计对话、工作台、选取、确认与交互验收 | [连续设计对话](ux/design-conversation.md) · [现有工作台交互](ux/workbench.md) |
 | `docs/operations/` | 构建、部署、升级、回滚和运维诊断 | [Linux 部署](operations/linux.md) · [基础设施复用](operations/infrastructure-reuse.md) |
 | `docs/decisions/` | 有长期影响的架构决策与替代关系 | [0001 Linux 优先](decisions/0001-linux-first.md) · [0002 浏览器与服务端架构](decisions/0002-browser-server.md) · [0003 复用 VibeFlow 基础设施](decisions/0003-vibeflow-infrastructure.md) · [0004 固定源修订](decisions/0004-versioned-document-sources.md) · [0005 持久化 CAD 任务](decisions/0005-persistent-cad-tasks.md) · [0007 独立 CAD 和文件交换](decisions/0007-standalone-cad-exchange.md) |
