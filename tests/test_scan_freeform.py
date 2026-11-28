@@ -82,6 +82,18 @@ def test_saddle_measured_by_separate_station_and_roundtripped(tmp_path, plane):
         assert face.distance_to(bd.Vertex(*point)) < 1e-7
 
 
+def test_cropped_saddle_can_be_supported_by_measurements_around_its_edges(tmp_path):
+    spec, assets = panel(tmp_path)
+    spec["features"][-1].update(u_range=[-9.6, 9.6], v_range=[-7.6, 7.6])
+    result = rebuild(Document.model_validate(spec), assets)
+    report = result.engineering["scan_patches"]["panel"]
+    assert all(station["border_support"] > 0 for station in report["scans"])
+    assert report["fit_rms_height_mm"] < 1e-9
+    bounds = result.shape.bounding_box()
+    assert bounds.min.X == pytest.approx(-9.6, abs=1e-6)
+    assert bounds.max.Y == pytest.approx(7.6, abs=1e-6)
+
+
 def test_refuses_duplicate_station_and_unsupported_rectangle(tmp_path):
     spec, assets = panel(tmp_path)
     fit = spec["features"][-1]

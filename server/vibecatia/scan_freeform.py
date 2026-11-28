@@ -52,8 +52,9 @@ def sample(indices, limit):
 
 
 def design(uv, u, v):
-    a = BSpline.design_matrix(np.clip(uv[:, 0], u[0], u[-1]), u, 3).toarray()
-    b = BSpline.design_matrix(np.clip(uv[:, 1], v[0], v[-1]), v, 3).toarray()
+    # A narrow measured border can constrain the first and last polynomial spans.
+    a = BSpline.design_matrix(uv[:, 0], u, 3, extrapolate=True).toarray()
+    b = BSpline.design_matrix(uv[:, 1], v, 3, extrapolate=True).toarray()
     return (a[:, :, None] * b[:, None, :]).reshape(len(uv), -1)
 
 
@@ -76,9 +77,14 @@ def rebuild(feature, clouds):
         fingerprints.add(fingerprint)
     fit, stations = [], []
     corners = np.array([[x, y] for x in feature.u_range for y in feature.v_range])
+    low, high = corners.min(axis=0), corners.max(axis=0)
+    margin = 0.05 * (high - low)
     for placement in feature.scans:
         world, coords, inside, report = station(feature, placement, clouds, order)
-        valid = inside.copy()
+        support = (
+            (coords[:, :2] >= low - margin) & (coords[:, :2] <= high + margin)
+        ).all(axis=1)
+        valid = support.copy()
         for region in feature.exclusions:
             valid &= np.linalg.norm(world - region.center, axis=1) > region.radius
         indices = np.flatnonzero(valid)
@@ -92,7 +98,12 @@ def rebuild(feature, clouds):
         selected = np.union1d(sample(indices, 8000 // len(feature.scans) - 4), boundary)
         fit.append(coords[selected])
         stations.append(
-            {**report, "used": len(selected), "excluded": int((inside & ~valid).sum())}
+            {
+                **report,
+                "used": len(selected),
+                "border_support": int((~inside[selected]).sum()),
+                "excluded": int((support & ~valid).sum()),
+            }
         )
     training = np.vstack(fit)
     if len(training) < nu * nv:

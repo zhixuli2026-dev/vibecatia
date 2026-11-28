@@ -185,7 +185,8 @@ test("E18 persists an invalid-plan diagnosis and recovers in the same dialogue",
 test("E18 retains selected geometry and permits manual work after a model timeout or missing configuration", async ({ page, request }) => {
   const configured = isFixture();
   test.skip(!configured && process.env.VIBE_E2E_NO_MODEL !== "1", "Requires controlled model timeout or an isolated deployment with no model configured.");
-  test.setTimeout(145_000);
+  // The fixture intentionally consumes a full model deadline before recovery and the manual edit.
+  test.setTimeout(configured ? 210_000 : 145_000);
   const p = await post(request, "/api/projects", { name: "E18 手工续接 " + randomUUID().slice(0, 8) });
   const path = "/api/projects/" + p.id;
   await post(request, path + "/revisions", { command_id: randomUUID(), base_revision: 0, document: plate(80) });

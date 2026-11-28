@@ -865,7 +865,9 @@ test("E79D real conversation reconstructs a scanned saddle and preserves the ind
   test.skip(process.env.VIBE_E2E_REAL_MODEL !== "1", "Requires the isolated real model service");
   test.setTimeout(300_000);
   const id = await openScannedPanel(page);
+  await page.locator(".feature-list").getByRole("button", {name: /独立检测|import3/}).first().click();
   await button(page, "设计对话").click();
+  await expect(button(page, "移除 特征 import3")).toBeVisible();
   async function send(text: string, revision: number) {
     await label(page, "校验通过后直接保存").check();
     await label(page, "设计要求").fill(text);
@@ -873,7 +875,7 @@ test("E79D real conversation reconstructs a scanned saddle and preserves the ind
     await expect(designTurns(page).last()).toContainText("已保存 · 修订 " + revision, {timeout: 140_000});
     return data(request, "/api/projects/" + id + "/revisions/" + revision);
   }
-  const first = await send("用左侧、右侧两片 XYZ 拟合一张双曲率外板，第三片只用于独立检测。三个测站都是工程坐标。XY 平面范围 X 从 -10 到 10，Y 从 -8 到 8 毫米，双三次 4×4 控制网，容差 0.02 mm。保留源测点，只输出拟合曲面。", 4);
+  const first = await send("用左侧、右侧两片 XYZ 拟合一张双曲率外板，把我选中的测站只用于独立检测。三个测站都是工程坐标。XY 平面范围 X 从 -10 到 10，Y 从 -8 到 8 毫米，双三次 4×4 控制网，容差 0.02 mm。保留源测点，只输出拟合曲面。", 4);
   const key = first.document.outputs[0];
   expect(first.measurements.scan_patches[key].within_tolerance).toBe(false);
   const second = await send("继续修刚才这张外板，左侧测站有个飞点，在工程坐标 (-5,0,2.25) 毫米附近。只从拟合里排除以它为中心、半径 0.2 mm 的坏区，保持原来的独立测站和容差，重新拟合。", 5);
