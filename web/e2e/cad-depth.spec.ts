@@ -830,6 +830,124 @@ test("E80 edits a symmetric handle cage, refines its grip, creases an edge and r
   expect(extended.document.features.at(-1).crease_columns).toEqual([]);
 });
 
+test("E81 couples 20/40 gears and corrects a saved removal path with an obstruction between endpoints", async ({page,request})=>{
+  test.setTimeout(240_000);
+  function gear(teeth:number) {
+    const points = Array.from({length:teeth},(_,i)=>[[.05,-.7],[.28,.55],[.52,.55],[.75,-.7]].map(([fraction,height])=>{
+      const angle=2*Math.PI*(i+fraction)/teeth;
+      const radius=teeth/2+height;
+      return [radius*Math.cos(angle),radius*Math.sin(angle)];
+    })).flat();
+    return {features:[{id:"teeth",kind:"sketch",profiles:[{kind:"polygon",points}]},
+      {id:"gear",kind:"extrude",sketch:"teeth",distance:3}],outputs:["gear"]};
+  }
+  const {project,root}=await seed(request,"E81 齿轮维修台",gear(20));
+  async function part(name:string,document:unknown) {
+    const p=await data(request,root+"/parts",{id:randomUUID(),name});
+    await data(request,"/api/projects/"+p.id+"/revisions",{base_revision:0,command_id:randomUUID(),document});
+    return p.id;
+  }
+  const wheel=await part("40 齿轮",gear(40));
+  const cartridge=await part("维修滑块",plate(8,4,4));
+  const stop=await part("维修挡销",plate(1,1,3));
+  const assembly=await data(request,root+"/assemblies",{name:"传动与拆装试验台"});
+  const path=root+"/assemblies/"+assembly.id;
+  const components:[string,string,string,number[]][]=[
+    ["pinion","20 齿主动轮",project.id,[0,0,0]],["wheel","40 齿从动轮",wheel,[30,0,0]],
+    ["cartridge","维修滑块",cartridge,[6,60,0]],["post","固定挡销",stop,[14,64,0]]];
+  await data(request,path+"/revisions",{base_revision:0,command_id:randomUUID(),document:{
+    instances:components.map(([id,name,part,translation])=>({id,name,translation,fixed:true,source:{kind:"part",project_id:part,revision:1}}))}});
+  await open(page,project.id,"装配");
+  await label(page,"打开装配").selectOption(assembly.id);
+  await label(page,"检查组件 1").selectOption("pinion");
+  await label(page,"检查组件 2").selectOption("post");
+  await page.getByText("多关节行程与连续干涉",{exact:true}).click();
+  await label(page,"齿轮、齿条或螺旋传动").check();
+  await label(page,"传动副 1 从动组件").selectOption("wheel");
+  await label(page,"传动副 1 从动轴原点 X mm").fill("31");
+  await button(page,"检查多关节行程").click();
+  await expect(page.getByRole("alert").filter({hasText:"轴距"})).toContainText("30 mm");
+  await label(page,"传动副 1 从动轴原点 X mm").fill("30");
+  await button(page,"检查多关节行程").click();
+  await expect(label(page,"传动终位")).toContainText("-45 °");
+  await label(page,"机构名称").fill("减速齿轮副");
+  await button(page,"将机构添加到修订草稿").click();
+  async function saveAssembly(revision:number) {
+    await button(page,"保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 "+revision,{exact:true})).toBeVisible({timeout:50_000});
+    return data(request,path+"/revisions/"+revision);
+  }
+  await saveAssembly(2);
+  await page.getByText("拆装轨迹与扫掠体",{exact:true}).click();
+  await label(page,"拆装轨迹名称").fill("维修滑块先平移再转出");
+  await label(page,"拆装运动件").selectOption("cartridge");
+  await label(page,"障碍件 wheel").uncheck();
+  await label(page,"障碍件 post").check();
+  await button(page,"追加旋转段").click();
+  await label(page,"第 2 段轴心 X mm").fill("10");
+  await label(page,"第 2 段轴心 Y mm").fill("60");
+  await button(page,"检查整条拆装轨迹").click();
+  await expect(label(page,"拆装轨迹检查结果")).toContainText("存在干涉",{timeout:30_000});
+  await button(page,"将拆装轨迹写入修订草稿").click();
+  const bad=await saveAssembly(3);
+  const key=bad.document.service_paths[0].id;
+  expect(bad.measurements.service_paths[key].interfering_steps).toEqual([2]);
+  await page.getByText("拆装轨迹与扫掠体",{exact:true}).click();
+  const viewed=page.waitForResponse(r=>r.url().endsWith("/service-paths/"+key+"/export/glb"));
+  await button(page,"查看三维扫掠体").click();
+  expect((await (await viewed).body()).subarray(0,4).toString()).toBe("glTF");
+  const download=page.waitForEvent("download");
+  await button(page,"下载扫掠体 STEP").click();
+  const oldBytes=await readFile((await (await download).path())!);
+  expect(oldBytes.toString()).toContain("MANIFOLD_SOLID_BREP");
+  await label(page,"第 2 段转角 °").fill("-90");
+  await button(page,"检查整条拆装轨迹").click();
+  await expect(label(page,"拆装轨迹检查结果")).toContainText("全程可通行",{timeout:30_000});
+  await button(page,"将拆装轨迹写入修订草稿").click();
+  const good=await saveAssembly(4);
+  expect(good.measurements.service_paths[key].minimum_gap_mm).toBeGreaterThan(1);
+  expect(good.document.mechanisms).toEqual(bad.document.mechanisms);
+  const old=await data(request,path+"/revisions/3");
+  expect(old.document.service_paths[0].steps[1].degrees).toBe(90);
+  expect(old.measurements.service_paths[key].segments[1].checks[0].overlap_mm3).toBeGreaterThan(1);
+  const latest=await request.get(path+"/revisions/4/service-paths/"+key+"/export/step",{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(latest.ok()).toBe(true);
+  expect(await latest.text()).toContain("MANIFOLD_SOLID_BREP");
+});
+
+test("E81B real conversation inspects a removal collision and updates that path in the next turn",async ({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(330_000);
+  const {project,root}=await seed(request,"E81 维修对话",plate(8,4,4));
+  const post=await data(request,root+"/parts",{id:randomUUID(),name:"挡销"});
+  await data(request,"/api/projects/"+post.id+"/revisions",{base_revision:0,command_id:randomUUID(),document:plate(1,1,3)});
+  const doc=await data(request,root+"/assemblies",{name:"维修滑块装配"});
+  const path=root+"/assemblies/"+doc.id;
+  const service={id:"withdraw",name:"抽出滑块",moving:"cartridge",obstacles:["post"],
+    steps:[{kind:"translate",by:[10,0,0]},{kind:"rotate",axis:[0,0,1],origin:[10,0,0],degrees:90}]};
+  const instances=[{id:"cartridge",name:"滑块",part:project.id,translation:[6,0,0]},
+    {id:"post",name:"挡销",part:post.id,translation:[14,4,0]}].map(({part,...p})=>({...p,fixed:true,source:{kind:"part",project_id:part,revision:1}}));
+  await data(request,path+"/revisions",{base_revision:0,command_id:randomUUID(),document:{instances,service_paths:[service]}});
+  await open(page,project.id,"装配");
+  await label(page,"打开装配").selectOption(doc.id);
+  await page.locator(".feature-list").getByRole("button",{name:/cartridge/}).click();
+  await button(page,"设计对话").click();
+  await expect(page.getByRole("heading",{name:/维修滑块装配 · 修订 1/})).toBeVisible();
+  await label(page,"设计要求").fill("检查当前装配已经保存的“抽出滑块”拆装轨迹，哪一段碰到挡销？请用保存的轨迹做干涉检查。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last().getByRole("region",{name:"拆装轨迹检查结果"})).toContainText("存在干涉",{timeout:120_000});
+  expect((await data(request,path)).current_revision).toBe(1);
+  await label(page,"校验通过后直接保存").check();
+  await label(page,"设计要求").fill("修改刚才的同一条拆装轨迹，只把第二段的转角从正 90° 改为负 90°，轴心、第一段和挡销都保持，重新检查并保存。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 2",{timeout:140_000});
+  await expect(designTurns(page).last().getByRole("region",{name:"拆装轨迹检查结果"})).toContainText("全程可通行");
+  const stored=await data(request,path+"/revisions/2");
+  expect(stored.document.service_paths[0]).toEqual({...service,steps:[service.steps[0],{...service.steps[1],degrees:-90}]});
+  expect(stored.measurements.service_paths.withdraw.minimum_gap_mm).toBeGreaterThan(1);
+  await expect(designTurns(page)).toHaveCount(2);
+});
+
 test("E73A updates an offset section when a named hole moves and publishes its auxiliary view on page two", async ({ page, request }) => {
   const stock = plate(80, 26, 10);
   const { project, root } = await seed(request, "E73 剖视板", { ...stock, features: [...stock.features,

@@ -291,7 +291,7 @@ def positioned(instances, request, time):
             return {name: shape.translate(tuple(shifts[name])) if name in shifts else shape for name, shape in instances.items()}
         poses, _ = next(ClosureSolver(request, instances.keys()).follow((time,)))
     else:
-        poses = _poses(request.drives, time, loop)
+        poses = _poses(request.resolved_drives(), time, loop)
     missing = poses.keys() - instances.keys()
     if missing:
         raise ValueError("机构缺少驱动组件 " + "、".join(sorted(missing)))
@@ -331,7 +331,8 @@ def inspect(instances, request, proximity):
         if _all_prismatic(request):
             return _inspect_translational(instances, request, pair, proximity)
         return _inspect_nonlinear(instances, request, pair, proximity)
-    drives = {drive.component: drive for drive in request.drives}
+    resolved = request.resolved_drives()
+    drives = {drive.component: drive for drive in resolved}
     loop = PlanarLoop(request) if request.four_bar else None
     linked = {loop.spec.coupler, loop.spec.rocker} if loop is not None else set()
     if not (drives.keys() | linked) <= instances.keys():
@@ -341,15 +342,23 @@ def inspect(instances, request, proximity):
 
     def sample(time):
         if time not in samples:
-            poses = _poses(request.drives, time, loop)
+            poses = _poses(resolved, time, loop)
             geometry = {name: _move(instances[name], poses[name]) if name in poses else instances[name] for name in names}
             samples[time] = {**proximity(geometry, pair), "time": time}
+            if request.transmissions:
+                samples[time]["joint_values"] = {drive.component: _value(drive, time) for drive in resolved}
         return samples[time]
 
     def drift(left, right):
         return limit * (right - left) / 2
 
-    return _certify(request, sample, samples, _breaks(request.drives), drift)
+    if request.transmissions:
+        sample(1.)
+    result = _certify(request, sample, samples, _breaks(resolved), drift)
+    if request.transmissions:
+        result.update(method="transmission", samples=sorted(samples.values(), key=lambda item: item["time"]),
+                      joint_units={d.component: "deg" if d.joint == "revolute" else "mm" for d in resolved})
+    return result
 
 
 def _inspect_translational(instances, request, pair, proximity):

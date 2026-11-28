@@ -1,6 +1,6 @@
 """Typed measurements on saved exact geometry."""
 
-from math import hypot
+from math import hypot, pi
 from typing import Annotated, Literal
 
 from pydantic import Field, FiniteFloat, model_validator
@@ -202,8 +202,70 @@ class FourBar(Record):
     output_pivot: Coordinates
 
 
+class GearMesh(Record):
+    kind: Literal["external_gear", "internal_gear"]
+    driver: Identifier
+    component: Identifier
+    driver_teeth: Annotated[int, Field(ge=2, le=5000)]
+    follower_teeth: Annotated[int, Field(ge=2, le=5000)]
+    module_mm: Annotated[FiniteFloat, Field(gt=0, le=1000)]
+    origin: Coordinates
+
+
+class RackMesh(Record):
+    kind: Literal["rack"]
+    driver: Identifier
+    component: Identifier
+    driver_teeth: Annotated[int, Field(ge=2, le=5000)]
+    module_mm: Annotated[FiniteFloat, Field(gt=0, le=1000)]
+    positive_direction: Coordinates
+
+
+class ScrewPair(Record):
+    kind: Literal["screw"]
+    driver: Identifier
+    component: Identifier
+    lead_mm: FiniteFloat
+
+
+Transmission = Annotated[GearMesh | RackMesh | ScrewPair, Field(discriminator="kind")]
+
+
+def transmission_drive(pair, drive):
+    axis = drive.axis_direction or tuple(float(c == drive.axis) for c in "XYZ")
+    length = hypot(*axis)
+    direction = tuple(c/length for c in axis)
+    origin = drive.origin
+    angular = isinstance(pair, GearMesh)
+    if angular:
+        internal = pair.kind == "internal_gear"
+        teeth = abs(pair.follower_teeth-pair.driver_teeth) if internal else pair.driver_teeth+pair.follower_teeth
+        expected = pair.module_mm * teeth / 2
+        separation = [v-a for v,a in zip(pair.origin, drive.origin)]
+        along = sum(v*n for v,n in zip(separation,direction))
+        distance = hypot(*(v-along*n for v,n in zip(separation,direction)))
+        if expected == 0 or abs(distance-expected) > max(1e-5, expected*1e-6):
+            raise ValueError(f"齿轮 {pair.component} 轴距实测 {distance:.6g} mm，按齿数和模数应为 {expected:.6g} mm。")
+        factor = pair.driver_teeth / pair.follower_teeth * (1 if internal else -1)
+        origin = pair.origin
+    elif isinstance(pair, RackMesh):
+        length = hypot(*pair.positive_direction)
+        if length < 1e-9 or abs(sum(a*b for a,b in zip(direction,pair.positive_direction))) > length*1e-7:
+            raise ValueError("齿条正行程方向须垂直于主动轮轴线。")
+        direction = tuple(v/length for v in pair.positive_direction)
+        factor = pi * pair.module_mm * pair.driver_teeth / 360
+    else:
+        if abs(pair.lead_mm) < 1e-9:
+            raise ValueError("螺旋副每转导程须为非零值。")
+        factor = pair.lead_mm / 360
+    return Drive(component=pair.component, parent=drive.parent, joint="revolute" if angular else "prismatic",
+                 axis=drive.axis, axis_direction=direction, origin=origin, start=drive.start*factor, stop=drive.stop*factor,
+                 knots=[DriveKnot(time=k.time, value=k.value*factor) for k in drive.knots])
+
+
 class Mechanism(Record):
     drives: Annotated[list[Drive], Field(min_length=1, max_length=8)]
+    transmissions: Annotated[list[Transmission], Field(max_length=12, exclude_if=lambda value: not value)] = Field(default_factory=list)
     four_bar: FourBar | None = None
     followers: Annotated[list[Follower], Field(max_length=12, exclude_if=lambda value: not value)] = Field(default_factory=list)
     closures: Annotated[list[ClosureJoint], Field(max_length=12, exclude_if=lambda value: not value)] = Field(default_factory=list)
@@ -215,7 +277,9 @@ class Mechanism(Record):
     @model_validator(mode="after")
     def drive_tree(self):
         previous = set()
-        for drive in self.drives:
+        if self.transmissions and (self.four_bar or self.closures or self.followers):
+            raise ValueError("齿轮、齿条及螺旋副采用显式传动链，闭环关节须另建机构。")
+        for drive in self.resolved_drives():
             if drive.component in previous or drive.parent is not None and drive.parent not in previous:
                 raise ValueError("Each driven component must be unique and its parent must precede it")
             previous.add(drive.component)
@@ -235,7 +299,7 @@ class Mechanism(Record):
                     or closure.coupler == closure.rocker or previous.intersection((closure.coupler, closure.rocker))):
                 raise ValueError("The four-bar requires an independent input rotation and two distinct undriven links")
             previous.update((closure.coupler, closure.rocker))
-        elif len(self.drives) < 2:
+        elif len(previous) < 2:
             raise ValueError("An open chain needs at least two drives")
         if self.first == self.second or not previous.intersection((self.first, self.second)):
             raise ValueError("Select two distinct components including at least one driven component")
@@ -243,8 +307,23 @@ class Mechanism(Record):
             raise ValueError("At least one drive needs a varying position")
         return self
 
+    def resolved_drives(self):
+        if not self.transmissions:
+            return self.drives
+        known = {item.component: item for item in self.drives}
+        result = list(self.drives)
+        for pair in self.transmissions:
+            source = known.get(pair.driver)
+            if source is None or source.joint != "revolute" or pair.component in known:
+                raise ValueError("传动副需要在先的旋转输入和独立的从动组件。")
+            follower = transmission_drive(pair, source)
+            known[pair.component] = follower
+            result.append(follower)
+        return result
+
     def components(self):
         names = {self.first, self.second, *(joint.component for joint in (*self.drives, *self.followers))}
+        names.update(pair.component for pair in self.transmissions)
         if self.four_bar:
             names.update((self.four_bar.coupler, self.four_bar.rocker))
         names.update(name for joint in self.closures for name in (joint.first, joint.second) if name is not None)

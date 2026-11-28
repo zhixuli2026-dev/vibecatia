@@ -3,18 +3,20 @@ import type { FormEvent } from "react";
 import type { Api, Point3 } from "./api";
 import { JointAxis, MechanismClosure, mechanismLabels, VectorFields } from "./MechanismClosure";
 import type { ClosureNetwork, Component, Joint, MechanismReport } from "./MechanismClosure";
+import { newPair, TransmissionEditor, type Transmission } from "./TransmissionEditor";
 
 type Knot = { time: number; value: number };
 type Drive = Joint & { start: number; stop: number; knots?: Knot[] };
 type Loop = { coupler: string; rocker: string; input_end: Point3; output_end: Point3; output_pivot: Point3 };
 type Input = { first: string; second: string; drives: Drive[]; travel_resolution: number; gap_tolerance: number;
-  four_bar?: (Loop & { input: string; input_pivot: Point3 }) | null } & Partial<ClosureNetwork>;
+  four_bar?: (Loop & { input: string; input_pivot: Point3 }) | null; transmissions?:Transmission[] } & Partial<ClosureNetwork>;
 export type MechanismDefinition = { id: string; name: string; motion: Input };
 
 export function usesComponent({ motion }: MechanismDefinition, id: string) {
   return [motion.first, motion.second, motion.four_bar?.input, motion.four_bar?.coupler, motion.four_bar?.rocker].includes(id)
     || [...motion.drives, ...(motion.followers ?? [])].some(item => item.component === id || item.parent === id)
-    || motion.closures?.some(item => item.first === id || item.second === id);
+    || motion.closures?.some(item => item.first === id || item.second === id)
+    || motion.transmissions?.some(item => item.driver===id || item.component===id);
 }
 const number = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 5 });
 const emptyDrive = (component: string): Drive => ({ component, parent: null, joint: "prismatic", axis: "X", origin: [0, 0, 0], start: 0, stop: 10 });
@@ -30,6 +32,7 @@ export function MechanismPanel({ api, endpoint, components, pair, disabled, defi
   const [drives, setDrives] = useState<Drive[]>(() => motion?.drives
     ?? [emptyDrive(components.find(item => !pair.includes(item.id))?.id ?? pair[1]), emptyDrive(pair[0])]);
   const [loop, setLoop] = useState<Loop | null>(motion?.four_bar ?? null);
+  const [transmissions,setTransmissions] = useState<Transmission[]>(motion?.transmissions ?? []);
   const [network, setNetwork] = useState<ClosureNetwork | null>(() => motion?.followers && motion.closures
     ? { followers: motion.followers, closures: motion.closures } : null);
   const [resolution, setResolution] = useState(motion?.travel_resolution ?? 0.001);
@@ -49,6 +52,7 @@ export function MechanismPanel({ api, endpoint, components, pair, disabled, defi
   function clear() { setReport(null); show(null, []); }
 
   function patch(index: number, update: Partial<Drive>) {
+    if (update.component) setTransmissions(old=>old.map(p=>p.driver===drives[index].component ? {...p,driver:update.component!} : p));
     setDrives(previous => previous.map((drive, i) => {
       if (i === index) return { ...drive, ...update };
       if (update.component && drive.parent === previous[index].component) return { ...drive, parent: update.component };
@@ -61,7 +65,8 @@ export function MechanismPanel({ api, endpoint, components, pair, disabled, defi
     event.preventDefault();
     clear();
     const input = { first: pair[0], second: pair[1], drives, travel_resolution: resolution, gap_tolerance: gap,
-      ...(loop ? { four_bar: { ...loop, input: drives[0].component, input_pivot: drives[0].origin } } : {}), ...network };
+      ...(loop ? { four_bar: { ...loop, input: drives[0].component, input_pivot: drives[0].origin } } : {}), ...network,
+      ...(transmissions.length ? {transmissions} : {}) };
     void run(async () => {
       const result = await api.json<MechanismReport>(endpoint + "/mechanism", input);
       setReport({ input, result });
@@ -69,7 +74,7 @@ export function MechanismPanel({ api, endpoint, components, pair, disabled, defi
     });
   }
 
-  const used = new Set([...drives, ...(network?.followers ?? [])].map(item => item.component));
+  const used = new Set([...drives, ...(network?.followers ?? []), ...transmissions].map(item => item.component));
   const unused = components.find(item => !used.has(item.id));
   const nearest = report?.result.samples?.filter(sample => sample.follower_values).reduce<NonNullable<MechanismReport["samples"]>[number] | undefined>(
     (best, sample) => !best || Math.abs(sample.time - position) < Math.abs(best.time - position) ? sample : best, undefined);
@@ -77,7 +82,17 @@ export function MechanismPanel({ api, endpoint, components, pair, disabled, defi
     <summary>多关节行程与连续干涉</summary>
     <form className="inspection-form" onSubmit={calculate}>
       <fieldset disabled={busy || disabled}>
-        <label className="feature-check"><input type="checkbox" checked={!!loop} disabled={components.length < 3 || !!network}
+        <label className="feature-check"><input type="checkbox" checked={!!transmissions.length} disabled={!!loop || !!network}
+          onChange={e=>{
+            if(e.target.checked) {
+              setDrives([{...emptyDrive(pair[0]),joint:"revolute",axis:"Z",stop:90}]);
+              setTransmissions([newPair(pair[0],pair[1])]);
+            } else {
+              setDrives([emptyDrive(pair[0]),emptyDrive(pair[1])]); setTransmissions([]);
+            }
+            clear();
+          }}/>齿轮、齿条或螺旋传动</label>
+        <label className="feature-check"><input type="checkbox" checked={!!loop} disabled={components.length < 3 || !!network || !!transmissions.length}
           onChange={event => {
             if (event.target.checked) {
               const [first, second, third] = components;
@@ -89,7 +104,7 @@ export function MechanismPanel({ api, endpoint, components, pair, disabled, defi
             }
             clear();
           }} />四杆闭环</label>
-        <label className="feature-check"><input type="checkbox" checked={!!network} disabled={!!loop || components.length < 2}
+        <label className="feature-check"><input type="checkbox" checked={!!network} disabled={!!loop || components.length < 2 || !!transmissions.length}
           onChange={event => {
             if (event.target.checked) {
               setDrives([emptyDrive(components[0].id)]);
@@ -147,6 +162,9 @@ export function MechanismPanel({ api, endpoint, components, pair, disabled, defi
               item.parent === drive.component ? { ...item, parent: null } : item)); clear();
           }}>移除此驱动</button>}
         </fieldset>)}
+        {!!transmissions.length && <TransmissionEditor pairs={transmissions} components={components}
+          drivers={drives.filter(d=>d.joint==="revolute").map(d=>d.component)} reserved={drives.map(d=>d.component)}
+          change={next=>{setTransmissions(next);clear();}}/>}
         {loop && <fieldset className="drawing-note"><legend>闭环支点</legend>
           {([ ["coupler", "从动连杆"], ["rocker", "摇杆"] ] as const).map(([field, label]) => <label key={field}>{label}
             <select aria-label={label} value={loop[field]} onChange={event => { setLoop({ ...loop, [field]: event.target.value }); clear(); }}>
@@ -175,6 +193,8 @@ export function MechanismPanel({ api, endpoint, components, pair, disabled, defi
     {error && <p role="alert">{error}</p>}
     {report && <div role="status">
       <p>{mechanismLabels[report.result.status]} · {report.result.evaluated_poses} 个实测位姿</p>
+      {report.result.method==="transmission" && <dl aria-label="传动终位">{Object.entries(report.result.samples?.at(-1)?.joint_values ?? {}).map(([id,v])=>
+        <div key={id}><dt>{components.find(c=>c.id===id)?.name ?? id}</dt><dd>{number.format(v)} {report.result.joint_units?.[id]==="deg" ? "°":"mm"}</dd></div>)}</dl>}
       {report.result.method === "affine_translation" && <p>平移闭环 · 已证明 {report.result.certified_intervals} 段有间隙</p>}
       {report.result.method === "interval_closure" && <p>旋转闭环 · 已证明 {report.result.certified_intervals} 段沿同一分支保持间隙</p>}
       {report.result.collision && <p>在行程 {number.format(report.result.collision.time * 100)}% 测得重叠 {number.format(report.result.collision.overlap_mm3)} mm³</p>}

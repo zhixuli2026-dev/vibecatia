@@ -226,6 +226,45 @@ class MechanismDefinition(Record):
     motion: Mechanism
 
 
+class RemovalTranslation(Record):
+    kind: Literal["translate"]
+    by: Vector
+
+    @model_validator(mode="after")
+    def moving(self):
+        if hypot(*self.by) < 1e-6:
+            raise ValueError("拆装平移段需要非零位移。")
+        return self
+
+
+class RemovalRotation(Record):
+    kind: Literal["rotate"]
+    axis: Vector
+    origin: Vector
+    degrees: Annotated[FiniteFloat, Field(ge=-360, le=360)]
+
+    @model_validator(mode="after")
+    def moving(self):
+        if hypot(*self.axis) < 1e-9 or abs(self.degrees) < 1e-6:
+            raise ValueError("拆装旋转段需要有效轴线和非零转角。")
+        return self
+
+
+class ServicePath(Record):
+    id: Identifier
+    name: Name
+    moving: Identifier
+    obstacles: Annotated[list[Identifier], Field(min_length=1, max_length=32)]
+    steps: Annotated[list[Annotated[RemovalTranslation | RemovalRotation, Field(discriminator="kind")]],
+                     Field(min_length=1, max_length=24)]
+
+    @model_validator(mode="after")
+    def distinct_components(self):
+        if self.moving in self.obstacles or len(set(self.obstacles)) != len(self.obstacles):
+            raise ValueError("拆装运动件与各障碍件须互不重复。")
+        return self
+
+
 class ToleranceTerm(Record):
     first: ComponentFace
     second: ComponentFace
@@ -385,6 +424,7 @@ class Assembly(Record):
     mechanisms: Annotated[list[MechanismDefinition], Field(max_length=16)] = Field(
         default_factory=list, exclude_if=lambda value: not value,
     )
+    service_paths: Annotated[list[ServicePath], Field(max_length=16)] = Field(default_factory=list, exclude_if=lambda value: not value)
     tolerance_stacks: Annotated[list[ToleranceStack], Field(max_length=16)] = Field(
         default_factory=list, exclude_if=lambda value: not value,
     )
@@ -427,6 +467,11 @@ class Assembly(Record):
             missing = item.motion.components() - identifiers
             if missing:
                 raise ValueError(f"Mechanism {item.id} requires these instances: {', '.join(sorted(missing))}")
+        if len({item.id for item in self.service_paths}) != len(self.service_paths):
+            raise ValueError("拆装轨迹编号须互不重复。")
+        for path in self.service_paths:
+            if {path.moving, *path.obstacles} - identifiers:
+                raise ValueError(f"拆装轨迹 {path.name} 的运动件或障碍件已失效。")
         if len({item.id for item in self.tolerance_stacks}) != len(self.tolerance_stacks):
             raise ValueError("Tolerance stack identifiers must be unique")
         for stack in self.tolerance_stacks:

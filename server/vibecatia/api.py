@@ -1028,6 +1028,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if mechanism := verified.get("mechanism"):
                 entry["checked_revision"] = result.get("base_revision")
                 entry["mechanism"] = {key: mechanism[key] for key in ("status", "evaluated_poses", "collision", "minimum_sample")}
+                if mechanism.get("method") == "transmission":
+                    entry["mechanism"]["end_positions"] = mechanism["samples"][-1]["joint_values"]
+                    entry["mechanism"]["joint_units"] = mechanism["joint_units"]
+            if paths := verified.get("service_paths"):
+                entry["service_paths"] = {key: {field: report[field] for field in
+                    ("status", "interfering_steps", "minimum_gap_mm")} for key, report in paths.items()}
             if contact := verified.get("contact"):
                 entry["checked_revision"] = result.get("base_revision")
                 entry["contact"] = contact

@@ -26,6 +26,11 @@ class SetMechanism(model.Record):
     mechanism: assembly.MechanismDefinition
 
 
+class SetServicePath(model.Record):
+    kind: Literal["set_service_path"]
+    path: assembly.ServicePath
+
+
 class SetToleranceStack(model.Record):
     kind: Literal["set_tolerance_stack"]
     stack: assembly.ToleranceStack
@@ -58,12 +63,12 @@ class SetDrilling(model.Record):
 
 class Remove(model.Record):
     kind: Literal["remove_instance", "remove_mate", "remove_mechanism", "remove_tolerance_stack", "remove_route",
-                  "remove_harness_circuit", "remove_schematic", "remove_manufacturing_mark", "remove_drilling"]
+                  "remove_harness_circuit", "remove_schematic", "remove_manufacturing_mark", "remove_drilling", "remove_service_path"]
     id: model.Identifier
 
 
 Command = Annotated[SetInstance | SetMate | SetMechanism | SetToleranceStack | SetRoute | SetHarnessCircuit | SetSchematic |
-                    SetManufacturingMark | SetDrilling | Remove,
+                    SetManufacturingMark | SetDrilling | SetServicePath | Remove,
                     Field(discriminator="kind")]
 
 
@@ -74,6 +79,7 @@ class Plan(model.Record):
     pair: assembly.InterferencePair | None = None
     motion: inspection_model.Motion | None = None
     mechanism: inspection_model.Mechanism | None = None
+    service_path: model.Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     contact: assembly.ContactRun | None = Field(default=None, exclude_if=lambda value: value is None)
     format: model.Format | None = None
     delivery_formats: Annotated[list[model.Format], Field(max_length=4)] = Field(default_factory=list, exclude_if=lambda value: not value)
@@ -85,6 +91,7 @@ class Draft(model.Record):
     drilling: Annotated[list[assembly.AssemblyHole], Field(max_length=48)] = Field(default_factory=list)
     mates: Annotated[list[assembly.Mate], Field(max_length=96)] = Field(default_factory=list)
     mechanisms: Annotated[list[assembly.MechanismDefinition], Field(max_length=16)] = Field(default_factory=list)
+    service_paths: Annotated[list[assembly.ServicePath], Field(max_length=16)] = Field(default_factory=list)
     tolerance_stacks: Annotated[list[assembly.ToleranceStack], Field(max_length=16)] = Field(default_factory=list)
     routes: Annotated[list[assembly.AssemblyRoute], Field(max_length=16)] = Field(default_factory=list)
     harness_circuits: Annotated[list[assembly.HarnessCircuit], Field(max_length=32)] = Field(default_factory=list)
@@ -102,6 +109,9 @@ class Request(model.Record):
 
 
 def apply(draft, plan):
+    if plan.service_path is not None:
+        if plan.action not in ("inspect", "change") or plan.pair or plan.motion or plan.mechanism or plan.contact:
+            raise agent.InvalidPlan("请按轨迹 ID 检查拆装轨迹。可以同时修改装配并检查修改后的轨迹。")
     if plan.contact is not None and (plan.action != "inspect" or plan.motion or plan.mechanism or plan.pair):
         raise agent.InvalidPlan("用独立的 inspect 请求执行 contact。请省略 motion、mechanism 和 pair。")
     if plan.mechanism is not None:
@@ -120,6 +130,7 @@ def apply(draft, plan):
     instances = {item.id: item for item in draft.instances}
     mates = {item.id: item for item in draft.mates}
     mechanisms = {item.id: item for item in draft.mechanisms}
+    paths = {item.id: item for item in draft.service_paths}
     stacks = {item.id: item for item in draft.tolerance_stacks}
     routes = {item.id: item for item in draft.routes}
     circuits = {item.id: item for item in draft.harness_circuits}
@@ -127,12 +138,12 @@ def apply(draft, plan):
     marks = {item.id: item for item in draft.manufacturing_marks}
     holes = {item.id: item for item in draft.drilling}
     original = (draft.instances, draft.mates, draft.mechanisms, draft.tolerance_stacks, draft.routes, draft.harness_circuits,
-                draft.schematics, draft.manufacturing_marks, draft.drilling)
-    if tuple(map(len, (instances, mates, mechanisms, stacks, routes, circuits, schematics, marks, holes))) != tuple(map(len, original)):
+                draft.schematics, draft.manufacturing_marks, draft.drilling, draft.service_paths)
+    if tuple(map(len, (instances, mates, mechanisms, stacks, routes, circuits, schematics, marks, holes, paths))) != tuple(map(len, original)):
         raise agent.InvalidPlan("The draft has duplicate assembly identifiers.")
     removals = {"remove_instance": instances, "remove_mate": mates, "remove_mechanism": mechanisms,
                 "remove_tolerance_stack": stacks, "remove_route": routes, "remove_harness_circuit": circuits,
-                "remove_schematic": schematics, "remove_manufacturing_mark": marks, "remove_drilling": holes}
+                "remove_schematic": schematics, "remove_manufacturing_mark": marks, "remove_drilling": holes, "remove_service_path": paths}
     for command in plan.commands:
         if isinstance(command, SetInstance):
             instances[command.instance.id] = command.instance
@@ -140,6 +151,8 @@ def apply(draft, plan):
             mates[command.mate.id] = command.mate
         elif isinstance(command, SetMechanism):
             mechanisms[command.mechanism.id] = command.mechanism
+        elif isinstance(command, SetServicePath):
+            paths[command.path.id] = command.path
         elif isinstance(command, SetToleranceStack):
             stacks[command.stack.id] = command.stack
         elif isinstance(command, SetRoute):
@@ -157,9 +170,11 @@ def apply(draft, plan):
             if command.id not in items:
                 raise agent.InvalidPlan(f"Target {command.id} does not exist.")
             del items[command.id]
+    if plan.service_path is not None and plan.service_path not in paths:
+        raise agent.InvalidPlan("修改后的装配中找不到指定的拆装轨迹。请检查轨迹 ID。")
     try:
         document = assembly.Assembly(instances=list(instances.values()), mates=list(mates.values()),
-                                     mechanisms=list(mechanisms.values()), tolerance_stacks=list(stacks.values()),
+                                     mechanisms=list(mechanisms.values()), service_paths=list(paths.values()), tolerance_stacks=list(stacks.values()),
                                      routes=list(routes.values()), harness_circuits=list(circuits.values()),
                                      schematics=list(schematics.values()), manufacturing_marks=list(marks.values()),
                                      annotation_views=draft.annotation_views, drilling=list(holes.values()),
@@ -167,7 +182,7 @@ def apply(draft, plan):
     except ValidationError as error:
         raise agent.InvalidPlan(agent._validation_message(error)) from error
     if (document.instances, document.mates, document.mechanisms, document.tolerance_stacks,
-            document.routes, document.harness_circuits, document.schematics, document.manufacturing_marks, document.drilling) == original:
+            document.routes, document.harness_circuits, document.schematics, document.manufacturing_marks, document.drilling, document.service_paths) == original:
         raise agent.InvalidPlan("The commands leave the assembly unchanged.")
     return document
 
@@ -229,6 +244,13 @@ leaf occurrence path, pinned part, finished body and machining dimensions. Keep 
 For formats requested after confirming a change, use delivery_formats. For an export of a saved revision, use action "deliver" and format.
 Use the exact instance identifiers from the draft when referring to an existing component. Source revisions are pinned.
 For explicitly saving, changing or deleting a mechanism, use set_mechanism or remove_mechanism.
+Use mechanism.transmissions to couple gear rotations or drive a rack or screw from an existing rotating component.
+For fixed-axis gears the module and tooth counts determine shaft separation and signed ratio. For sequential removal
+motions use set_service_path with the moving component, obstacles and ordered translate/rotate steps in assembly
+coordinates. Preserve the path id when editing. Inspect an existing path by its service_path id. For an edit
+followed by a check, use action change, set_service_path and the same service_path id; the candidate is measured.
+Use measured segment
+results for clearance or interference and identify the obstacle when changing the route.
 Retain any existing mechanism ID and untouched fields when editing it. Each drive may include ordered knots
 with normalized time strictly between 0 and 1 and value in millimeters or degrees for the joint type.
 Use set_tolerance_stack for worst-case dimensional stacks. Each term is the second plane position minus the first

@@ -121,7 +121,7 @@ def build(document: spec.Assembly, definitions, assets: dict[UUID, Path], drag=N
 def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
              path: Path | None = None, format: model.Format = "step",
              pair: spec.InterferencePair | inspection_model.Section | inspection_model.Motion | inspection_model.MotionPose | inspection_model.Occurrence |
-             inspection_model.Mechanism | inspection_model.MechanismPose | spec.ContactRun | NonlinearContact | spec.DragTarget | spec.Explosion |
+             inspection_model.Mechanism | inspection_model.MechanismPose | spec.ServicePath | spec.ContactRun | NonlinearContact | spec.DragTarget | spec.Explosion |
              spec.ManufacturingGeometryPick | FaceSelection | BoundarySelection | None = None,
              label: str = "VibeCATIA Assembly"):
     try:
@@ -194,6 +194,13 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
             return {"proximity": proximity(instances, pair)}
         if isinstance(pair, inspection_model.Mechanism):
             return kinematics.inspect(instances, pair, proximity)
+        if isinstance(pair, spec.ServicePath):
+            from .service_path import travel
+            envelope, report = travel(instances, pair, proximity)
+            if path is not None:
+                envelope.label = pair.name
+                Result(envelope, {pair.id: envelope}, {}, {}).export(path, format)
+            return report
         if isinstance(pair, inspection_model.MechanismPose):
             moved = kinematics.positioned(instances, pair.mechanism, pair.position)
             geometry = Result(bd.Compound(children=list(moved.values())), moved, {}, {})
@@ -251,6 +258,11 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
         placements = placements_of(poses)
         response = {"measurements": {**output.measurements(), "instance_count": sum(quantities.values()), "bom": bom,
                                      "placements": placements, "constraints": constraints}}
+        if document.service_paths and path is None:
+            from .service_path import travel
+            response["measurements"]["service_paths"] = {
+                entry.id: travel(instances, entry, proximity)[1] for entry in document.service_paths
+            }
         if work.drilling:
             response["measurements"]["drilling"] = work.drilling
         if work.external_drives:

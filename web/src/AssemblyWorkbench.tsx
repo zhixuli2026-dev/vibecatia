@@ -17,6 +17,7 @@ import type { ExportFormat, Measurements, Point3, Project } from "./api";
 import { MotionPanel, SectionPanel } from "./InspectionWorkbench";
 import { MechanismPanel, usesComponent } from "./MechanismPanel";
 import type { MechanismDefinition } from "./MechanismPanel";
+import { ServicePathPanel, type ServicePath, type ServiceReport } from "./ServicePathPanel";
 import { StandardParts } from "./StandardParts";
 import type { CatalogPart } from "./StandardParts";
 import { RoutingPanel } from "./RoutingPanel";
@@ -42,10 +43,12 @@ type Color = [number, number, number, number];
 type Instance = { id: string; name: string; source: Source; translation: Point3; rotation: Point3; fixed?: boolean; color?: Color;
   mate_drives?: MateDrives };
 export type AssemblyDocument = { instances: Instance[]; default_representation?: Representation; mates?: Mate[]; mechanisms?: MechanismDefinition[];
+  service_paths?:ServicePath[];
   tolerance_stacks?: ToleranceStack[]; routes?: RouteDefinition[]; harness_circuits?: Circuit[]; manufacturing_marks?: AssemblyMark[];
   schematics?: Schematic[]; annotation_views?: AnnotationView[]; drilling?: AssemblyHole[] };
 type Document = AssemblyDocument;
 export type AssemblyMeasurements = Omit<Measurements, "manufacturing_marks"> & { instance_count: number;
+  service_paths?:Record<string,ServiceReport>;
   constraints?: MateDiagnostics; placements?: Record<string, { translation: Point3; rotation: Point3 }>;
   subassembly_bom?: { assembly_id: string; revision: number; name: string; quantity: number }[];
   drilling?: DrillingReports;
@@ -171,6 +174,7 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
     ...(draft.drilling ?? []).filter(hole => [hole.guide, ...hole.targets].some(binding => binding.path[0] === selected))
       .map(hole => "装配孔 " + hole.id),
     ...definitions.filter(item => usesComponent(item, selected)).map(item => item.name),
+    ...(draft.service_paths ?? []).filter(p=>p.moving===selected || p.obstacles.includes(selected)).map(p=>p.name),
     ...(draft.tolerance_stacks ?? []).filter(item => item.terms.some(term => term.first.instance === selected || term.second.instance === selected))
       .map(item => item.name),
     ...(draft.routes ?? []).filter(item => [item.first.instance, item.second.instance, ...(item.obstacles ?? [])].includes(selected)).map(item => item.name),
@@ -772,6 +776,13 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
               </div>}
               {!dirty && draft.instances.length >= 2 && <>
                 <h2>空间检查</h2>
+                <ServicePathPanel key={destination+revision+"-service-paths"} api={api} endpoint={destination+`/revisions/${revision}`}
+                  components={draft.instances} paths={draft.service_paths ?? []} reports={measurements?.service_paths} editable={editable && !busy}
+                  save={path=>{
+                    const paths=draft.service_paths ?? [];
+                    update({...draft, service_paths:paths.some(p=>p.id===path.id) ? paths.map(p=>p.id===path.id ? path:p) : [...paths,path]});
+                  }} remove={id=>update({...draft,service_paths:(draft.service_paths ?? []).filter(p=>p.id!==id)})}
+                  show={(mesh,points)=>{if(mesh) {setIsolated(null);setExploded(null);} setMechanismView(mesh ? {mesh,points}:null);}}/>
                 {pair.map((id, index) => <select aria-label={`检查组件 ${index + 1}`} key={index} value={id} disabled={busy}
                   onChange={event => {
                     const next: [string, string] = [...pair];

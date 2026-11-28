@@ -12,6 +12,7 @@ import { geometryMeasurementNames, measurementUnits } from "./GeometryMeasuremen
 import { MachiningVerification } from "./MachiningPanel";
 import { mechanismLabels } from "./MechanismClosure";
 import type { MechanismReport } from "./MechanismClosure";
+import { ServicePathReport, type ServiceReport } from "./ServicePathPanel";
 import { Viewport } from "./Viewport";
 
 const endpoint = "/design/threads";
@@ -33,6 +34,7 @@ type Check = {
 };
 type Proximity = { status: "interference" | "contact" | "clearance"; gap_mm: number; overlap_mm3: number };
 type Measured = Measurements & {
+  service_paths?:Record<string,ServiceReport>;
   surface_checks?: Check[]; instance_count?: number; constraints?: { degrees_of_freedom: number };
   bom?: { name: string; quantity: number; project_id: string; revision: number }[]; proximity?: Proximity;
   motion?: { axis: string; unit: "deg" | "mm"; moving_path: string[]; obstacle_path: string[];
@@ -165,6 +167,7 @@ function Quantities({ value, locateMotion, locateMechanism }: {
     {value.bom.map(row => <div key={row.project_id + "/" + row.revision}><dt>{row.name}</dt><dd>{row.quantity}</dd></div>)}
   </dl></details>}
   {value.proximity && <p>{proximity(value.proximity)}</p>}
+  {Object.entries(value.service_paths ?? {}).map(([id,report])=><ServicePathReport key={id} report={report}/>)}
   {value.motion && <section className="conversation-measurements" aria-label="装配行程测量">
     <h2>{value.motion.moving_path.join(" / ")} 与 {value.motion.obstacle_path.join(" / ")}</h2>
     <dl>{value.motion.samples.map((sample, index) => <div key={sample.position}>
@@ -176,6 +179,8 @@ function Quantities({ value, locateMotion, locateMechanism }: {
   {mechanism && witness && <section className="conversation-measurements" aria-label="机构行程测量">
     <h2>{mechanism.request.first} 与 {mechanism.request.second}</h2>
     <p>{mechanismLabels[mechanism.status]} · {mechanism.evaluated_poses} 个实测位姿</p>
+    {mechanism.method==="transmission" && <dl>{Object.entries(mechanism.samples?.at(-1)?.joint_values ?? {}).map(([id,v])=>
+      <div key={id}><dt>{id} 终位</dt><dd>{formatNumber.format(v)} {mechanism.joint_units?.[id]==="deg"?"°":"mm"}</dd></div>)}</dl>}
     <p>{formatNumber.format(witness.time * 100)}% 行程 · {proximity(witness)}</p>
     {!!mechanism.unresolved.length && <p>仍有未判定的行程区间。</p>}
     {locateMechanism && <button type="button" onClick={locateMechanism}>定位机构测量位姿</button>}

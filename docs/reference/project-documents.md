@@ -155,6 +155,24 @@
 
 内部驱动关键点均进入 `samples`。各样点同时返回 `closure_error_mm`（毫米）和 `closure_orientation_error`（无量纲方向残差）。装配文档的 `mechanisms` 保存可选的 `{id, name, motion}` 列表，定义与实例位姿使用同一装配修订历史。删除仍被机构定义引用的实例会返回校验错误。装配 Agent 支持 `set_mechanism`、`remove_mechanism`。
 
+### 传动副
+
+`mechanisms[].motion.transmissions` 将一个在先的旋转驱动或齿轮输出连到独立的从动实例。主动与从动以保存的装配位姿作零位，共用同一个父运动坐标系。每级变换都作用于真实组件，干涉检查使用同一运动和速度界。角位移用度、直线位移用毫米。报告 `samples[].joint_values` 与 `joint_units` 给出实测位姿对应的关节值。[齿轮运动关系](https://www.cs.cmu.edu/~rapidproto/mechanisms/chpt7.html)
+
+| 类型 | 输入与运动关系 |
+| --- | --- |
+| `external_gear`、`internal_gear` | 给定 `driver_teeth`、`follower_teeth`、`module_mm`、从动轴上一点 `origin`。轴距分别为模数乘齿数之和或差的绝对值再除以二。外啮合反转，内啮合同向。转角比绝对值为主动齿数除以从动齿数 |
+| `rack` | 给定主动齿数、模数及正行程方向 `positive_direction`。该方向须垂直于输入转轴。每转齿条走过一个分度圆周长 |
+| `screw` | 给出有符号每转导程 `lead_mm`。从动件沿输入轴线移动 |
+
+### 拆装轨迹与扫掠体
+
+装配修订的 `service_paths[]` 保存 `id`、`name`、运动实例 `moving`、障碍实例 `obstacles` 和顺序执行的 `steps`。平移段 `{kind:"translate",by:[x,y,z]}` 使用毫米，旋转段 `{kind:"rotate",axis:[x,y,z],origin:[x,y,z],degrees:90}` 使用有符号角度。每段从前段终位出发，全部方向和轴心在装配坐标系中给出。引用仍被轨迹使用的实例时，删除操作会指出失效轨迹。
+
+`POST …/revisions/{r}/service-paths/check` 对已保存的装配检查候选路径。保存装配修订时重新计算并写入 `measurements.service_paths[id]`。每段报告运动件整段占据的体积与各障碍的间隙或交叠体积，并列出干涉段。端点都可达的轨迹仍可能中途碰撞。固定修订的 `GET …/revisions/{r}/service-paths/{id}/export/step` 交付扫掠实体，末段改为 `/export/glb` 可查看三维占用区域。
+
+内核按平面、圆柱面和球面的速度方向分开运动边界，构造解析拉伸或旋转扫掠，再与段首实体合并。完整球体的圆弧轨迹在轨道半径大于球半径时可用管体和两个半球封闭。圆柱侧面的转出运动支持与圆柱轴平行的转轴。未能构造有效闭实体时返回段号与原因，保留上一次已保存的结果。 [OCCT 扫掠算法](https://occt3d.com/dev/doc/overview/html/occt_user_guides__modeling_algos.html)
+
 ### 装配尺寸与公差链
 
 装配文档的 `tolerance_stacks` 可包含 16 条沿装配 X/Y/Z 轴的一维链。每条链记录 `id`、`name`、`axis`、`limits_mm` 和至多 12 条 `terms`。每条尺寸用两个 `ComponentFace`（外侧面或发布平面）、`sign`（-1 或 1）及上下偏差 `lower_mm`、`upper_mm` 定义。尺寸名义值为终点减起点在指定轴的投影，两面须垂直于该轴。尺寸可使用同一实例的两个不同面。

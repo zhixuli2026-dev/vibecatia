@@ -8,9 +8,9 @@ type Closure = { first: string; second: string | null; joint: "spherical" | "rev
   anchor: Point3; axis_direction: Point3 };
 export type ClosureNetwork = { followers: Follower[]; closures: Closure[] };
 type Witness = { time: number; status: "interference" | "contact" | "clearance"; gap_mm: number;
-  overlap_mm3: number; points: Point3[]; follower_values?: Record<string, number> };
+  overlap_mm3: number; points: Point3[]; follower_values?: Record<string, number>; joint_values?: Record<string,number> };
 export type MechanismReport = { status: "interference" | "clearance" | "indeterminate"; evaluated_poses: number;
-  method?: "affine_translation" | "interval_closure"; certified_intervals: number;
+  method?: "affine_translation" | "interval_closure" | "transmission"; joint_units?:Record<string,string>; certified_intervals: number;
   unresolved: [number, number][]; collision: Witness | null; minimum_sample: Witness;
   samples?: (Witness & { follower_values?: Record<string, number>; closure_error_mm?: number; closure_orientation_error?: number })[];
   branch_evidence?: { interval: [number, number]; motion_bound_mm: number; clearance_lower_bound_mm: number; contraction: number }[];

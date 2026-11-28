@@ -460,6 +460,24 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
         document = revision_document(owner, project_id, assembly_id, revision)
         return calculate(owner, project_id, assembly_id, document, pair=request)
 
+    @api.post("/{assembly_id}/revisions/{revision}/service-paths/check")
+    def check_service_path(project_id: UUID, assembly_id: UUID, revision: Revision, request: spec.ServicePath,
+                           owner: str = Depends(authenticate)):
+        document = revision_document(owner, project_id, assembly_id, revision)
+        identifiers = {item.id for item in document.instances}
+        if {request.moving, *request.obstacles} - identifiers:
+            raise HTTPException(422, "请重新选择该装配修订中的运动件与障碍件。")
+        return calculate(owner, project_id, assembly_id, document, pair=request)
+
+    @api.get("/{assembly_id}/revisions/{revision}/service-paths/{identifier}/export/{format}")
+    def export_service_path(project_id: UUID, assembly_id: UUID, revision: Revision, identifier: str,
+                            format: Literal["step", "glb"], owner: str = Depends(authenticate)):
+        document = revision_document(owner, project_id, assembly_id, revision)
+        path = next((item for item in document.service_paths if item.id == identifier), None)
+        if path is None:
+            raise HTTPException(404, "该修订没有指定的拆装轨迹。")
+        return file(owner, project_id, assembly_id, document, f"{path.id}-r{revision}-sweep", format, path)
+
     @api.post("/{assembly_id}/revisions/{revision}/mechanism/mesh")
     def mechanism_mesh(project_id: UUID, assembly_id: UUID, revision: Revision, request: inspection_model.MechanismPose,
                        owner: str = Depends(authenticate)):
@@ -547,7 +565,7 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
                     if not draft.instances:
                         raise agent.InvalidPlan("检查需要已添加组件的装配。")
                     subject = spec.Assembly.model_validate(draft.model_dump())
-                    if plan.mechanism or plan.contact:
+                    if plan.mechanism or plan.contact or plan.service_path:
                         if not request.base_revision or (request.draft is not None and subject != revision_document(
                             owner, project_id, assembly_id, request.base_revision
                         )):
@@ -564,6 +582,11 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
                     elif plan.mechanism:
                         check = calculate(owner, project_id, assembly_id, subject, pair=plan.mechanism)
                         resolved = {"mechanism": {**check, "request": plan.mechanism.model_dump(mode="json")}}
+                    elif plan.service_path:
+                        path = next((item for item in subject.service_paths if item.id == plan.service_path), None)
+                        if path is None:
+                            raise agent.InvalidPlan("当前装配修订没有这个拆装轨迹。")
+                        resolved = {"service_paths": {path.id: calculate(owner, project_id, assembly_id, subject, pair=path)}}
                     else:
                         resolved = calculate(owner, project_id, assembly_id, subject, pair=plan.motion or plan.pair)
                     if plan.motion:
