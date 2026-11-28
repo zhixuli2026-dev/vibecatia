@@ -1019,12 +1019,12 @@ test("E76C hands a curved face from the part workbench to a continuing dialogue 
 });
 
 
-async function importPerforatedPanel(page: Page) {
+async function importPerforatedPanel(page: Page, filename="cross-drilled-panel.step") {
   await enter(page);
   const id = await part(page, "有孔卷板");
   await button(page, "零件").click();
-  await label(page, "STEP 源文件").setInputFiles({ name: "cross-drilled-panel.step", mimeType: "application/octet-stream",
-    buffer: await readFile(new URL("../../docs/guides/examples/cross-drilled-panel.step", import.meta.url)) });
+  await label(page, "STEP 源文件").setInputFiles({ name: filename, mimeType: "application/octet-stream",
+    buffer: await readFile(new URL("../../docs/guides/examples/"+filename, import.meta.url)) });
   const source = await save(page, id, 1);
   expect(source.document.outputs).toHaveLength(1);
   return { id, source: source.document.outputs[0] as string };
@@ -1106,7 +1106,10 @@ test("E74W real conversation carries a picked drilled STEP face through two cutt
   const id2=pattern.id;
   await label(page,"设计要求").fill("沿用刚才有两个孔的那张展开下料图，只把轮廓公差收紧到 0.003 mm。");
   await button(page,"发送").click();
-  await expect(designTurns(page).last()).toContainText("已保存 · 修订 3",{timeout:135_000});
+  await expect(designTurns(page).last().getByRole("button",{name:"确认并保存",exact:true})).toBeVisible({timeout:135_000});
+  expect((await revision(request,id,2)).document.features.at(-1)).toEqual(pattern);
+  await designTurns(page).last().getByRole("button",{name:"确认并保存",exact:true}).click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 3",{timeout:35_000});
   const next=await revision(request,id,3), a=first.measurements.developed_faces[id2], b=next.measurements.developed_faces[id2];
   expect(next.document.features.at(-1)).toEqual({...pattern,flat_tolerance_mm:.003});
   checkDrilledBlank(a); checkDrilledBlank(b);
@@ -1114,6 +1117,82 @@ test("E74W real conversation carries a picked drilled STEP face through two cutt
   const files=page.getByRole("button",{name:"下载 "+id2+" 展开 DXF",exact:true});
   await checkCutFile(page,files.nth(0),2,a.outline,id2,a.inner_contours);
   await checkCutFile(page,files.nth(1),3,b.outline,id2,b.inner_contours);
+});
+
+
+function checkTubeSeam(flat: {length:number;width:number;source_inner_loops:number;inner_contours:number[][][];outline:number[][]}, throughHoles:boolean) {
+  expect(flat.source_inner_loops).toBe(2);
+  expect(flat.length).toBeCloseTo(40*Math.PI,4);
+  expect(flat.width).toBeCloseTo(30,4);
+  expect(flat.inner_contours).toHaveLength(throughHoles ? 0 : 2);
+  if (throughHoles) for (const x of [0,40*Math.PI]) for (const y of [8,14,20,24]) {
+    expect(Math.min(...flat.outline.map(([px,py])=>Math.hypot(px-x,py-y)))).toBeLessThan(.0001);
+  }
+}
+
+test("E74X cuts a closed sleeve at a picked generator, then moves its seam through two holes",async({page,request})=>{
+  test.setTimeout(185_000);
+  const {id,source}=await importPerforatedPanel(page,"perforated-sleeve.step");
+  const name=await command(page,"surface_develop",async()=>{
+    await option(page,"源曲面",source);
+    await fill(page,"展开轮廓公差 mm",.005);
+    await label(page,"指定卷板切缝").check();
+    await button(page,"拾取切缝位置").click();
+    await button(page,"右视").click();
+    const viewport=label(page,"曲面选取三维视口");
+    await expect(viewport).toHaveAttribute("aria-busy","false");
+    const b=(await viewport.boundingBox())!;
+    const response=page.waitForResponse(r=>r.url().endsWith("/revisions/1/selection/face"));
+    await viewport.click({position:{x:b.width/2,y:b.height/2}});
+    const hit=await response;
+    expect(hit.status(),await hit.text()).toBe(200);
+    await expect.poll(async()=>Math.abs(Number(await label(page,"切缝见证点 X mm").inputValue()))).toBeGreaterThan(19);
+  });
+  const first=await save(page,id,2), previous=first.measurements.developed_faces[name];
+  checkTubeSeam(previous,false);
+  await edit(page,name,async()=>{
+    for(const [axis,value] of [["X",0],["Y",20],["Z",16]] as const) await fill(page,"切缝见证点 "+axis+" mm",value);
+  });
+  const next=await save(page,id,3),cut=next.measurements.developed_faces[name];
+  expect(next.document.outputs).toEqual([source]);
+  checkTubeSeam(cut,true);
+  const total=(xs:number[])=>xs.reduce((a,b)=>a+b,0);
+  expect(total(previous.contour_lengths_mm)-total(cut.contour_lengths_mm)).toBeCloseTo(20,3);
+  await checkCutFile(page,button(page,"下载可展板展开 DXF"),3,cut.outline,name,cut.inner_contours);
+  const old=await revision(request,id,2);
+  checkTubeSeam(old.measurements.developed_faces[name],false);
+});
+
+test("E74Y real dialogue relocates a sleeve seam across two bores while preserving both revision DXFs",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service.");
+  test.setTimeout(245_000);
+  const {id,source}=await importPerforatedPanel(page,"perforated-sleeve.step");
+  await button(page,"右视").click();await button(page,"拾取面").click();
+  const viewport=label(page,"CAD 三维视口");
+  await expect(viewport).toHaveAttribute("aria-busy","false");
+  const b=(await viewport.boundingBox())!;
+  await viewport.click({position:{x:b.width/2,y:b.height/2}});
+  await button(page,"将此面带入对话").click();await label(page,"校验通过后直接保存").check();
+  await label(page,"设计要求").fill("把这个圆筒面的实际边界出展开下料 DXF。以我刚才在视口点击的位置所在的母线作切缝，轮廓公差 0.005 mm。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 2",{timeout:140_000});
+  const first=await revision(request,id,2), definition=first.document.features.at(-1), name=definition.id;
+  expect(definition).toMatchObject({kind:"surface_develop",surface:source,flat_tolerance_mm:.005});
+  expect(definition.seam_point).toEqual(definition.point);
+  const before=first.measurements.developed_faces[name];
+  checkTubeSeam(before,false);
+  await label(page,"设计要求").fill("沿用刚才的下料图，把切缝移动到经过点 (0,20,16) mm 的母线，其余保持不变。");
+  await button(page,"发送").click();
+  const confirm = designTurns(page).last().getByRole("button",{name:"确认并保存",exact:true});
+  await expect(confirm).toBeVisible({timeout:140_000});
+  await confirm.click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 3",{timeout:35_000});
+  const next=await revision(request,id,3),after=next.measurements.developed_faces[name];
+  expect(next.document.features.at(-1)).toEqual({...definition,seam_point:[0,20,16]});
+  checkTubeSeam(after,true);
+  const files=page.getByRole("button",{name:"下载 "+name+" 展开 DXF",exact:true});
+  await checkCutFile(page,files.nth(0),2,before.outline,name,before.inner_contours);
+  await checkCutFile(page,files.nth(1),3,after.outline,name,after.inner_contours);
 });
 
 async function panelRails(page:Page) {

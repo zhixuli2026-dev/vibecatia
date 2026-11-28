@@ -1195,6 +1195,8 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
             <dl><div><dt>下料面积</dt><dd>{number.format(developed.cut_area_mm2)} mm²</dd></div>
               <div><dt>边界长度最大误差</dt><dd>{number.format("max_contour_error_mm" in developed ? developed.max_contour_error_mm : developed.max_rail_error_mm)} mm</dd></div>
               {"inner_contours" in developed && <div><dt>内轮廓</dt><dd>{developed.inner_contours.length}</dd></div>}
+              {"seam_point_mm" in developed && developed.seam_point_mm && <div><dt>切缝见证点</dt>
+                <dd>{developed.seam_point_mm.map(v => number.format(v)).join(" / ")} mm</dd></div>}
               <div><dt>弦偏差上界</dt><dd>{number.format(developed.max_chord_bound_mm)} mm</dd></div>
               <div><dt>轮廓公差</dt><dd>{number.format(developed.tolerance_mm)} mm</dd></div></dl>
             <div className="history-actions">

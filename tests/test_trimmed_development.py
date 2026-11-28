@@ -133,6 +133,77 @@ def test_ruled_spline_with_a_trimmed_window_keeps_its_net_geometry_after_reparam
         assert (across - 6) ** 2 + (x - 5) ** 2 == pytest.approx(1.5**2, abs=0.0002)
 
 
+def test_specifying_a_generator_opens_a_closed_tube_and_splits_crossed_holes_at_both_margins():
+    from math import sin
+
+    from OCP.Geom import Geom_ConicalSurface
+
+    whole = bd.Face(
+        BRepBuilderAPI_MakeFace(
+            Geom_CylindricalSurface(gp_Ax3(), 20), 0, 2 * pi, 0, 30, 1e-7
+        ).Face()
+    )
+    wall = pierced(whole, [(11, 3), (22, 2)])
+    away = cut_pattern(wall, 0.005, (20, 0, 15))
+    assert len(away["inner_contours"]) == 2
+    assert away["length"] == pytest.approx(40 * pi, abs=0.00001)
+    assert away["width"] == pytest.approx(30)
+    opened = cut_pattern(wall, 0.005, (0, 20, 16))
+    assert opened["source_inner_loops"] == 2 and opened["inner_contours"] == []
+    assert opened["cut_area_mm2"] == pytest.approx(away["cut_area_mm2"], abs=0.04)
+    for center, radius in [(11, 3), (22, 2)]:
+        for position in (0, 40 * pi):
+            expected = np.array(
+                [[position, center - radius], [position, center + radius]]
+            )
+            outer = np.array(opened["outline"])
+            for vertex in expected:
+                assert np.linalg.norm(outer - vertex, axis=1).min() < 1e-5
+    # Two cut lips run only through material. Across the two openings the two lips lose 20 mm.
+    assert sum(away["contour_lengths_mm"]) - sum(
+        opened["contour_lengths_mm"]
+    ) == pytest.approx(20, abs=0.0002)
+    with pytest.raises(ValueError, match="材料"):
+        cut_pattern(wall, 0.005, (0, 20, 11))
+    angle = 0.3
+    cone = Geom_ConicalSurface(gp_Ax3(), angle, 12)
+    face = bd.Face(BRepBuilderAPI_MakeFace(cone, 0, 2 * pi, 2, 10, 1e-7).Face())
+    point = cone.Value(1.8, 5)
+    flat = cut_pattern(face, 0.005, point.Coord())
+    assert not flat["inner_contours"]
+    assert flat["cut_area_mm2"] == pytest.approx(
+        pi * (24 + 12 * sin(angle)) * 8, abs=0.15
+    )
+    assert flat["contour_lengths_mm"][0] == pytest.approx(
+        2 * pi * (24 + 12 * sin(angle)) + 16, abs=0.00001
+    )
+
+
+def test_hole_crossing_old_kernel_seam_becomes_a_whole_hole_after_relocating_cut_on_a_tilted_tube():
+    from math import sin
+
+    surface = Geom_CylindricalSurface(gp_Ax3(), 20)
+    whole = bd.Face(BRepBuilderAPI_MakeFace(surface, 0, 2 * pi, 0, 30, 1e-7).Face())
+    (wall,) = whole.cut(
+        bd.Solid.make_cylinder(3, 40, bd.Plane(origin=(0, 0, 11), z_dir=(1, 0, 0)))
+    ).faces()
+    angle = 0.8
+    point = bd.Vector(20 * cos(angle), 20 * sin(angle), 15)
+    shift = bd.Location((12, -5, 17), (17, 39, -21))
+    moved = wall.moved(shift)
+    witness = bd.Vertex(*point).moved(shift).center()
+    result = cut_pattern(moved, 0.005, tuple(witness))
+    assert len(result["inner_contours"]) == 1
+    pts = np.array(result["inner_contours"][0])
+    center = 20 * (2 * pi - angle)
+    assert abs((pts[:, 0].max() + pts[:, 0].min()) / 2 - center) < 0.01
+    np.testing.assert_allclose(
+        (20 * np.sin((pts[:, 0] - center) / 20)) ** 2 + (pts[:, 1] - 11) ** 2,
+        9,
+        atol=0.001,
+    )
+
+
 def test_tapered_and_planar_cuts_remain_valid_when_the_face_orientation_reverses():
     from math import sin
 
@@ -218,7 +289,14 @@ def test_step_roundtrip_and_vector_drawing_retain_each_trim_segment(tmp_path):
     assert delivered == wanted
     pdf = tmp_path / "drawing.pdf"
     result = evaluate(drawing, wrapper, {source: ("卷板", doc)}, assets, pdf, "pdf")
-    assert "error" not in result and pdf.read_bytes().startswith(b"%PDF")
+    assert "error" not in result
+    from pypdf import PdfReader
+
+    pages = PdfReader(pdf).pages
+    assert len(pages) == 1
+    page = pages[0]
+    assert page.mediabox.width > page.mediabox.height
+    assert sum(op == b"l" for _, op in page.get_contents().operations) >= len(wanted)
 
 
 def test_double_curvature_is_rejected_even_for_a_bilinear_spline():

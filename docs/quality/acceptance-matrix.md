@@ -14,6 +14,7 @@
 | --- | --- |
 | 安装板 | 80 × 50 × 6 mm，四孔在 (±30, ±15) mm，初始孔径 Ø6，改型孔径 Ø8。成品回读要核对四个中心、实体数、包络和孔径 |
 | 分瓣接管与可展锥面板 | 五瓣支撑与六张闭合桥接面，另含一张裁到 20°–80° 的锥面板。可直接选面量取、出下料 DXF、另换上边并回读旧修订。 [原生项目包](../guides/examples/duct-surfaces.vibecatia) |
+| 带孔闭合套筒 | 半径 20 mm 的整圈圆筒和两个横钻孔。从 X 侧移到 Y 侧的切缝会穿过两孔并生成相对缺口。 [STEP 样件](../guides/examples/perforated-sleeve.step) |
 | 双孔卷板 | 半径 20 mm 的开放圆柱板，高 30 mm，两处横钻孔半径分别为 3 和 2 mm。理想展开宽 55 mm，孔边随相贯线展开。 [STEP 样件](../guides/examples/cross-drilled-panel.step) |
 | 偏心锥阀芯 | 阀芯随摆臂旋转途中经过 1 mm³ 挡块，正反向分别验碰撞与净距，扫掠体交付 STEP。 [原生装配包](../guides/examples/conical-valve.vibecatia) |
 | 设备底座总装 | 两块安装板、一个可替换电机部件、一个连接子装配和紧固件。底座 6 mm 与 10 mm 两个修订有同名安装面和轴 |

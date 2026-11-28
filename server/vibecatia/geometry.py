@@ -609,7 +609,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                 shape = _build(feature, shapes, datums, dim, sources)
                 if isinstance(feature, model.SurfaceDevelop):
                     from .trimmed_development import cut_pattern
-                    developed_faces[feature.id] = cut_pattern(shape, feature.flat_tolerance_mm)
+                    developed_faces[feature.id] = cut_pattern(shape, feature.flat_tolerance_mm, tuple(map(dim,feature.seam_point)) if feature.seam_point is not None else None)
                 if feature.kind == "surface_blend" and (report := surface_operations.surface_editing.coupling_report(shape,feature,shapes)):
                     coupled_blends[feature.id] = report
             if isinstance(shape, bd.ShapeList):

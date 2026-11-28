@@ -1,5 +1,6 @@
 """Develop the oriented trim wires of an actual B-rep face for cutting."""
 
+from dataclasses import dataclass
 from itertools import pairwise
 from math import sin, sqrt
 
@@ -75,13 +76,23 @@ def _map(face):
     return ruled
 
 
-def _loop(wire, face, develop, tolerance):
-    paths, maximum, perimeter = [], 0.0, 0.0
+@dataclass
+class CutEdge:
+    edge: object
+    points: np.ndarray
+    length: float
+    bound: float
+
+
+def _wire_edges(wire, face, develop, tolerance, budget_edges=None):
+    paths = []
     explorer = BRepTools_WireExplorer(wire.wrapped, face.wrapped)
     edge_count = len(wire.edges())
     while explorer.More():
         edge = explorer.Current()
-        if BRep_Tool.IsClosed_s(edge, face.wrapped):
+        if BRep_Tool.IsClosed_s(edge, face.wrapped) and any(
+            old.edge.IsSame(edge) for old in paths
+        ):
             raise ValueError("所选面跨越闭合接缝，请先沿指定母线切开。")
         spatial = BRepAdaptor_Curve(edge, face.wrapped)
         uv = BRepAdaptor_Curve2d(edge, face.wrapped)
@@ -93,7 +104,7 @@ def _loop(wire, face, develop, tolerance):
             grid = np.linspace(first, last, n + 1)
             points = develop(np.array([uv.Value(float(t)).Coord() for t in grid]))
             chords = np.linalg.norm(np.diff(points, axis=0), axis=1)
-            if abs(length - sum(chords)) > tolerance / edge_count:
+            if abs(length - sum(chords)) > tolerance / (budget_edges or edge_count):
                 continue
             arcs = np.array(
                 [
@@ -112,12 +123,25 @@ def _loop(wire, face, develop, tolerance):
                 break
         else:
             raise ValueError("修剪切边未达到轮廓公差，请检查面质量或调整公差。")
-        maximum = max(maximum, bound)
-        perimeter += length
-        paths.append(points[::-1] if edge.Orientation() == TopAbs_REVERSED else points)
+        paths.append(
+            CutEdge(
+                edge,
+                points[::-1] if edge.Orientation() == TopAbs_REVERSED else points,
+                length,
+                bound,
+            )
+        )
         explorer.Next()
     if not paths or len(paths) != edge_count:
         raise ValueError("无法按连接次序遍历所选面的整条修剪边界。")
+    return paths
+
+
+def _close_loop(edges, tolerance):
+    paths = [e.points for e in edges]
+    maximum = max(e.bound for e in edges)
+    perimeter = sum(e.length for e in edges)
+    edge_count = len(edges)
     joins = [
         np.linalg.norm(path[-1] - following[0])
         for path, following in zip(paths, paths[1:] + paths[:1])
@@ -137,13 +161,111 @@ def _loop(wire, face, develop, tolerance):
     return polygon, perimeter, cut_length, maximum + max(joins)
 
 
-def cut_pattern(face, tolerance):
-    face = bd.Face(TopoDS.Face(face.wrapped.Oriented(TopAbs_FORWARD)))
-    develop = _map(face)
-    loops = [
-        _loop(wire, face, develop, tolerance)
-        for wire in (face.outer_wire(), *face.inner_wires())
+def _opened_loops(face, seam_point, tolerance):
+    from math import atan2, ceil, cos, pi
+
+    if face.geom_type not in (bd.GeomType.CYLINDER, bd.GeomType.CONE):
+        raise ValueError("指定母线切缝需要完整绕轴的圆柱面或圆锥面。")
+    if not any(
+        BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped) for edge in face.edges()
+    ):
+        raise ValueError("该面已有开边，请取消指定切缝或选择闭合板面。")
+    point = bd.Vector(seam_point)
+    if face.distance_to(point) > 1e-4:
+        raise ValueError("切缝见证点应位于该修订的板面材料上。")
+    adaptor = BRepAdaptor_Surface(face.wrapped)
+    surface = (
+        adaptor.Cylinder() if face.geom_type == bd.GeomType.CYLINDER else adaptor.Cone()
+    )
+    axes = surface.Position()
+    origin = bd.Vector(axes.Location().Coord())
+    xdir, ydir, axis = [
+        bd.Vector(direction.Coord())
+        for direction in (axes.XDirection(), axes.YDirection(), axes.Direction())
     ]
+    radial = point - origin
+    x, y = radial.dot(xdir), radial.dot(ydir)
+    if x * x + y * y < 1e-12:
+        raise ValueError("请在锥尖以外选择切缝。")
+    angle = atan2(y, x)
+    plane = bd.Plane(
+        origin=origin, z_dir=axis.cross(xdir * cos(angle) + ydir * sin(angle))
+    )
+    pieces = face.split(plane, keep=bd.Keep.BOTH)
+    faces = []
+    for side in pieces:
+        for item in side if isinstance(side, list) else [side]:
+            if item:
+                faces.extend(item.faces())
+    if len(faces) < 2:
+        raise ValueError("指定母线未能打开闭合板面。")
+    develop = _map(face)
+    total_edges = sum(
+        len(w.edges()) for f in faces for w in [f.outer_wire(), *f.inner_wires()]
+    )
+    edges = []
+    for piece in faces:
+        piece = bd.Face(TopoDS.Face(piece.wrapped.Oriented(TopAbs_FORWARD)))
+        u0, u1, _, _ = BRepTools.UVBounds_s(piece.wrapped)
+        shift = 2 * pi * ceil((angle - (u0 + u1) / 2) / (2 * pi)) - angle
+
+        def in_sector(uv, shift=shift, middle=(u0 + u1) / 2):
+            unwrapped = uv.copy()
+            unwrapped[:, 0] += 2 * pi * np.rint((middle - uv[:, 0]) / (2 * pi)) + shift
+            return develop(unwrapped)
+
+        for wire in [piece.outer_wire(), *piece.inner_wires()]:
+            for cut in _wire_edges(wire, piece, in_sector, tolerance, total_edges):
+                # Opposite uses of an internal generator cancel only where the developed ends coincide.
+                match = next(
+                    (
+                        i
+                        for i, other in enumerate(edges)
+                        if cut.edge.IsSame(other.edge)
+                        and max(
+                            np.linalg.norm(cut.points[0] - other.points[-1]),
+                            np.linalg.norm(cut.points[-1] - other.points[0]),
+                        )
+                        < 1e-6
+                    ),
+                    None,
+                )
+                if match is None:
+                    edges.append(cut)
+                else:
+                    edges.pop(match)
+    rings = []
+    while edges:
+        chain = [edges.pop()]
+        while np.linalg.norm(chain[-1].points[-1] - chain[0].points[0]) > 1e-6:
+            candidates = [
+                i
+                for i, e in enumerate(edges)
+                if np.linalg.norm(e.points[0] - chain[-1].points[-1]) <= 1e-6
+            ]
+            if len(candidates) != 1:
+                raise ValueError("切缝与修剪边产生了断点或相切分支，请另选母线。")
+            chain.append(edges.pop(candidates[0]))
+        rings.append(_close_loop(chain, tolerance))
+
+    def unsigned_area(loop):
+        x, y = loop[0].T
+        return abs(np.sum(x * np.roll(y, -1) - y * np.roll(x, -1)))
+
+    # A connected face has one exterior ring, enclosing the remaining rings.
+    return sorted(rings, key=unsigned_area, reverse=True)
+
+
+def cut_pattern(face, tolerance, seam_point=None):
+    face = bd.Face(TopoDS.Face(face.wrapped.Oriented(TopAbs_FORWARD)))
+    if seam_point is None:
+        develop = _map(face)
+        loops = [
+            _close_loop(_wire_edges(wire, face, develop, tolerance), tolerance)
+            for wire in (face.outer_wire(), *face.inner_wires())
+        ]
+    else:
+        loops = _opened_loops(face, seam_point, tolerance)
     offset = loops[0][0].min(axis=0)
     contours = [points - offset for points, *_ in loops]
     for i, points in enumerate(contours):
@@ -174,6 +296,14 @@ def cut_pattern(face, tolerance):
         "width": float(contours[0][:, 1].max()),
         "outline": contours[0].tolist(),
         "inner_contours": [p.tolist() for p in contours[1:]],
+        **(
+            {
+                "seam_point_mm": list(seam_point),
+                "source_inner_loops": len(face.inner_wires()),
+            }
+            if seam_point is not None
+            else {}
+        ),
         "holes": [],
         "bends": [],
         "rulings": [],

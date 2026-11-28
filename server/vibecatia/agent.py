@@ -426,7 +426,7 @@ class ModelService:
                 check = inspection_model.GeometryMeasurement(kind=intent.action, first=first, second=second)
                 return Plan(action="inspect", message=intent.message, inspections=[check])
         if context.get("focused_part") and len(context.get("references", [])) <= 1 and any(word in group_request for word in
-                ("展开", "下料", "板坯", "flat pattern", "cutting pattern", "unfold", "blank dxf")):
+                ("展开", "下料", "板坯", "flat pattern", "cutting pattern", "unfold", "blank dxf", "切缝", "开缝", "cut seam", "opening seam")):
             from .developable_intent import pattern_plan
             cut_plan = pattern_plan(self, draft, request, selection, context, feedback)
             if cut_plan is not None:
@@ -1242,7 +1242,8 @@ example is {"kind":"slot","id":"access","panel":"flange","along":17,"across":20,
 When the panel, center, overall dimensions and direction are specified, all slot inputs are available.
 For a cutting pattern of a trimmed face use surface_develop with id, surface (the upstream feature),
 point (the picked 3D point on that face, required when multiple faces exist) and flat_tolerance_mm (0.001..1 mm).
-The kernel develops all actual outer and inner loops. Preserve the original part outputs.
+For a full closed cylinder or cone supply seam_point, a 3D material point on the requested cut generator.
+The kernel develops actual trim loops and opens holes intersected by that seam. Preserve the original part outputs.
 To cut one existing surface with another, use surface_trim with surface, tool and the supplied witness
 point (the retained region). For example {"kind":"surface_trim","id":"trimmed","surface":"panel","tool":"blade","witness":[3,10,0]}.
 When those three inputs are present, no cutting plane or side question is needed. Output the trimmed surface.

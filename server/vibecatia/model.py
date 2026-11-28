@@ -1687,6 +1687,7 @@ class SurfaceExtract(Record):
 
 class SurfaceDevelop(SurfaceExtract):
     kind: Literal["surface_develop"]
+    seam_point: Position | None = Field(default=None, exclude_if=lambda value: value is None)
     flat_tolerance_mm: Annotated[FiniteFloat, Field(ge=0.001, le=1)] = 0.01
 
 

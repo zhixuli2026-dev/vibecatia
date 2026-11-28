@@ -21,6 +21,11 @@ class PatternRequest(ExistingPatternRequest):
     action: Literal["edit", "picked_face", "download", "clarify", "other"]
 
 
+class SeamPatternRequest(PatternRequest):
+    seam_point_mm: tuple[FiniteFloat, FiniteFloat, FiniteFloat] | None = None
+    seam_at_pick: bool = False
+
+
 def pattern_plan(service, draft, request, selection, context, feedback):
     from .agent import AddFeature, InvalidPlan, Plan, ReplaceFeature
 
@@ -113,8 +118,29 @@ def pattern_plan(service, draft, request, selection, context, feedback):
     face_instruction = (
         "For the first cutting pattern of the explicitly picked imported or trimmed face use picked_face. "
         "For one explicit face leave sheet unset; its ID and geometry will be bound by the workbench. "
-        if can_create else ""
+        if can_create
+        else ""
     )
+    wants_seam = any(
+        word in request.casefold()
+        for word in (
+            "切缝",
+            "开缝",
+            "指定母线",
+            "cut seam",
+            "opening seam",
+            "slit",
+            "seam",
+        )
+    )
+    if wants_seam:
+        schema = SeamPatternRequest
+        face_instruction += (
+            "A closed cylindrical or conical sheet can be cut on the generator through a material point. "
+            "Set seam_point_mm only for the explicit numeric XYZ supplied by the user, in mm. "
+            "Use seam_at_pick only when instructed to make the existing 3D pick the seam. "
+            "To move a seam, edit the same saved surface_develop; preserve the selected source face and tolerance. "
+        )
     if any(isinstance(f, model.SurfaceDevelop) for f in sheets.values()):
         face_instruction += "To change the tolerance of a saved surface_develop, use edit with its existing feature ID. "
     choice = service.complete(
@@ -130,7 +156,9 @@ def pattern_plan(service, draft, request, selection, context, feedback):
         "formats, cross-document or compound work outside these operations, a new 3D feature, explicit support "
         "or continuity changes, disabling unfolding, comparisons or unrelated questions. Use clarify for an "
         "ambiguous sheet, boundary or unsupported tolerance. Respond in the user's language. Schema: "
-        + json.dumps(schema.model_json_schema()) + " " + face_instruction,
+        + json.dumps(schema.model_json_schema())
+        + " "
+        + face_instruction,
         schema,
         {
             "request": request,
@@ -150,12 +178,25 @@ def pattern_plan(service, draft, request, selection, context, feedback):
         return None
     if choice.action == "clarify":
         return Plan(action="clarify", message=choice.message)
+    seam_point = getattr(choice, "seam_point_mm", None)
+    seam_pick = getattr(choice, "seam_at_pick", False)
+    if seam_pick:
+        if seam_point is not None or len(eligible) != 1:
+            return Plan(
+                action="clarify",
+                message="请只指定一个切缝位置，或给出板面上一点的 XYZ 毫米坐标。",
+            )
+        seam_point = tuple(eligible[0]["point_mm"])
+    if seam_point is not None and choice.action == "download":
+        raise InvalidPlan("修改切缝会产生新的下料修订，请先预览。")
     if choice.action == "picked_face":
         if choice.first_source or choice.second_source:
             return None
-        matching = eligible if len(eligible) == 1 else [
-            pick for pick in eligible if choice.sheet == pick["source"]
-        ]
+        matching = (
+            eligible
+            if len(eligible) == 1
+            else [pick for pick in eligible if choice.sheet == pick["source"]]
+        )
         if len(matching) != 1 or not matching[0]["source"]:
             return Plan(
                 action="clarify", message="请在需要展开的面内选一点，再生成下料图。"
@@ -190,6 +231,7 @@ def pattern_plan(service, draft, request, selection, context, feedback):
                     id=name,
                     surface=owner,
                     point=pick["point_mm"],
+                    seam_point=seam_point,
                     flat_tolerance_mm=choice.flat_tolerance_mm or 0.01,
                 )
                 return Plan(
@@ -207,19 +249,23 @@ def pattern_plan(service, draft, request, selection, context, feedback):
             return None
         if choice.action == "download" and choice.flat_tolerance_mm is not None:
             raise InvalidPlan("只读下料请求不能修改轮廓公差。")
-        if choice.action == "download" or choice.flat_tolerance_mm in (
-            None,
-            sheet.flat_tolerance_mm,
-        ):
+        if seam_pick and eligible[0]["source"] not in (sheet.id, sheet.surface):
+            raise InvalidPlan("请从这张卷板的源面选取切缝位置。")
+        changes = {}
+        if choice.flat_tolerance_mm is not None:
+            changes["flat_tolerance_mm"] = choice.flat_tolerance_mm
+        if seam_point is not None:
+            changes["seam_point"] = seam_point
+        updated = sheet.model_copy(update=changes)
+        if updated == sheet:
             return Plan(action="inspect", message=choice.message)
-        updated = sheet.model_copy(
-            update={"flat_tolerance_mm": choice.flat_tolerance_mm}
-        )
         return Plan(
             action="change",
             message=choice.message,
             commands=[ReplaceFeature(kind="replace_feature", feature=updated)],
         )
+    if seam_point is not None:
+        return None
     spec = sheet.developable
     if choice.action == "download":
         if any(

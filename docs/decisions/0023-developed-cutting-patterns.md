@@ -16,4 +16,6 @@
 
 由 `surface_develop` 固定一个来源和面内见证点。原三维模型仍是零件输出。遍历 B-rep 外环与内环的有向边，读取面上参数曲线，映射每段真实修剪边。圆柱采用展开弧长和轴向高度，圆锥以母线距与半锥角求扇形坐标。直纹 B 样条沿用上文的内坐标积分，并先把裁剪参数域归一化、核验高斯曲率。 [OCCT 有序边遍历](https://dev.opencascade.org/doc/refman/html/class_b_rep_tools___wire_explorer.html) · [面上参数曲线](https://dev.opencascade.org/doc/refman/html/class_b_rep_adaptor___curve2d.html)
 
-使用内核的数值弧长对每个实际修剪区间估算椭圆半短轴，同时要求每圈总长度误差在轮廓公差内。展开检查环间相交、嵌套、净面积与闭合。每个孔按实际截线形状生成独立闭合 CUT 折线。已经闭合一圈的面需先定义并切开接缝。 [OCCT 弧长计算](https://dev.opencascade.org/doc/refman/html/class_g_c_pnts___abscissa_point.html) · [实现与适用面型](../../server/vibecatia/trimmed_development.py)
+使用内核的数值弧长对每个实际修剪区间估算椭圆半短轴，同时要求每圈总长度误差在轮廓公差内。展开检查环间相交、嵌套、净面积与闭合。每个孔按实际截线形状生成独立闭合 CUT 折线。圆柱和圆锥的闭合面接受切缝见证点。 [OCCT 弧长计算](https://dev.opencascade.org/doc/refman/html/class_g_c_pnts___abscissa_point.html) · [实现与适用面型](../../server/vibecatia/trimmed_development.py)
+
+对于绕轴闭合的圆柱或圆锥，用穿过用户指定母线及轴的平面分割实际修剪面。在共同的圆柱展开坐标或锥面扇形坐标内拼接各片，只消去拓扑相同、展开后两端重合且方向相反的内部边。用户切缝在两侧分别形成一条切边。沿保留的有向边重建轮廓，复查每圈边长、拓扑和净面积。遇到多分支或相切位置时，要求另选母线。 [套筒与翻转锥面回归](../../tests/test_trimmed_development.py)

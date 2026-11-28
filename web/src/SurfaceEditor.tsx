@@ -679,6 +679,16 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         <label className="feature-check"><input type="checkbox" checked={feature.point != null}
           onChange={event => change("point", event.target.checked ? [0, 0, 0] : undefined)} />指定面内点</label>
         {!!feature.point && point("面内点", feature.point as Point, value => change("point", value))}
+        {feature.kind === "surface_develop" && <>
+          <label className="feature-check"><input type="checkbox" checked={feature.seam_point != null}
+            onChange={e => change("seam_point", e.target.checked ? feature.point ?? [0, 0, 0] : undefined)} />指定卷板切缝</label>
+          {!!feature.seam_point && <>
+            {point("切缝见证点", feature.seam_point as Point, value => change("seam_point", value))}
+            {capture && <button type="button" onClick={() => capture({kind:"face", precise:true, receive:(hit,source) => {
+              if (source === feature.surface) change("seam_point",hit);
+            }})}>拾取切缝位置</button>}
+          </>}
+        </>}
       </>;
       case "surface_simplify": case "surface_close": return select("surface", "源曲面", surfaces);
       case "surface_remove_faces": {

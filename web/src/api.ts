@@ -328,7 +328,7 @@ export type DevelopedPattern = Pick<FlatPattern, "length" | "width" | "bends" | 
 
 export type TrimmedPattern = Pick<DevelopedPattern, "length" | "width" | "bends" | "holes" | "outline" | "rulings" |
   "surface_area_mm2" | "cut_area_mm2" | "tolerance_mm" | "max_chord_bound_mm"> & {
-  inner_contours: SketchPoint[][]; contour_lengths_mm: number[]; cut_contour_lengths_mm: number[]; max_contour_error_mm: number;
+  inner_contours: SketchPoint[][]; seam_point_mm?: Point3; source_inner_loops?: number; contour_lengths_mm: number[]; cut_contour_lengths_mm: number[]; max_contour_error_mm: number;
 };
 
 export function developedPatterns(measured?: Partial<Measurements> | null): Record<string, DevelopedPattern | TrimmedPattern> {
