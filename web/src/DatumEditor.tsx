@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import type { DatumPointReference, Dimension, Document, Feature, LinkedDatum, PlanarFaceReference, PlaneSupport } from "./api";
+import type { DatumPointReference, Dimension, Document, Feature, LayoutAnchor, LayoutView, LinkedDatum, PlanarFaceReference, PlaneSupport } from "./api";
 import { DatumPlaneSelect } from "./DatumSelection";
 import { QuantityField } from "./FeatureEditor";
 import { datumKinds, kinds, nextFeatureId, supportLabel } from "./model";
@@ -28,6 +28,11 @@ export function DatumEditor({ document, existing, face, apply, cancel }: {
   const kind = datum.kind as Kind;
   const support = datum.support as PlaneSupport | undefined;
   const linked = datum.link as LinkedDatum | undefined;
+  const layout = datum.layout as LayoutAnchor | undefined;
+  const layoutAnchors = prior.filter((f): f is LayoutView => f.kind === "layout_view").flatMap(view =>
+    view.instances.flatMap(instance => (view.details.find(d => d.id === instance.detail)?.holes ?? []).map(hole =>
+      ({source: view.id, instance: instance.id, hole: hole.id}))));
+  const anchorName = (a: LayoutAnchor) => [a.source, a.instance, a.hole].join("/");
   const through = datum.through as [Point, Point, Point] | undefined;
   const planeOrigin = datum.origin as Point | undefined;
 
@@ -63,7 +68,14 @@ export function DatumEditor({ document, existing, face, apply, cancel }: {
         {datumKinds.map(item => <option key={item} value={item}>{kinds[item]}</option>)}
       </select></label>
       {linked && <p>来自发布基准「{linked.publication}」 · 修订 {linked.revision}。在关联基准面板修改或断开来源。</p>}
-      {kind === "datum_point" && !linked && vector("点坐标", datum.position as Vector, value => change("position", value))}
+      {kind === "datum_point" && !linked && (layoutAnchors.length > 0 || layout) && <label>点的来源
+        <select aria-label="点的来源" value={layout ? anchorName(layout) : ""} onChange={e => {
+          const anchor = layoutAnchors.find(a => anchorName(a) === e.target.value);
+          setDatum({...datum, layout: anchor, position: anchor ? undefined : [0, 0, 0]});
+        }}><option value="">输入坐标</option>{layoutAnchors.map(a => <option key={anchorName(a)}>{anchorName(a)}</option>)}
+          {layout && !layoutAnchors.some(a => anchorName(a) === anchorName(layout)) && <option>{anchorName(layout)}</option>}
+        </select></label>}
+      {kind === "datum_point" && !linked && !layout && vector("点坐标", datum.position as Vector, value => change("position", value))}
       {kind === "datum_axis" && !linked && <>
         {point("起点", datum.start as Point, value => change("start", value))}
         {point("终点", datum.end as Point, value => change("end", value))}

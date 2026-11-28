@@ -9,7 +9,7 @@ from uuid import UUID
 
 import build123d as bd
 
-from . import (constrained_profiles, datum_geometry as datum, dxf_sketch, geometry_assets, knowledge, laminate, machining, model, mold_tooling,
+from . import (constrained_profiles, datum_geometry as datum, dxf_sketch, geometry_assets, knowledge, laminate, layout_view, machining, model, mold_tooling,
                part_operations as part, pmi, sheet_metal, sketch_edit, sketch_projection, surface_operations, surface_region_deform)
 from .parameters import ANGLE, LENGTH, SCALAR, Quantity, report as parameter_report, resolve
 from .hole_threads import Tap
@@ -493,6 +493,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
     shapes, sketches, flat_profiles, datums, laminates, molds = {}, {}, {}, {}, {}, {}
     panel_retention = {}
     frame_reports = {}
+    layouts = {}
     recognized_sheets = {}
     subdivision_cages = {}
     clouds, scan_surfaces = {}, {}
@@ -515,6 +516,15 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
             if blocked:
                 raise ValueError("依赖的特征已抑制 · " + ", ".join(blocked))
             if isinstance(feature, model.DATUM_FEATURES):
+                if isinstance(feature, model.DatumPoint) and feature.layout:
+                    anchor = feature.layout
+                    try:
+                        instance = layouts[anchor.source]["instances"][anchor.instance]
+                        center = instance["holes"][anchor.hole]["position_mm"]
+                    except KeyError as exc:
+                        raise ValueError(f"无法解析布局孔 {anchor.source}/{anchor.instance}/{anchor.hole}") from exc
+                    datums[feature.id] = (feature.kind, bd.Vector(*center))
+                    continue
                 datums[feature.id] = (feature.kind, datum.build(
                     feature, datums, dim, lambda reference: _geometry_plane(shapes, reference, datums),
                 ))
@@ -532,6 +542,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                     threads.extend(thread_history.get(getattr(feature, "body", None), ()))
             if isinstance(feature, model.Holes):
                 shape = _holes(feature, _source(shapes, feature.body), _feature_plane(feature, shapes, datums, dim), dim, threads)
+            elif isinstance(feature, model.LayoutView):
+                shape, layouts[feature.id] = layout_view.build(feature, _feature_plane(feature, shapes, datums, dim), dim)
             elif isinstance(feature, model.ConstrainedSketch):
                 plane = _feature_plane(feature, shapes, datums, dim)
                 prepared, report = _solve_with_projections(feature, dim, plane, shapes)
@@ -593,7 +605,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
             elif isinstance(feature, model.AssetImport) and feature.format == "xyz":
                 if not shape.vertices():
                     raise ValueError("点云中没有有效顶点。")
-            elif isinstance(feature, (*model.CURVE_FEATURES, model.AssetImport)):
+            elif isinstance(feature, (*model.CURVE_FEATURES, model.AssetImport, model.LayoutView)):
                 if not shape.edges():
                     raise ValueError("Operation did not generate valid wire or body topology")
             elif not shape.solids():
@@ -620,6 +632,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
     show_parameters = document.configurations or any(isinstance(value, (model.UnitValue, model.FormulaValue))
                                                     for value in document.parameters.values())
     engineering = {}
+    if layouts:
+        engineering["layouts"] = layouts
     if laminates:
         engineering["laminates"] = laminates
     if molds:

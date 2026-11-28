@@ -1624,6 +1624,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return ply_delivery.check_release(manifest, project_id, feature_id, original, current,
             repo.revision(owner, project_id, current)["measurements"].get("laminates", {}).get(feature_id, {}))
 
+    @app.get("/api/projects/{project_id}/revisions/{revision}/layouts/{view_id}.dxf")
+    def layout_sheet(
+        project_id: UUID,
+        revision: RevisionNumber,
+        view_id: model.Identifier,
+        owner: str = Depends(authenticate),
+    ):
+        from . import layout_view
+
+        stored = repository().revision(owner, project_id, revision)
+        view = stored["measurements"].get("layouts", {}).get(view_id)
+        if not view:
+            raise HTTPException(404, "此修订没有指定的二维布局视图。")
+        return Response(
+            layout_view.drawing(view, project_id, revision, view_id),
+            media_type="application/dxf",
+            headers={"Content-Disposition": f'attachment; filename="{view_id}-r{revision}.dxf"'},
+        )
+
     @app.get("/api/projects/{project_id}/revisions/{revision}/machining/{plan_id}.nc")
     def machining_program(project_id: UUID, revision: RevisionNumber, plan_id: model.Identifier,
                           owner: str = Depends(authenticate)):

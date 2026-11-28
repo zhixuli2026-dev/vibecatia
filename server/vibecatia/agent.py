@@ -743,6 +743,13 @@ use the exact selected support face's point for support_point or ask which side.
 with an estimated coordinate or a guessed source. A named X/Y/Z extreme may use side such as x_max only when
 it identifies a whole edge. For separate near-linear edges with an explicit maximum shape movement,
 surface_heal uses fixed, moving and maximum_displacement; fixed preserves the original reference.
+For an editable independent 2D layout use layout_view with one reusable detail definition per distinct motif.
+Each detail has named holes (id, local center and diameter) and an optional closed outline. Each placement
+has id, detail, origin in view coordinates, and angle; multiple instances share the same definition.
+A datum_point can use layout:{source,instance,hole} to follow the exact transformed center. Publish that
+datum on request for reuse in another document. Preserve named instances and published datum identities
+when changing a dimension or the shared definition in later messages; modifying a single placement
+must not recreate the component or move its siblings. The layout can itself be the document output.
 For rigid alignment constrained by two edge pairs, set rigid_reference to the second pair. Its moving edge
 must belong to the same movable face; the two fixed edges can be on separate supports. Ask for both pairs and the permitted displacement.
 Use surface_join with tolerance for topological stitching, surface_close for converting a closed shell to a

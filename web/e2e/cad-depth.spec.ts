@@ -1134,6 +1134,100 @@ test("E88B real conversation locates the chuck clash and repairs the same lathe 
   expect(second.document.machining_plans).toEqual(saved.document.machining_plans);
 });
 
+test("E89 builds a standalone layout from a blank project, publishes a rotated hole and reopens its dimensioned DXF", async ({page,request}) => {
+  test.setTimeout(180_000);
+  await enter(page);
+  const id = await newPart(page, "E89 定位布局 " + randomUUID().slice(0,8));
+  await button(page,"零件").click();
+  const heading = page.getByText("二维布局与定位孔",{exact:true});
+  await heading.click();
+  await button(page,"新建二维布局").click();
+  await page.getByRole("combobox",{name:"布局平面",exact:true}).selectOption("XZ");
+  await label(page,"布局偏置 mm").fill("4");
+  await button(page,"定义复用细部").click();
+  await button(page,"建立外框 detail1").click();
+  await button(page,"增加定位孔 detail1").click();
+  await label(page,"detail1/hole1 U mm").fill("2");
+  await button(page,"放置细部实例").click();
+  await button(page,"放置细部实例").click();
+  await label(page,"instance2 定位 U mm").fill("48");
+  await label(page,"instance2 旋转 °").fill("180");
+  await button(page,"应用二维布局").click();
+  const first = await save(page,id,1);
+  expect(first.measurements.solid_count).toBe(0);
+  expect(first.measurements.curve_length).toBeGreaterThan(100);
+  const plot=page.getByRole("group",{name:"布局平面图 layout1"});
+  await plot.getByRole("button",{name:"instance2/hole1",exact:true}).click();
+  await expect(page.getByText("instance2/hole1 · XYZ 46 / -4 / 6 mm",{exact:true})).toBeVisible();
+  await button(page,"发布为三维基准点").click();
+  const published=await save(page,id,2);
+  expect(published.measurements.publications.layoutPoint1.origin).toEqual([46,-4,6]);
+  await button(page,"编辑布局 layout1").click();
+  await label(page,"instance2 定位 U mm").fill("60");
+  await label(page,"detail1/hole1 直径 mm").fill("6");
+  await button(page,"应用二维布局").click();
+  const updated=await save(page,id,3);
+  expect(updated.measurements.publications.layoutPoint1.origin).toEqual([58,-4,6]);
+  for(const i of ["instance1","instance2"]) expect(updated.measurements.layouts.layout1.instances[i].holes.hole1.diameter_mm).toBe(6);
+  expect(updated.measurements.layouts.layout1.instances.instance1.origin).toEqual(first.measurements.layouts.layout1.instances.instance1.origin);
+  await page.reload();
+  await button(page,"打开列表").click();await label(page,"打开项目").selectOption(id);
+  await heading.click();
+  await expect(plot.getByRole("button",{name:"instance2/hole1",exact:true})).toBeVisible();
+  const file=page.waitForEvent("download");
+  await button(page,"下载布局 DXF layout1").click();
+  const raw=await readFile((await (await file).path())!,"utf8");
+  const tags=raw.split(/\r?\n/).map(l=>l.trim());
+  let section="", block="", entity="";
+  const records:{section:string;block:string;type:string}[]=[];
+  for(let i=0;i+1<tags.length;i+=2){
+    const [code,value]=[tags[i],tags[i+1]];
+    if(code==="0"){
+      entity=value;
+      if(entity==="ENDSEC") section="";
+      if(entity==="ENDBLK") block="";
+      records.push({section,block,type:entity});
+    } else if(code==="2" && entity==="SECTION") section=value;
+    else if(code==="2" && entity==="BLOCK") block=value;
+  }
+  expect(records.filter(e=>e.section==="ENTITIES" && e.type==="INSERT")).toHaveLength(2);
+  expect(records.filter(e=>e.section==="ENTITIES" && e.type==="DIMENSION")).toHaveLength(4);
+  expect(records.filter(e=>e.section==="BLOCKS" && e.block.startsWith("DETAIL_") && e.type==="CIRCLE")).toHaveLength(2);
+  const historical=await data(request,`/api/projects/${id}/revisions/2`);
+  expect(historical.measurements.layouts).toEqual(published.measurements.layouts);
+});
+
+test("E89B real conversation moves the selected published hole's instance and resizes the shared detail",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const view={kind:"layout_view",id:"layout1",plane:"XZ",offset:4,
+    details:[{id:"foot",holes:[{id:"pin",center:[2,0],diameter:4},{id:"bolt",center:[-3,0],diameter:2}]}],
+    instances:[{id:"left",detail:"foot",origin:[12,6],angle:0},{id:"right",detail:"foot",origin:[48,6],angle:180}]};
+  const {project,root}=await seed(request,"E89 对话布局",{features:[view,
+    {kind:"datum_point",id:"mount",layout:{source:"layout1",instance:"right",hole:"pin"}}],
+    publications:{mounting:{kind:"datum",source:"mount"}},outputs:["layout1"]});
+  await open(page,project.id,"零件");
+  await page.getByText("二维布局与定位孔",{exact:true}).click();
+  await page.getByRole("group",{name:"布局平面图 layout1"}).getByRole("button",{name:"right/pin",exact:true}).click();
+  await button(page,"选中基准 mount").click();await button(page,"设计对话").click();
+  async function say(prompt:string, n:number){
+    await label(page,"校验通过后直接保存").check();
+    await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:120_000});
+    return data(request,root+"/revisions/"+n);
+  }
+  const first=await say("选中的是由布局孔中心驱动的基准。把这个孔所属的放置实例在布局中的 U 定位尺寸从 48 改到 60 mm，保留它的共享细部、基准和发布，保存。",2);
+  expect(first.measurements.publications.mounting.origin).toEqual([58,-4,6]);
+  const second=await say("刚才那个基准对应的定位孔，把它在共享细部定义中的直径从 4 改为 6 mm，两处实例都要跟随，别改另一个螺栓孔或放置尺寸，直接保存。",3);
+  expect(second.document.features[0].instances).toEqual(first.document.features[0].instances);
+  expect(second.document.features[1]).toEqual(first.document.features[1]);
+  for(const i of ["left","right"]){
+    const holes=second.measurements.layouts.layout1.instances[i].holes;
+    expect(holes.pin.diameter_mm).toBe(6);expect(holes.bolt.diameter_mm).toBe(2);
+  }
+  expect(second.measurements.publications.mounting.origin).toEqual([58,-4,6]);
+});
+
 async function pickShaftRim(page:Page, radius:4|6) {
   const viewport=label(page,"CAD 三维视口");
   await expect(viewport).toHaveAttribute("aria-busy","false");

@@ -1,7 +1,7 @@
 import type { ConstrainedSketch, Document, Feature, GeometrySource, PlanarFaceReference, PlaneSupport, SourceFormat } from "./api";
 
 export const kinds: Record<string, string> = {
-  sketch: "草图", extrude: "拉伸", revolve: "旋转", holes: "打孔",
+  sketch: "草图", layout_view:"二维布局视图", extrude: "拉伸", revolve: "旋转", holes: "打孔",
   transform: "变换", boolean: "布尔", fillet: "圆角", chamfer: "倒角",
   step_import: "导入 STEP", iges_import: "导入 IGES", dxf_import: "导入 DXF 草图",
   xyz_import: "扫描点云", scan_cylinder: "扫描圆柱面拟合",
@@ -56,7 +56,7 @@ export function isSketch(feature: Feature) {
 }
 
 export function canSupplySolid(feature: Feature) {
-  return !isSketch(feature) && !isDatum(feature) && !["xyz_import", ...curveKinds, ...sheetSurfaceKinds].includes(feature.kind);
+  return !isSketch(feature) && !isDatum(feature) && !["xyz_import","layout_view", ...curveKinds, ...sheetSurfaceKinds].includes(feature.kind);
 }
 
 export const datumKinds = ["datum_point", "datum_axis", "datum_plane", "coordinate_system"] as const;

@@ -51,6 +51,14 @@ export type Publication = { kind: "plane"; reference: PlanarFaceReference } |
 export type PublishedFrame = { kind: "plane" | "axis" | "point"; origin: Point3; direction?: Point3; x_direction?: Point3; connector?: PortConnector };
 export type DatumFrame = Omit<PublishedFrame, "kind"> & { kind: PublishedFrame["kind"] | "system" };
 export type Dimension = number | { parameter: string };
+export type LayoutPair = [Dimension, Dimension];
+export type LayoutAnchor = { source: string; instance: string; hole: string };
+export type LayoutDetail = { id: string; holes: {id: string; center: LayoutPair; diameter: Dimension}[]; outline?: LayoutPair[] };
+export type LayoutInstance = { id: string; detail: string; origin: LayoutPair; angle?: Dimension };
+export type LayoutView = Feature & { kind: "layout_view"; plane?: "XY" | "XZ" | "YZ"; offset?: Dimension;
+  support?: PlaneSupport; details: LayoutDetail[]; instances: LayoutInstance[] };
+export type LayoutReport = {instances: Record<string, {detail: string; origin: [number,number]; angle_deg: number;
+  outline: [number,number][]; holes: Record<string, {uv: [number,number]; position_mm: Point3; diameter_mm: number}>}>};
 export type HoleCenter = [Dimension, Dimension] | { id: string; point: [Dimension, Dimension] };
 export type PointConstraint =
   | { kind: "fixed"; id: string; point: string; position: [Dimension, Dimension] }
@@ -231,6 +239,7 @@ export type PlyPlacementReport = {registration:{tool:string;rotation:Point3[];tr
     piece_sha256:string;outline_mm:Point3[];warp:Point3;anchor_mm:Point3}[]};
 
 export type Measurements = {
+  layouts?: Record<string, LayoutReport>;
   experiments?: Record<string, ExperimentReport>;
   geometric_checks?: GeometryMeasurement[];
   unit: string;

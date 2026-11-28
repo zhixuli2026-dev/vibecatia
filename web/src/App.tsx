@@ -27,6 +27,7 @@ import { InspectionWorkbench } from "./InspectionWorkbench";
 import { LinkedPlanes } from "./LinkedPlanes";
 import { formatMark, ManufacturingMarks } from "./ManufacturingMarks";
 import { MachiningPanel } from "./MachiningPanel";
+import { LayoutPanel } from "./LayoutPanel";
 import { TurningPanel } from "./TurningPanel";
 import { SurfaceEditor } from "./SurfaceEditor";
 import type { SurfaceCapture } from "./SurfaceEditor";
@@ -985,6 +986,9 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
               const candidate=await api.json<{document: Document}>(basePath()+`/revisions/${revision}/experiments/${id}/winner`,{});
               updateDraft(candidate.document);
             })}/>
+          <LayoutPanel key={"layout-" + project.id} document={draft} disabled={isLoading} saved={!!revision && !dirty && !branchMode}
+            reports={dirty && !isPreview ? undefined : measurements?.layouts} change={updateDraft} choose={id=>chooseFeatures([id],false)}
+            download={id=>void run(()=>api.download(basePath()+`/revisions/${revision}/layouts/${id}.dxf`,`${id}-r${revision}.dxf`))}/>
           <MaterialSettings key={"material-" + project.id} value={draft.material} mass={dirty && !isPreview ? undefined : measurements?.mass_properties}
             disabled={isLoading} change={material => updateDraft({ ...draft, material })} />
           <ManufacturingMarks key={project.id} marks={draft.manufacturing_marks ?? []}

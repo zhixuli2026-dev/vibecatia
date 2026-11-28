@@ -154,16 +154,23 @@ AxisSelection = AxisName | DatumAxisReference
 PointSelection = Position | DatumPointReference
 
 
+class LayoutAnchor(Record):
+    source: Identifier
+    instance: Identifier
+    hole: Identifier
+
+
 class DatumPoint(Record):
     kind: Literal["datum_point"]
     id: Identifier
     position: Position | None = Field(default=None, exclude_if=lambda value: value is None)
     link: LinkedPoint | None = Field(default=None, exclude_if=lambda value: value is None)
+    layout: LayoutAnchor | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def point_input(self):
-        if (self.position is None) == (self.link is None):
-            raise ValueError("Choose point coordinates or a linked publication")
+        if sum(value is not None for value in (self.position, self.link, self.layout)) != 1:
+            raise ValueError("Choose point coordinates, a linked publication or a layout hole center")
         return self
 
 
@@ -315,6 +322,52 @@ class HolePublication(Record):
 
 Publication = Annotated[PlanePublication | AxisPublication | PointPublication | DatumPublication | RimPublication | HolePublication,
                         Field(discriminator="kind")]
+
+
+class LayoutHole(Record):
+    id: Identifier
+    center: tuple[Dimension, Dimension]
+    diameter: Dimension
+
+
+class LayoutDetail(Record):
+    id: Identifier
+    holes: Annotated[list[LayoutHole], Field(min_length=1, max_length=32)]
+    outline: Annotated[list[tuple[Dimension, Dimension]], Field(max_length=64, exclude_if=lambda v: not v)] = (
+        Field(default_factory=list)
+    )
+
+
+class LayoutInstance(Record):
+    id: Identifier
+    detail: Identifier
+    origin: tuple[Dimension, Dimension]
+    angle: Dimension = 0
+
+
+class LayoutView(Record):
+    kind: Literal["layout_view"]
+    id: Identifier
+    plane: PlaneName = "XY"
+    offset: Dimension = 0
+    support: PlaneSupport | None = Field(default=None, exclude_if=lambda v: v is None)
+    details: Annotated[list[LayoutDetail], Field(min_length=1, max_length=16)]
+    instances: Annotated[list[LayoutInstance], Field(min_length=1, max_length=32)]
+
+    @model_validator(mode="after")
+    def symbols(self):
+        details = {detail.id: detail for detail in self.details}
+        if len(details) != len(self.details) or len({i.id for i in self.instances}) != len(self.instances):
+            raise ValueError("二维布局细部和放置实例应各自使用唯一名称。")
+        for detail in self.details:
+            if len({h.id for h in detail.holes}) != len(detail.holes) or 0 < len(detail.outline) < 3:
+                raise ValueError("细部内定位孔名称应唯一，闭合外框至少需要三个角点。")
+        if any(i.detail not in details for i in self.instances):
+            raise ValueError("细部实例引用了不存在的定义。")
+        used_details = (details[i.detail] for i in self.instances)
+        if sum(len(d.holes) + len(d.outline) for d in used_details) > 768:
+            raise ValueError("每个二维视图最多展开 768 个孔和边。")
+        return self
 
 
 class Sketch(Record):
@@ -1792,7 +1845,7 @@ SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, S
 
 
 Feature = Annotated[
-    Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
+    LayoutView | Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
     | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray
     | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | SubdivisionCage | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
@@ -1810,6 +1863,10 @@ def references(feature: Feature) -> tuple[str, ...]:
     local = (support.source,) if isinstance(support, (PlanarFaceReference, DatumPlaneReference)) else ()
     axis = getattr(feature, "axis", None)
     orientation = (axis.source,) if isinstance(axis, DatumAxisReference) else ()
+    if isinstance(feature, LayoutView):
+        return local
+    if isinstance(feature, DatumPoint) and feature.layout:
+        return (feature.layout.source,)
     if isinstance(feature, DatumAxis):
         return tuple(item.source for item in (feature.start, feature.end) if isinstance(item, DatumPointReference))
     if isinstance(feature, DatumPlane):
