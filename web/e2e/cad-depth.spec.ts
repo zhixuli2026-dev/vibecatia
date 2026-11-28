@@ -1059,6 +1059,105 @@ test("E81B real conversation inspects a removal collision and updates that path 
   await expect(designTurns(page)).toHaveCount(2);
 });
 
+async function serviceBench(request: APIRequestContext, withPath: boolean) {
+  const {project,root} = await seed(request, "维修时间线", plate(1,1,1));
+  const lid = await data(request,root+"/parts",{id:randomUUID(),name:"翻盖"});
+  await data(request,"/api/projects/"+lid.id+"/revisions",{base_revision:0,command_id:randomUUID(),document:plate(6,1,2)});
+  const doc = await data(request,root+"/assemblies",{name:"带抽屉和挡销的维修台"});
+  const url = root+"/assemblies/"+doc.id;
+  const instances = [
+    {id:"drawer",name:"抽屉",part:project.id,translation:[-5,0,0]},
+    {id:"pin",name:"导销",part:project.id,translation:[1,-5,0]},
+    {id:"lid",name:"翻盖",part:lid.id,translation:[0,8,0]},
+  ].map(({part,...item}) => ({...item,fixed:true,source:{kind:"part",project_id:part,revision:1}}));
+  const service = {id:"maintenance",name:"同步抽出",moving:"drawer",obstacles:["lid","pin"],
+    steps:[{kind:"coordinated",moves:[{component:"lid",motion:{kind:"rotate",origin:[-3,8,0],axis:[0,0,1],degrees:45}}]},
+      {kind:"coordinated",moves:[{component:"drawer",motion:{kind:"translate",by:[10,0,0]}},
+        {component:"pin",motion:{kind:"translate",by:[0,10,0]}}]}]};
+  await data(request,url+"/revisions",{base_revision:0,command_id:randomUUID(),document:{instances,service_paths:withPath ? [service] : []}});
+  return {project,doc,url,service};
+}
+
+test("E81C builds a three-component service sequence, locates the first collision and rechecks a corrected pin",async({page,request})=>{
+  test.setTimeout(280_000);
+  const {project,doc,url}=await serviceBench(request,false);
+  await open(page,project.id,"装配");
+  await label(page,"打开装配").selectOption(doc.id);
+  await page.getByText("拆装轨迹与扫掠体",{exact:true}).click();
+  await label(page,"拆装轨迹名称").fill("同步抽出");
+  await label(page,"拆装运动件").selectOption("drawer");
+  await label(page,"障碍件 lid").check();
+  await label(page,"障碍件 pin").check();
+  await button(page,"追加同步动作").click();
+  await button(page,"删除第 1 段").click();
+  await label(page,"第 1 段组件 1").selectOption("lid");
+  await label(page,"第 1 段动作 1").selectOption("rotate");
+  await label(page,"第 1 段 lid 轴心 X mm").fill("-3");
+  await label(page,"第 1 段 lid 轴心 Y mm").fill("8");
+  await button(page,"追加同步动作").click();
+  const secondStage=page.getByRole("group",{name:"第 2 段 · 同步动作",exact:true});
+  await secondStage.getByRole("button",{name:"添加同步组件"}).click();
+  await label(page,"第 2 段组件 2").selectOption("pin");
+  await label(page,"第 2 段 pin 位移 X mm").fill("0");
+  await label(page,"第 2 段 pin 位移 Y mm").fill("10");
+  async function checkAndSave(revision:number, status:string) {
+    await button(page,"检查整条拆装轨迹").click();
+    await expect(label(page,"拆装轨迹检查结果")).toContainText(status,{timeout:65_000});
+    await button(page,"将拆装轨迹写入修订草稿").click();
+    await button(page,"保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 "+revision,{exact:true})).toBeVisible({timeout:60_000});
+    return data(request,url+"/revisions/"+revision);
+  }
+  const initial=await checkAndSave(2,"首次检出干涉");
+  const key=initial.document.service_paths[0].id;
+  const hit=initial.measurements.service_paths[key].first_impact;
+  expect(hit.components).toEqual(["drawer","pin"]); expect(hit.step).toBe(2);
+  expect(hit.fraction[0]).toBeLessThanOrEqual(.5);expect(hit.fraction[1]).toBeGreaterThanOrEqual(.5);
+  expect(hit.fraction[1]-hit.fraction[0]).toBeLessThan(.005);
+  expect(hit.unresolved_competitors).toHaveLength(0);
+  await page.getByText("拆装轨迹与扫掠体",{exact:true}).click();
+  await label(page,"第 2 段 pin 位移 Y mm").fill("-10");
+  const fixed=await checkAndSave(3,"全程可通行");
+  expect(fixed.measurements.service_paths[key].gap_lower_bound_mm).toBeGreaterThan(0);
+  const old=await data(request,url+"/revisions/2");
+  expect(old.measurements.service_paths[key].first_impact).toEqual(hit);
+  const file=await request.get(url+"/revisions/3/service-paths/"+key+"/export/step",{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(file.ok()).toBe(true); expect(await file.text()).toContain("MANIFOLD_SOLID_BREP");
+  await page.locator(".feature-list").getByRole("button",{name:/drawer/}).click();
+  await page.locator(".feature-list").getByRole("button",{name:/pin/}).click({modifiers:["Shift"]});
+  await button(page,"设计对话").click();
+  await expect(button(page,"移除 组件 drawer")).toBeVisible();
+  await expect(button(page,"移除 组件 pin")).toBeVisible();
+  await label(page,"设计要求").fill("检查刚选中的两个组件在这条拆装轨迹中的间隙。");
+  const accepted=page.waitForResponse(r=>r.request().method()==="POST" && r.url().endsWith("/turns"));
+  await button(page,"发送").click();
+  const sent=await accepted;
+  expect(sent.status()).toBe(202);
+  expect((await sent.json()).context.assembly.selections.map((s:{source:string})=>s.source)).toEqual(["drawer","pin"]);
+});
+
+test("E81D real conversation inspects synchronized motion then reverses only the selected pin",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");test.setTimeout(320_000);
+  const {project,doc,url,service}=await serviceBench(request,true);
+  await open(page,project.id,"装配");await label(page,"打开装配").selectOption(doc.id);
+  await page.locator(".feature-list").getByRole("button",{name:/pin/}).click();
+  await button(page,"设计对话").click();
+  await expect(button(page,"移除 组件 pin")).toBeVisible();
+  await label(page,"设计要求").fill("检查当前装配已经保存的同步抽出轨迹，看看我选中的导销最早和哪个组件相撞，发生在第几段。保留原修订。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last().getByRole("region",{name:"拆装轨迹检查结果"})).toContainText("drawer / pin",{timeout:100_000});
+  await label(page,"校验通过后直接保存").check();
+  await label(page,"设计要求").fill("继续修改刚才那条维修轨迹，只把刚才选的导销在第二个同步段的位移反向，改成沿 Y 负向 10 毫米。第一段的翻盖和第二段的抽屉都保持，重新检查并保存。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 2",{timeout:145_000});
+  const stored=await data(request,url+"/revisions/2");
+  expect(stored.measurements.service_paths.maintenance.status).toBe("clearance");
+  expect(stored.document.service_paths[0].steps[0]).toEqual(service.steps[0]);
+  expect(stored.document.service_paths[0].steps[1].moves[0]).toEqual(service.steps[1].moves[0]);
+  expect(stored.document.service_paths[0].steps[1].moves[1].motion.by).toEqual([0,-10,0]);
+  await expect(designTurns(page)).toHaveCount(2);
+});
+
 function experimentBracket() {
   const mm = (value:number)=>({value,unit:"mm"});
   return {parameters:{breadth:mm(12),wall:mm(2)},configurations:{narrow:{},wide:{breadth:mm(24)}},

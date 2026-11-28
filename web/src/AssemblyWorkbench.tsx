@@ -93,7 +93,7 @@ function nextInstance(instances: Instance[]) {
 
 export function AssemblyWorkbench({ token, projectId, initialAssembly, editable = true, queued = false, visible = true, onPreview, onOpened, onOpening, onOpenPart }: {
   token: string; projectId: string; initialAssembly?: string; editable?: boolean; queued?: boolean; visible?: boolean;
-  onPreview?: () => void; onOpened?: (document: Assembly, revision?: number, path?: string) => void; onOpenPart?: (part: Project) => void;
+  onPreview?: () => void; onOpened?: (document: Assembly, revision?: number, path?: string, components?:string[]) => void; onOpenPart?: (part: Project) => void;
   onOpening?: (pending:boolean) => void;
 }) {
   const api = useMemo(() => new Api(token), [token]);
@@ -435,8 +435,8 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
 
   function chooseComponents(ids: string[], additive: boolean) {
     setFocusedPath("");
-    if (active) onOpened?.(active, revision);
     const next = sceneSelection.choose(ids, additive, selectedItems);
+    if (active) onOpened?.(active, revision, undefined, next);
     setSelected(next.at(-1) ?? "");
     setDragging(false);
     setDragResult(null);

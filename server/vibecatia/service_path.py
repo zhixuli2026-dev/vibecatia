@@ -108,6 +108,9 @@ def interval(body, step, start=0., stop=1.):
 
 
 def travel(instances, path, proximity):
+    if any(isinstance(step, spec.CoordinatedStep) for step in path.steps):
+        from .service_timeline import coordinated_travel
+        return coordinated_travel(instances, path, proximity)
     moving = instances[path.moving]
     if not moving.solids() or any(not instances[item].solids() for item in path.obstacles):
         raise ValueError("拆装检查需要实体运动件和实体障碍件。")

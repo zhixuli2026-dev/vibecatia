@@ -49,7 +49,7 @@ type Measured = Measurements & {
   contact?: ContactSummary;
 };
 export type DesignDestination = { kind: "part" | "assembly" | "drawing"; id: string; name: string };
-export type AssemblyHandoff = { projectId: string; destination: DesignDestination & { kind: "assembly" }; revision: number; path?: string };
+export type AssemblyHandoff = { projectId: string; destination: DesignDestination & { kind: "assembly" }; revision: number; path?: string; components?:string[] };
 type Candidate = { id: string; label: string; measurements: Measured; destination?: DesignDestination };
 type Result = {
   message: string; action?: "change" | "inspect" | "clarify" | "compare" | "deliver" | "release" | "analyze"; base_revision?: number;
@@ -261,7 +261,8 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const needsSavedView = !focusRevision && !view?.inspectionPreview && !view?.proposal &&
     latestKnownRevision > (view?.destination?.id === focusId ? view?.savedNumber ?? 0 : 0);
   const pendingAssembly = active && assemblyHandoff && projectId === assemblyHandoff.projectId &&
-    appliedAssembly.current !== assemblyHandoff;
+    (appliedAssembly.current !== assemblyHandoff || ((assemblyHandoff.path || assemblyHandoff.components?.length) &&
+      appliedOccurrence.current !== assemblyHandoff));
   const switchingDocument = !!pendingAssembly || (!!chosen && (viewBusy || view?.destination?.id !== chosen.id));
 
   const refresh = useCallback(async (threadId: string) => {
@@ -370,13 +371,18 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   }, [active, assemblyHandoff, id, projectId, latestTurn?.id]);
 
   useEffect(() => {
-    if (!active || !assemblyHandoff?.path || viewBusy || view?.inspectionPreview || appliedOccurrence.current === assemblyHandoff ||
+    if (!active || !assemblyHandoff || !(assemblyHandoff.path || assemblyHandoff.components?.length) ||
+        viewBusy || view?.inspectionPreview || appliedOccurrence.current === assemblyHandoff ||
         view?.destination?.id !== assemblyHandoff.destination.id || view.savedNumber !== assemblyHandoff.revision) return;
-    const leaf = view.occurrences?.find(item => item.path.join("/") === assemblyHandoff.path);
-    if (leaf) {
-      appliedOccurrence.current = assemblyHandoff;
-      setPicks([{ kind: "component", source: leaf.path[0], path: leaf.path }]);
-    }
+    const paths = assemblyHandoff.path
+      ? (view.occurrences ?? []).filter(item=>item.path.join("/") === assemblyHandoff.path).map(item=>item.path)
+      : (assemblyHandoff.components ?? []).filter(id=>view.componentNames && Object.hasOwn(view.componentNames,id)).map(id=>[id]);
+    appliedOccurrence.current = assemblyHandoff;
+    setPicks(paths.slice(0,12).map(path=>({
+      kind:"component", source:path[0],
+      path: view.occurrences?.some(item=>item.path.join("/") === path.join("/")) ? path : undefined,
+    })));
+    if (paths.length !== (assemblyHandoff.path ? 1 : assemblyHandoff.components!.length)) setError("部分组件已不在此修订，可在三维视图中重新选取。");
   }, [active, assemblyHandoff, view, viewBusy]);
 
   useEffect(() => {

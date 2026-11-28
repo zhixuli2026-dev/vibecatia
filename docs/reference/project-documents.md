@@ -167,6 +167,10 @@
 
 ### 拆装轨迹与扫掠体
 
+要让多个组件在同一段内联动，可以向 `service_paths[].steps` 中插入 `{"kind":"coordinated","moves":[{"component":"pin","motion":{"kind":"translate","by":[0,-10,0]}}]}`。旋转动作使用 `kind: rotate`、工程坐标轴心、轴向和度数。段内各动作按相同进度从 0 运行到 1，随后把终位传给下一段。未列入动作的组件停在当前位姿。每段最多八个运动组件，均须列入主运动件或已选检查对象。同一组件在同一段有一个动作。
+
+同步检查按时间成对计算原生实体交集和最近距离。只有当区间中点的间隙超过两组件在该区间内可能发生的相对位移时，才将整个区间判为可通行。求解预算内仍可能接触的区间记作 `indeterminate`。报告 `first_impact` 给出最早已证实干涉的两个实例、段号、归一化进度区间和位置。`unresolved_competitors` 列出可能更早接触的其他组件对。`minimum_gap_mm` 表示已测姿态中的最小距离，`gap_lower_bound_mm` 表示整段检查保证的下界。STEP 交付所有运动件占据空间的并集。 [连续几何验收](../../tests/test_service_timeline.py)
+
 装配修订的 `service_paths[]` 保存 `id`、`name`、运动实例 `moving`、障碍实例 `obstacles` 和顺序执行的 `steps`。平移段 `{kind:"translate",by:[x,y,z]}` 使用毫米，旋转段 `{kind:"rotate",axis:[x,y,z],origin:[x,y,z],degrees:90}` 使用有符号角度。每段从前段终位出发，全部方向和轴心在装配坐标系中给出。引用仍被轨迹使用的实例时，删除操作会指出失效轨迹。
 
 `POST …/revisions/{r}/service-paths/check` 对已保存的装配检查候选路径。保存装配修订时重新计算并写入 `measurements.service_paths[id]`。每段报告运动件整段占据的体积与各障碍的间隙或交叠体积，并列出干涉段。端点都可达的轨迹仍可能中途碰撞。固定修订的 `GET …/revisions/{r}/service-paths/{id}/export/step` 交付扫掠实体，末段改为 `/export/glb` 可查看三维占用区域。

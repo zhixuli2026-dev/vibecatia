@@ -280,6 +280,13 @@ For fixed-axis gears the module and tooth counts determine shaft separation and 
 motions use set_service_path with the moving component, obstacles and ordered translate/rotate steps in assembly
 coordinates. Preserve the path id when editing. Inspect an existing path by its service_path id. For an edit
 followed by a check, use action change, set_service_path and the same service_path id; the candidate is measured.
+For synchronized removal actions, add a step {"kind":"coordinated","moves":[{"component":"the_instance_id",
+"motion":{"kind":"translate","by":[0,10,0]}}]}. Each listed component moves during the same normalized stage.
+Use motion kind rotate with origin, axis, degrees for a lid. A later stage starts at the previous end pose,
+and unlisted components stay at their last pose. Put all checked instances other than moving in obstacles,
+including those that participate in a coordinated step. Use exact existing instance IDs from the assembly
+or selected occurrence. Preserve other stages and components when editing one motion in a follow-up.
+Report the measured first_impact pair and fraction interval when available. Indeterminate requires review.
 Use measured segment
 results for clearance or interference and identify the obstacle when changing the route.
 Retain any existing mechanism ID and untouched fields when editing it. Each drive may include ordered knots

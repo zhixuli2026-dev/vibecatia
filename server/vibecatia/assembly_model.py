@@ -253,18 +253,41 @@ class RemovalRotation(Record):
         return self
 
 
+RemovalMotion = Annotated[RemovalTranslation | RemovalRotation, Field(discriminator="kind")]
+
+
+class ComponentMotion(Record):
+    component: Identifier
+    motion: RemovalMotion
+
+
+class CoordinatedStep(Record):
+    kind: Literal["coordinated"]
+    moves: Annotated[list[ComponentMotion], Field(min_length=1, max_length=8)]
+
+    @model_validator(mode="after")
+    def separate_components(self):
+        if len({item.component for item in self.moves}) != len(self.moves):
+            raise ValueError("同一时段每个组件只能有一个刚体动作。")
+        return self
+
+
 class ServicePath(Record):
     id: Identifier
     name: Name
     moving: Identifier
     obstacles: Annotated[list[Identifier], Field(min_length=1, max_length=32)]
-    steps: Annotated[list[Annotated[RemovalTranslation | RemovalRotation, Field(discriminator="kind")]],
+    steps: Annotated[list[Annotated[RemovalTranslation | RemovalRotation | CoordinatedStep, Field(discriminator="kind")]],
                      Field(min_length=1, max_length=24)]
 
     @model_validator(mode="after")
     def distinct_components(self):
         if self.moving in self.obstacles or len(set(self.obstacles)) != len(self.obstacles):
             raise ValueError("拆装运动件与各障碍件须互不重复。")
+        watched = {self.moving, *self.obstacles}
+        for step in self.steps:
+            if isinstance(step, CoordinatedStep) and any(item.component not in watched for item in step.moves):
+                raise ValueError("协同动作的组件须在该轨迹的运动件或检查对象中。")
         return self
 
 

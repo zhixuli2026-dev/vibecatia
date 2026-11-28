@@ -1121,7 +1121,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     entry["mechanism"]["joint_units"] = mechanism["joint_units"]
             if paths := verified.get("service_paths"):
                 entry["service_paths"] = {key: {field: report[field] for field in
-                    ("status", "interfering_steps", "minimum_gap_mm")} for key, report in paths.items()}
+                    ("status", "interfering_steps", "minimum_gap_mm", "first_impact", "gap_lower_bound_mm")
+                    if field in report} for key, report in paths.items()}
             if reach := reach_summary(verified):
                 entry["reach_studies"] = reach
             if tooling := tooling_summary(verified):
