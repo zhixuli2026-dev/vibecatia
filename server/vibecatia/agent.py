@@ -538,7 +538,12 @@ class ModelService:
         headers = {"Authorization": "Bearer " + self.api_key} if self.api_key else {}
         try:
             with httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
-                response = client.post(self.base_url + "/chat/completions", headers=headers, json=payload)
+                url = self.base_url + "/chat/completions"
+                try:
+                    response = client.post(url, headers=headers, json=payload)
+                except (httpx.ConnectTimeout, httpx.NetworkError, httpx.RemoteProtocolError):
+                    # Only the plan is requested here. Document writes happen after validation.
+                    response = client.post(url, headers=headers, json=payload)
         except httpx.TimeoutException as error:
             raise ModelUnavailable("模型服务响应超时。可以重新发送要求或打开工作台继续手工修改。") from error
         except httpx.RequestError as error:

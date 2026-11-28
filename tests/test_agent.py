@@ -1,9 +1,34 @@
+import httpx
 import pytest
 
 from test_geometry import plate
-from vibecatia.agent import Draft, InvalidPlan, ModelService, PickedPairIntent, Plan, apply_plan, check_selected_hole_constraints
+from vibecatia.agent import Draft, InvalidPlan, ModelService, ModelUnavailable, PickedPairIntent, Plan, apply_plan, check_selected_hole_constraints
 from vibecatia.geometry import rebuild
 from vibecatia.model import Document
+
+
+@pytest.mark.parametrize("responses,expected_calls", [
+    (["disconnect", 200], 2), (["disconnect", "disconnect"], 2), (["read_timeout"], 1), ([401], 1),
+])
+def test_planner_retries_a_broken_connection_once_with_the_same_input(monkeypatch, responses, expected_calls):
+    requests = []
+    def respond(request):
+        requests.append(request.content)
+        event = responses[len(requests)-1]
+        if event == "disconnect":
+            raise httpx.RemoteProtocolError("connection reset", request=request)
+        if event == "read_timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(event, json={"choices":[{"message":{"content":'{"action":"clarify","message":"选择哪个面？"}'}}]})
+    client_factory = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **options: client_factory(transport=httpx.MockTransport(respond), **options))
+    service = ModelService("https://model.test", "fixture")
+    if responses[-1] == 200:
+        assert service.complete("plan", Plan, {"revision":4}).action == "clarify"
+    else:
+        with pytest.raises(ModelUnavailable):
+            service.complete("plan", Plan, {"revision":4})
+    assert len(requests) == expected_calls and len(set(requests)) == 1
 
 
 @pytest.mark.parametrize("action", ["angle", "distance", "other"])

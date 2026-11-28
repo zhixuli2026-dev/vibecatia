@@ -1182,12 +1182,23 @@ async function valveAssembly(request: APIRequestContext) {
 
 test("E81E repairs the conical valve withdrawal axis and delivers the reverse sweep",async({page,request})=>{
   test.setTimeout(180_000);
-  const {project,assembly,url}=await valveAssembly(request);
+  await enter(page);
+  await page.getByText("项目包",{exact:true}).click();
+  const uploaded=page.waitForResponse(r=>r.url().endsWith("/api/projects/import-package"));
+  const sample=await readFile(new URL("../../docs/guides/examples/conical-valve.vibecatia",import.meta.url));
+  await label(page,"VibeCATIA 项目包").setInputFiles({name:"conical-valve.vibecatia",mimeType:"application/zip",buffer:sample});
+  const response=await uploaded;
+  expect(response.status()).toBe(201);
+  const project=await response.json();
+  await expect(label(page,"打开项目")).toHaveValue(project.id);
+  const [assembly]=await data(request,"/api/projects/"+project.id+"/assemblies");
+  expect(assembly.name).toBe("偏心阀芯摆臂");
+  const url="/api/projects/"+project.id+"/assemblies/"+assembly.id;
   const initial=await data(request,url+"/revisions/1");
   const original=initial.measurements.service_paths.swing;
   expect(original.swept_volume_mm3).toBeCloseTo(272*Math.PI,3);
   expect(original.segments[0].checks[0].overlap_mm3).toBeCloseTo(1,4);
-  await open(page,project.id,"装配");
+  await button(page,"装配").click();
   await label(page,"打开装配").selectOption(assembly.id);
   await page.getByText("拆装轨迹与扫掠体",{exact:true}).click();
   await label(page,"已保存拆装轨迹").selectOption("swing");
