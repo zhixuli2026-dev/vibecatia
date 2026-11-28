@@ -20,7 +20,7 @@ const planes = ["XY", "XZ", "YZ"];
 const sides = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
 const types = ["extrude", "revolve", "loft", "sweep", "holes", "boolean", "transform", "mirror",
   "fillet", "chamfer", "shell", "pocket", "groove", "rib", "draft", "rectangular_pattern", "circular_pattern", "sheet_metal", "sheet_tray",
-  "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet", "scan_cylinder", "subdivision_cage"] as const;
+  "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet", "scan_cylinder", "scan_freeform", "subdivision_cage"] as const;
 type Kind = typeof types[number];
 type Vector = [Dimension, Dimension, Dimension];
 type FrameWeld = { id: string; vertex: number; leg: Dimension; length: Dimension };
@@ -94,6 +94,11 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
       k_factor: 0.4, open_bends: [], holes: [] };
     case "scan_cylinder": return { ...common, tolerance_mm: .1,
       scans: document.features.filter(item => item.kind === "xyz_import").map(item => ({source:item.id})) };
+    case "scan_freeform": {
+      const stations = document.features.filter(item => item.kind === "xyz_import").map(item => ({source: item.id}));
+      return {...common, plane: "XY", u_range: [-10, 10], v_range: [-10, 10], control_counts: [4, 4],
+        scans: stations.slice(0, -1), check_scans: stations.slice(-1), tolerance_mm: .1};
+    }
     case "subdivision_cage": return {...common, stations:gripStations(), crease_columns:[], refinements:[]};
     case "rectangular_pattern": return { ...common, source: body, directions: [{ axis: "X", count: 2, spacing: 100 }], merge: false };
     case "circular_pattern": return { ...common, source: body, axis: "Z", origin: [0, 0, 0], count: 4, angle: 360, merge: false };
@@ -108,7 +113,9 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
 
 function replaceOutputs(document: Document, feature: Feature) {
   const consumed = new Set([feature.source, feature.body, feature.base, feature.tool, feature.sketch, feature.skeleton]);
-  if (feature.kind === "scan_cylinder") for (const scan of feature.scans as {source:string}[]) consumed.add(scan.source);
+  if (feature.kind === "scan_cylinder" || feature.kind === "scan_freeform") {
+    for (const scan of [...feature.scans as {source:string}[], ...(feature.check_scans ?? []) as {source:string}[]]) consumed.add(scan.source);
+  }
   return document.outputs.filter(output => !consumed.has(output)).concat(feature.id);
 }
 
@@ -166,6 +173,7 @@ export function FeatureEditor({ document, selection, recognized, scanReport, mea
     if (type === "structural_frame") return skeletons(prior).length > 0;
     if (type === "recognized_sheet") return prior.some(item => item.kind === "step_import");
     if (type === "scan_cylinder") return prior.some(item => item.kind === "xyz_import");
+    if (type === "scan_freeform") return prior.filter(item => item.kind === "xyz_import").length >= 2;
     if (type === "sheet_metal" || type === "sheet_tray" || type === "subdivision_cage") return true;
     if (type === "sheet_emboss") return trayBodies.length > 0;
     if (type === "loft") return sketches.length >= 2;
@@ -654,6 +662,7 @@ export function FeatureEditor({ document, selection, recognized, scanReport, mea
         </>;
       }
       case "subdivision_cage": return <SubdivisionEditor feature={feature} change={change}/>;
+      case "scan_freeform":
       case "scan_cylinder": return <ScanCylinderEditor feature={feature} report={scanReport}
         sources={prior.filter(item=>item.kind === "xyz_import")} change={change}/>;
       case "recognized_sheet": {

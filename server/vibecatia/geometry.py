@@ -500,7 +500,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
     layouts = {}
     recognized_sheets = {}
     subdivision_cages = {}
-    clouds, scan_surfaces = {}, {}
+    clouds, scan_surfaces, scan_patches = {}, {}, {}
     thread_history = {}
     region_deformations = {}
     sources = assets or {}
@@ -562,6 +562,9 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                 points = scan_fitting.read_xyz(sources[feature.asset_id])
                 clouds[feature.id] = points
                 shape = bd.Compound([bd.Vertex(*point) for point in points])
+            elif isinstance(feature, model.ScanFreeform):
+                from . import scan_freeform
+                shape, scan_patches[feature.id] = scan_freeform.rebuild(feature, clouds)
             elif isinstance(feature, model.ScanCylinder):
                 from . import scan_fitting
                 shape, scan_surfaces[feature.id] = scan_fitting.rebuild(feature, clouds)
@@ -648,6 +651,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
         engineering["recognized_sheets"] = recognized_sheets
     if clouds:
         engineering["point_clouds"] = {key: {"count": len(points)} for key, points in clouds.items()}
+    if scan_patches:
+        engineering["scan_patches"] = scan_patches
     if scan_surfaces:
         engineering["scan_surfaces"] = scan_surfaces
     if subdivision_cages:

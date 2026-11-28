@@ -1,4 +1,4 @@
-import type { Feature, Point3, ScanSurfaceReport } from "./api";
+import type { Feature, Point3, ScanPatchReport, ScanSurfaceReport } from "./api";
 
 type Landmark = { local: Point3; reference: Point3 };
 type Placement = { source: string; translation?: Point3; rotation?: Point3; landmarks?: Landmark[] };
@@ -18,17 +18,43 @@ function Coordinates({ label, value, update }: { label: string; value: Point3; u
 export function ScanCylinderEditor({ feature, sources, report, change }: { feature: Feature; sources: Feature[];
   report?: ScanSurfaceReport; change: (key: string, value: unknown) => void }) {
   const scans = feature.scans as Placement[];
+  const freeform = feature.kind === "scan_freeform";
+  const checkScans = (feature.check_scans ?? []) as Placement[];
   const regions = (feature.exclusions ?? []) as Region[];
-  const patch = (id: string, values: Partial<Placement>) => change("scans", scans.map(scan => scan.source === id ? { ...scan, ...values } : scan));
+  const patch = (id: string, values: Partial<Placement>) => {
+    const check = checkScans.some(item => item.source === id);
+    change(check ? "check_scans" : "scans", (check ? checkScans : scans).map(scan => scan.source === id ? { ...scan, ...values } : scan));
+  };
+  function useStation(id: string, role: string) {
+    const prior = [...scans, ...checkScans].find(scan => scan.source === id) ?? {source: id};
+    for (const [key, values] of [["scans", scans], ["check_scans", checkScans]] as const) {
+      const remaining = values.filter(scan => scan.source !== id);
+      change(key, key === role ? [...remaining, prior] : remaining);
+    }
+  }
   const setRegion = (i: number, update: Partial<Region>) => change("exclusions", regions.map((r, n) => i === n ? { ...r, ...update } : r));
   return <>
+    {freeform && <fieldset><legend>拟合范围与控制网</legend>
+      <label>投影平面<select value={String(feature.plane)} onChange={e => change("plane", e.target.value)}>
+        {["XY", "XZ", "YZ"].map(p => <option key={p}>{p}</option>)}</select></label>
+      {(["u_range", "v_range", "control_counts"] as const).map(key => {
+        const pair = feature[key] as [number, number];
+        const labels = {u_range: ["U 起点 mm", "U 终点 mm"], v_range: ["V 起点 mm", "V 终点 mm"],
+          control_counts: ["U 控制点数", "V 控制点数"]}[key];
+        return <div className="feature-grid" key={key}>{pair.map((v,i) => <Scalar key={i} label={labels[i]} value={v}
+          update={n => change(key, pair.map((old, j) => j === i ? n : old))}/>)}</div>;
+      })}
+    </fieldset>}
     {sources.map(source => {
       const id = source.id;
-      const scan = scans.find(item => item.source === id);
+      const scan = [...scans, ...checkScans].find(item => item.source === id);
       const markers = scan?.landmarks ?? [];
-      return <fieldset key={id}><legend><label><input type="checkbox" checked={!!scan}
+      return <fieldset key={id}><legend>{freeform ? <label>{String(source.name ?? id)}
+        <select aria-label={id + " 测站用途"} value={scans.some(s => s.source === id) ? "scans" : scan ? "check_scans" : ""}
+          onChange={e => useStation(id, e.target.value)}><option value="">停用</option>
+          <option value="scans">拟合</option><option value="check_scans">独立检测</option></select></label> : <label><input type="checkbox" checked={!!scan}
         onChange={event => change("scans", event.target.checked ? [...scans, { source: id }] : scans.filter(item => item.source !== id))} />
-        {String(source.name ?? id)}</label></legend>
+        {String(source.name ?? id)}</label>}</legend>
         {scan && <>
           <label>配准方式<select aria-label={id + " 配准方式"} value={markers.length ? "marks" : "pose"}
             onChange={event => patch(id, event.target.value === "marks"
@@ -47,8 +73,8 @@ export function ScanCylinderEditor({ feature, sources, report, change }: { featu
       </fieldset>;
     })}
     <Scalar label="拟合容差 mm" value={Number(feature.tolerance_mm)} update={v => change("tolerance_mm", v)}/>
-    <label><input type="checkbox" checked={feature.neighbor_radius_mm != null} onChange={event =>
-      change("neighbor_radius_mm", event.target.checked ? 2 : undefined)}/>清理孤立点</label>
+    {!freeform && <label><input type="checkbox" checked={feature.neighbor_radius_mm != null} onChange={event =>
+      change("neighbor_radius_mm", event.target.checked ? 2 : undefined)}/>清理孤立点</label>}
     {feature.neighbor_radius_mm != null && <Scalar label="邻域半径 mm" value={Number(feature.neighbor_radius_mm)} update={v => change("neighbor_radius_mm", v)}/>}
     {regions.map((region,i) => <fieldset key={i}><legend>排除区 {i+1}</legend>
       <Coordinates label={"排除中心 "+(i+1)} value={region.center} update={v => setRegion(i,{center:v})}/>
@@ -61,6 +87,15 @@ export function ScanCylinderEditor({ feature, sources, report, change }: { featu
 }
 
 const value = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 5});
+export function ScanPatchInspection({report, locate}: {report: ScanPatchReport; locate: (point: Point3, label: string) => void}) {
+  const witness = report.worst[0];
+  return <section className="measurements" aria-label="独立测站偏差"><h2>独立测站偏差</h2>
+    <p>{report.within_tolerance ? "检测点通过容差" : "检测点超出容差"} · 最大距离 {value.format(report.maximum_mm)} mm · 均方根 {value.format(report.rms_mm)} mm</p>
+    <p>控制网 {report.control_counts.join(" × ")} · 拟合 {report.fit_count} 点 · 高度残差均方根 {value.format(report.fit_rms_height_mm)} mm</p>
+    {report.check_scans.map(scan => <p key={scan.source}>{scan.source} · 已检测 {scan.checked} / 区间内 {scan.count - scan.outside} 点</p>)}
+    {witness && <button onClick={() => locate(witness.position_mm, witness.source + " #" + witness.point_number + " · " + value.format(witness.signed_mm) + " mm")}>定位独立检测点</button>}
+  </section>;
+}
 export function ScanInspection({report, locate}: {report: ScanSurfaceReport; locate: (point: Point3, label: string) => void}) {
   return <section className="measurements" aria-label="扫描拟合偏差"><h2>扫描拟合偏差</h2>
     <p>圆柱半径 {value.format(report.radius_mm)} mm · 轴向 {report.axis.map(v=>value.format(v)).join(" / ")}</p>

@@ -1177,6 +1177,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     context["focused_part"]["experiments"] = studies
                 if clouds := measured.get("point_clouds"):
                     context["focused_part"]["point_clouds"] = clouds
+                if patches := measured.get("scan_patches"):
+                    context["focused_part"]["scan_patches"] = {
+                        key: {**patch, "worst": patch["worst"][:1]} for key, patch in patches.items()
+                    }
                 if surfaces := measured.get("scan_surfaces"):
                     selected_sources = {item.get("source") for item in selections}
                     keys = [key for key in surfaces if key in selected_sources]

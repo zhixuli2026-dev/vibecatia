@@ -258,6 +258,7 @@ export type Measurements = {
     surface_patches:number; crease_edges:number; symmetry_gap_mm:number; smooth_angle_deg:number;
     crease_angle_range_deg:[number,number] | null; cage_lines:Point3[][]}>;
   scan_surfaces?: Record<string, ScanSurfaceReport>;
+  scan_patches?: Record<string, ScanPatchReport>;
   surface_area?: number;
   panel_retention?: Record<string, { maximum_deviation_mm: number; maximum_at: Point3; rms_deviation_mm: number; sample_count: number }>;
   region_deformations?: Record<string, { maximum_upper_bound_mm: number; maximum_at?: Point3 | null; face_count: number;
@@ -284,6 +285,11 @@ export type ScanSurfaceReport = { radius_mm: number; axis: Point3; origin_mm: Po
   within_tolerance: boolean; fit_count: number; holdout_count: number; rms_mm: number; maximum_mm: number; raw_maximum_mm: number;
   worst: { source: string; point_number: number; position_mm: Point3; signed_mm: number }[];
   scans: { source: string; count: number; region_excluded: number; isolated: number; registration_rms_mm: number }[] };
+export type ScanPatchReport = Pick<ScanSurfaceReport, "within_tolerance" | "fit_count" | "rms_mm" | "maximum_mm" | "worst"> & {
+  control_counts: [number, number]; check_count: number; fit_rms_height_mm: number;
+  scans: { source: string; count: number; used: number; excluded: number; outside: number }[];
+  check_scans: { source: string; count: number; checked: number; outside: number; maximum_mm: number }[];
+};
 export type RecognizedSheetReport = { width_mm: number; thickness_mm: number; difference_mm3: number;
   panels: { id: string; length: number; bend?: { angle: number; radius: number } }[]; open_bends: string[] };
 export type FlatPattern = {

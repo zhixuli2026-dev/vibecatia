@@ -800,6 +800,92 @@ test("E79B real conversation fits the two scans and refits around the measured w
   await expect(designTurns(page)).toHaveCount(2);
 });
 
+async function openScannedPanel(page: Page) {
+  await enter(page);
+  const part = await newPart(page, "鞍形面板 " + randomUUID().slice(0, 8));
+  await button(page, "零件").click();
+  for (const [i, name] of ["左侧", "右侧", "独立检测"].entries()) {
+    const rows = [];
+    for (let a = 0; a < (i === 2 ? 8 : 9); a++) {
+      for (let b = 0; b < (i === 2 ? 8 : 9); b++) {
+        const x = i === 2 ? -8.75 + 2.5 * a : -10 + i * 10 + a * 1.25;
+        const y = i === 2 ? -7 + 2 * b : -8 + 2 * b;
+        const noise = .001 * Math.sin(x + 2 * y);
+        const defect = i === 0 && a === 4 && b === 4 ? 2 : 0;
+        const z = .01*x*x - .018*y*y + .006*x*y + noise + defect;
+        rows.push([x, y, z].join(" "));
+      }
+    }
+    await label(page, "XYZ 源文件").setInputFiles({name: name + ".xyz", mimeType:"text/plain", buffer: Buffer.from(rows.join("\n"))});
+    await save(page, part, i + 1);
+  }
+  return part;
+}
+
+test("E79C fits a doubly curved panel and checks a separate scan before and after repairing the fit", async ({page,request}) => {
+  test.setTimeout(240_000);
+  const id = await openScannedPanel(page);
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("scan_freeform");
+  await expect(label(page, "import3 测站用途")).toHaveValue("check_scans");
+  await label(page, "V 起点 mm").fill("-8");
+  await label(page, "V 终点 mm").fill("8");
+  await label(page, "拟合容差 mm").fill("0.02");
+  await button(page, "应用特征").click();
+  const first = await save(page, id, 4);
+  const key = first.document.outputs[0];
+  const report = first.measurements.scan_patches[key];
+  expect(report.within_tolerance).toBe(false);
+  expect(report.check_count).toBe(64);
+  await expect(label(page, "独立测站偏差")).toContainText("检测点超出容差");
+  await button(page, "定位独立检测点").click();
+  await expect(page.getByText("import3 #" + report.worst[0].point_number + " ·", {exact:false})).toBeVisible();
+  await button(page, "编辑特征").click();
+  await button(page, "添加排除区").click();
+  await label(page, "排除中心 1 X").fill("-5");
+  await label(page, "排除中心 1 Z").fill("2.25");
+  await label(page, "排除半径 1 mm").fill("0.2");
+  await button(page, "应用特征").click();
+  const fixed = await save(page, id, 5);
+  const corrected = fixed.measurements.scan_patches[key];
+  expect(corrected.within_tolerance).toBe(true);
+  expect(corrected.scans[0].excluded).toBe(1);
+  expect(corrected.check_count).toBe(report.check_count);
+  expect(corrected.maximum_mm).toBeLessThan(.003);
+  const headers = {Authorization: "Bearer " + requireTestDeployment()};
+  const step = await request.get("/api/projects/" + id + "/revisions/5/export/step", {headers});
+  expect(step.ok()).toBe(true);
+  expect(await step.text()).toContain("B_SPLINE_SURFACE_WITH_KNOTS");
+  await page.reload();
+  const history = await data(request, "/api/projects/" + id + "/revisions/4");
+  expect(history.measurements.scan_patches[key]).toEqual(report);
+});
+
+test("E79D real conversation reconstructs a scanned saddle and preserves the independent inspection station on refit", async ({page, request}) => {
+  test.skip(process.env.VIBE_E2E_REAL_MODEL !== "1", "Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const id = await openScannedPanel(page);
+  await button(page, "设计对话").click();
+  async function send(text: string, revision: number) {
+    await label(page, "校验通过后直接保存").check();
+    await label(page, "设计要求").fill(text);
+    await button(page, "发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 " + revision, {timeout: 140_000});
+    return data(request, "/api/projects/" + id + "/revisions/" + revision);
+  }
+  const first = await send("用左侧、右侧两片 XYZ 拟合一张双曲率外板，第三片只用于独立检测。三个测站都是工程坐标。XY 平面范围 X 从 -10 到 10，Y 从 -8 到 8 毫米，双三次 4×4 控制网，容差 0.02 mm。保留源测点，只输出拟合曲面。", 4);
+  const key = first.document.outputs[0];
+  expect(first.measurements.scan_patches[key].within_tolerance).toBe(false);
+  const second = await send("继续修刚才这张外板，左侧测站有个飞点，在工程坐标 (-5,0,2.25) 毫米附近。只从拟合里排除以它为中心、半径 0.2 mm 的坏区，保持原来的独立测站和容差，重新拟合。", 5);
+  const report = second.measurements.scan_patches[key];
+  expect(report.scans[0].excluded).toBe(1);
+  expect(report.check_scans[0].source).toBe("import3");
+  expect(report.check_count).toBe(64);
+  expect(report.maximum_mm).toBeLessThan(.003);
+  expect(second.document.features.slice(0,3)).toEqual(first.document.features.slice(0,3));
+  await expect(designTurns(page)).toHaveCount(2);
+});
+
 test("E80 edits a symmetric handle cage, refines its grip, creases an edge and restores the editable source", async ({ page, request }) => {
   await enter(page);
   const id = await newPart(page, "E80 对称手柄 " + randomUUID().slice(0,8));

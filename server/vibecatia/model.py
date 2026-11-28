@@ -1224,6 +1224,29 @@ class ScanCylinder(Record):
         return self
 
 
+class ScanFreeform(Record):
+    kind: Literal["scan_freeform"]
+    id: Identifier
+    scans: Annotated[list[ScanPlacement], Field(min_length=1, max_length=12)]
+    check_scans: Annotated[list[ScanPlacement], Field(min_length=1, max_length=4)]
+    plane: PlaneName = "XY"
+    u_range: tuple[FiniteFloat, FiniteFloat]
+    v_range: tuple[FiniteFloat, FiniteFloat]
+    control_counts: tuple[Annotated[int, Field(ge=4, le=12)], Annotated[int, Field(ge=4, le=12)]] = (4, 4)
+    tolerance_mm: Annotated[FiniteFloat, Field(gt=0)]
+    exclusions: Annotated[list[ScanExclusion], Field(max_length=64)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_domains(self):
+        for bounds in (self.u_range, self.v_range):
+            if bounds[1] <= bounds[0]:
+                raise ValueError("曲面片的 U、V 测量区间须各自递增。")
+        sources = [item.source for item in [*self.scans, *self.check_scans]]
+        if len(sources) != len(set(sources)):
+            raise ValueError("拟合和独立检测须分别使用不同测站。")
+        return self
+
+
 class CageStation(Record):
     x: FiniteFloat
     half_profile: Annotated[list[tuple[FiniteFloat, FiniteFloat]], Field(min_length=3, max_length=13)]
@@ -1841,13 +1864,13 @@ CURVE_FEATURES = (Curve, CurveExtend, CurveProjection, SurfaceIntersection, Surf
 SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, SurfaceFill, SurfaceJoin, SurfaceTrim, SurfaceExtend,
                     SurfaceOffset, SurfaceBlend, SurfaceHeal, SurfaceExtract, SurfaceUntrim, SurfaceSimplify, SurfaceFillet,
                     SurfaceControlNet, SurfacePoleEdit, SurfaceRemoveFaces, SurfaceReparameterize, SurfaceMatch, SurfaceCorner,
-                    SurfaceCornerPatch, SurfaceRegionDeform, ScanCylinder)
+                    SurfaceCornerPatch, SurfaceRegionDeform, ScanCylinder, ScanFreeform)
 
 
 Feature = Annotated[
     LayoutView | Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
     | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray
-    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | SubdivisionCage | AssetImport
+    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | ScanFreeform | SubdivisionCage | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
     | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
     | SurfaceBlend | SurfaceHeal | SurfaceBoundaryCurve | SurfaceExtract | SurfaceUntrim | SurfaceSimplify | SurfaceFillet
@@ -1892,6 +1915,8 @@ def references(feature: Feature) -> tuple[str, ...]:
         return (feature.skeleton,)
     if isinstance(feature, RecognizedSheet):
         return (feature.source,)
+    if isinstance(feature, ScanFreeform):
+        return tuple(scan.source for scan in [*feature.scans, *feature.check_scans])
     if isinstance(feature, ScanCylinder):
         return tuple(scan.source for scan in feature.scans)
     if isinstance(feature, (EdgeTreatment, Shell, SheetEmboss)):

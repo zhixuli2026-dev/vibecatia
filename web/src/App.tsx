@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { GeometrySets } from "./GeometrySets";
 import { MoldEquipmentReport } from "./MoldEquipmentReport";
 import { PlyPlacement } from "./PlyPlacement";
-import { ScanInspection } from "./ScanCylinderEditor";
+import { ScanInspection, ScanPatchInspection } from "./ScanCylinderEditor";
 import type { FormEvent } from "react";
 import { Api, CadRequestError } from "./api";
 import { AgentPanel } from "./AgentPanel";
@@ -1122,6 +1122,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
             {cage.crease_angle_range_deg && <p>折痕 {cage.crease_edges} 条边 · 两侧法向夹角 {cage.crease_angle_range_deg.map(n=>number.format(n)).join(" 至 ")}°</p>}
           </section>}
           {measurements?.scan_surfaces?.[selected] && <ScanInspection report={measurements.scan_surfaces[selected]} locate={markFeature}/>}
+          {measurements?.scan_patches?.[selected] && <ScanPatchInspection report={measurements.scan_patches[selected]} locate={markFeature}/>}
           {flat && <section className="measurements" aria-label="钣金展开">
             <h2>钣金展开</h2>
             {measurements?.recognized_sheets?.[selected] && <p>识别板段 {measurements.recognized_sheets[selected].panels.length} ·

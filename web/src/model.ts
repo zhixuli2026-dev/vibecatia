@@ -4,7 +4,7 @@ export const kinds: Record<string, string> = {
   sketch: "草图", layout_view:"二维布局视图", extrude: "拉伸", revolve: "旋转", holes: "打孔",
   transform: "变换", boolean: "布尔", fillet: "圆角", chamfer: "倒角",
   step_import: "导入 STEP", iges_import: "导入 IGES", dxf_import: "导入 DXF 草图",
-  xyz_import: "扫描点云", scan_cylinder: "扫描圆柱面拟合",
+  xyz_import: "扫描点云", scan_cylinder: "扫描圆柱面拟合", scan_freeform: "扫描自由曲面拟合",
   subdivision_cage: "对称细分控制笼",
   constrained_sketch: "约束草图",
   datum_plane: "基准平面", datum_point: "基准点", datum_axis: "基准轴", coordinate_system: "坐标系",
@@ -32,7 +32,7 @@ export const curveKinds = ["curve", "curve_extend", "curve_projection", "surface
 export const sheetSurfaceKinds = ["surface_extrude", "surface_revolve", "surface_loft", "surface_sweep",
   "surface_fill", "surface_join", "surface_trim", "surface_extend", "surface_offset", "surface_blend", "surface_heal",
   "surface_extract", "surface_untrim", "surface_simplify", "surface_fillet", "surface_control_net", "surface_pole_edit",
-  "surface_remove_faces", "surface_reparameterize", "surface_match", "surface_corner", "surface_corner_patch", "surface_region_deform", "scan_cylinder"];
+  "surface_remove_faces", "surface_reparameterize", "surface_match", "surface_corner", "surface_corner_patch", "surface_region_deform", "scan_cylinder", "scan_freeform"];
 export const sourceExtensions: Record<SourceFormat, string> = { step: ".step,.stp", iges: ".iges,.igs", dxf: ".dxf", xyz: ".xyz" };
 
 export function faceLabel(reference: PlanarFaceReference) {
@@ -47,7 +47,7 @@ export function supportLabel(reference: PlaneSupport) {
 }
 
 export function isSurfaceTool(feature: Feature) {
-  return curveKinds.includes(feature.kind) || (feature.kind !== "scan_cylinder" && sheetSurfaceKinds.includes(feature.kind)) ||
+  return curveKinds.includes(feature.kind) || (!["scan_cylinder", "scan_freeform"].includes(feature.kind) && sheetSurfaceKinds.includes(feature.kind)) ||
     ["surface_thicken", "surface_close", "composite_laminate"].includes(feature.kind);
 }
 

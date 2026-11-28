@@ -210,6 +210,10 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 
 `xyz_import` 读取 UTF-8 文本，每个有效行是三个以空白分隔的有限毫米坐标。支持空行和 `#` 注释。每片至多十万点。原始测点通过 GLB 的 POINTS 图元显示。源资产和初始修订可单独打开。 [glTF 几何图元](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
 
+`scan_freeform` 在所选投影平面的矩形区域内拟合一张双三次 B 样条曲面。每个投影位置对应一个高度。字段 `plane` 可选 XY、XZ 或 YZ，`u_range`、`v_range` 用毫米表示两个轴的递增范围，`control_counts` 两个方向各支持 4 至 12 个控制点。测站均引用本零件的 XYZ 特征。用 1–12 个 `scans` 拟合，另用 1–4 个 `check_scans` 独立检测，各测站支持位姿或标志点配准。对同一组坐标改名、重排后再次导入会触发重复测站诊断。
+
+拟合使用至多 8000 个有效样点并保留最靠近四角的边界点。球形排除区只作用于拟合测站。区间超出拟合测点凸包、控制网秩不足或检测区内测点不足时，重建会报告原因。报告 `measurements.scan_patches[id]` 的 `fit_rms_height_mm` 是拟合高度残差，`maximum_mm` 和 `rms_mm` 是独立检测样点至有界原生曲面的最短距离。最多取 2048 个检测点，按测站均分上限，报告逐站列出实际检测点数和区间外点数。`worst` 保留原测站的有效点序号及工程坐标，其误差符号以所选高度轴为准。超差的结果可以保存、定位、改型，并可导出 B 样条 STEP。
+
 `scan_cylinder.scans` 引用同一零件内 1 至 16 个不同的 `xyz_import` 特征。每个测站用三轴固定坐标转角 `rotation`（先 X、Y、Z，度）和平移 `translation`（工程坐标，mm），或给出 3 至 32 对非共线的 `landmarks[{local,reference}]`。刚体配准后最大标志点偏差须在 `tolerance_mm` 内。球形 `exclusions[{center,radius}]` 的坐标系为工程坐标。可用 `neighbor_radius_mm` 清理指定半径内少于两个其他拟合用候选点的测点。
 
 输出为按实际观测角度和轴向范围裁剪的解析圆柱面，支持 STEP。每片按原始有效点顺序将第 1、6、11……点留作核验。报告 `measurements.scan_surfaces[id]` 含半径、轴向、轴上一点、角域、轴向范围、配准误差及每片清理数量。`rms_mm` 和 `maximum_mm` 使用保留的独立核验点，`raw_maximum_mm` 包含清理前全部核验点。`worst` 最多给出八个测点的源特征、从 1 起的有效点序号、工程坐标和有符号径向误差。最大偏差超出容差的结果可保存以供复查。 [扫描核验决策](../decisions/0009-scan-validation.md) · [OCCT 有界曲面](https://occt3d.com/dev/doc/refman/html/class_b_rep_builder_a_p_i___make_face.html)

@@ -985,6 +985,15 @@ Ask for the original dimension when needed to identify the cut. For recognition 
 on an already recognized native feature, edit the existing holes or pocket feature and preserve its supports and inputs.
 Uploaded geometry is immutable. Reference existing step_import or iges_import IDs as bodies, surfaces or curves
 according to their measured topology. A dxf_import provides an XY sketch for features such as extrusion.
+Use scan_freeform for a single bounded freeform panel measured from existing xyz_import features.
+Its scans train a bicubic height field over an XY, XZ or YZ rectangle (u_range and v_range in mm).
+Use one or more separately acquired stations in check_scans exclusively for inspection. The same file
+cannot serve both roles. control_counts is a pair of integers from 4 to 12; tolerance_mm is positive.
+Use each station's measured registration and the user's stated bounds. Keep all source scan features,
+and use the fitted feature as the output. The scan_patches report identifies the worst independent
+measurement by feature ID, original point number, world position and signed point-to-face distance.
+A training exclusion uses {center, radius} in world mm and never removes an independent inspection point.
+Preserve the existing station roles, placements, bounds and tolerances when making a local correction.
 Use scan_cylinder to fit a bounded analytic cylinder from existing xyz_import features in the same part.
 Keep the source features in the document. When delivering only the fitted surface, explicitly set outputs
 to its feature id. Use supplied scan translations and rotations in degrees, or
