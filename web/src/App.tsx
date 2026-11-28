@@ -914,6 +914,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           ...(operation.kind === "project" || feature.projections?.length ? { context: draft } : {}),
         })} apply={applySketch} cancel={() => setSketchEditing(null)} /> :
       project && featureEditing ? <FeatureEditor document={draft} selection={selected} face={faceSelection?.reference}
+        recognized={typeof featureEditing === "object" ? measurements?.recognized_sheets?.[featureEditing.id] : undefined}
         edge={edgeSelection?.reference} initialKind={featureEditing === "fillet" || featureEditing === "chamfer" || featureEditing === "draft" ?
           featureEditing : undefined}
         existing={typeof featureEditing === "string" ? undefined : featureEditing} apply={(next, id) => {
@@ -1083,9 +1084,11 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           </section>}
           {flat && <section className="measurements" aria-label="钣金展开">
             <h2>钣金展开</h2>
+            {measurements?.recognized_sheets?.[selected] && <p>识别板段 {measurements.recognized_sheets[selected].panels.length} ·
+              板厚 {number.format(flat.thickness)} mm · 体积差 {number.format(measurements.recognized_sheets[selected].difference_mm3)} mm³</p>}
             <dl><div><dt>展开外形</dt><dd>{number.format(flat.length)} × {number.format(flat.width)} mm</dd></div>
               {flat.bends.map(bend => <div key={bend.id}><dt>{bend.id} · {bend.direction === "up" ? "上折" : "下折"}</dt>
-                <dd>{number.format(bend.angle)}° · {number.format(bend.allowance)} mm{bend.allowance_row ? ` · ${bend.allowance_row}` : ""}</dd></div>)}</dl>
+                <dd>{number.format(bend.angle)}° · {number.format(bend.allowance)} mm{bend.allowance_row ? ` · ${bend.allowance_row}` : ""}{bend.opened && " · 已展开"}</dd></div>)}</dl>
             <div className="history-actions">
               <button disabled={isLoading} aria-pressed={showFlat} onClick={() => {
                 setShowFlat(!showFlat);

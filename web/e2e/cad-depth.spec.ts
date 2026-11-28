@@ -620,6 +620,55 @@ test("E77 cuts a mitred hollow frame from a skeleton and reissues the drawing af
   expect((await data(request, drawing + "/revisions/1")).measurements.frame_schedule[frame].members[0].cut_length_mm).toBe(110);
 });
 
+test("E78 recognizes a neutral three-wall sheet, opens one bend, drills a wall and refolds it", async ({ page }) => {
+  await enter(page);
+  async function upload(name: string) {
+    const id = await newPart(page, "E78 压弯件 " + randomUUID().slice(0,8));
+    await button(page, "零件").click();
+    await label(page, "STEP 源文件").setInputFiles({ name, mimeType: "application/octet-stream",
+      buffer: await readFile(new URL("./fixtures/" + name, import.meta.url)) });
+    await save(page, id, 1);
+    await button(page, "更多特征").click();
+    await label(page, "特征类型").selectOption("recognized_sheet");
+    await button(page, "应用特征").click();
+    return id;
+  }
+  const id = await upload("pressed-channel.step");
+  const found = await save(page, id, 2);
+  const selected = found.document.outputs[0];
+  expect(found.measurements.recognized_sheets[selected].difference_mm3).toBeCloseTo(0, 5);
+  await expect(page.getByLabel("钣金展开", { exact: true })).toContainText("识别板段 3");
+  await button(page, "编辑特征").click();
+  await label(page, "展开折弯 wall1").check();
+  await button(page, "添加板段通孔").click();
+  await label(page, "板段").selectOption("wall2");
+  await label(page, "沿板段 mm").fill("9");
+  await label(page, "横向 mm").fill("14");
+  await label(page, "孔径 mm").fill("4");
+  await button(page, "应用特征").click();
+  const opened = await save(page, id, 3);
+  expect(opened.measurements.recognized_sheets[selected].open_bends).toEqual(["wall1"]);
+  const pattern = opened.measurements.sheet_metal[selected];
+  expect(pattern.length).toBeCloseTo(70 + Math.PI / 2 * (3.8 + 5.8), 5);
+  expect(pattern.holes[0].x).toBeCloseTo(41 + 1.9*Math.PI, 5);
+  await button(page, "编辑特征").click();
+  await label(page, "展开折弯 wall1").uncheck();
+  await button(page, "应用特征").click();
+  const restored = await save(page, id, 4);
+  expect(restored.measurements.recognized_sheets[selected].open_bends).toEqual([]);
+  expect(found.measurements.volume - restored.measurements.volume).toBeCloseTo(8*Math.PI, 4);
+  const downloading = page.waitForEvent("download");
+  await button(page, "下载展开 DXF").click();
+  expect((await downloading).suggestedFilename()).toMatch(/\.dxf$/i);
+  await button(page, "设计对话").click();
+  const invalid = await upload("channel-local-excess.step");
+  await button(page, "保存修订").click();
+  await expect(page.getByRole("alert").filter({ hasText: /截面变化|变厚/ }).first()).toContainText("mm");
+  await expect(page.getByRole("banner")).toContainText("有未提交修改");
+  const response = await page.request.get("/api/projects/" + invalid, { headers: { Authorization: "Bearer " + requireTestDeployment() } });
+  expect((await response.json()).current_revision).toBe(1);
+});
+
 test("E73A updates an offset section when a named hole moves and publishes its auxiliary view on page two", async ({ page, request }) => {
   const stock = plate(80, 26, 10);
   const { project, root } = await seed(request, "E73 剖视板", { ...stock, features: [...stock.features,

@@ -12,6 +12,7 @@ export const kinds: Record<string, string> = {
   sheet_metal: "钣金", sheet_tray: "多边法兰钣金", sheet_emboss: "钣金压凸",
   mold_tooling: "模具分型与开模检查",
   structural_frame: "矩形型材框架",
+  recognized_sheet: "识别折弯板",
   curve: "空间曲线", curve_extend: "曲线延伸", curve_projection: "曲线投影", surface_intersection: "曲面求交线",
   surface_extrude: "曲面拉伸", surface_revolve: "曲面旋转", surface_loft: "曲面放样", surface_sweep: "曲面扫掠",
   surface_fill: "曲面填充", surface_join: "曲面缝合", surface_trim: "曲面分割", surface_extend: "曲面延伸",

@@ -493,6 +493,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
     shapes, sketches, flat_profiles, datums, laminates, molds = {}, {}, {}, {}, {}, {}
     panel_retention = {}
     frame_reports = {}
+    recognized_sheets = {}
     thread_history = {}
     region_deformations = {}
     sources = assets or {}
@@ -538,6 +539,9 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                 sketches[feature.id] = {**report, "profile": "closed"}
             elif isinstance(feature, model.SheetMetal):
                 shape, flat_profiles[feature.id] = sheet_metal.rebuild(feature, dim)
+            elif isinstance(feature, model.RecognizedSheet):
+                from . import sheet_recognition
+                shape, flat_profiles[feature.id], recognized_sheets[feature.id] = sheet_recognition.rebuild(feature, shapes[feature.source], dim)
             elif isinstance(feature, model.SheetTray):
                 shape, flat_profiles[feature.id] = sheet_metal.rebuild_tray(feature, dim)
             elif isinstance(feature, model.SheetEmboss):
@@ -599,6 +603,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
         engineering["molds"] = molds
     if frame_reports:
         engineering["structural_frames"] = frame_reports
+    if recognized_sheets:
+        engineering["recognized_sheets"] = recognized_sheets
     if panel_retention:
         engineering["panel_retention"] = panel_retention
     if region_deformations:

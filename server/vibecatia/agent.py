@@ -820,6 +820,9 @@ entity identifier and distinct point identifiers. Use construction geometry for 
 For constant-width folded sheet, use "sheet_metal" with tangent-to-tangent panel lengths, signed bend angles,
 inside radii and K factor or an exact allowance_table. An allowance entry matches thickness, inside radius,
 and the absolute angle. Place holes, rectangles and slots in the straight portion of the chosen panel.
+Use a recognized_sheet feature on a saved step_import when recovering a neutral folded sheet. Its open_bends list references
+the measured wall IDs preceding selected bends. Each hole names its wall and has along, across and diameter in millimetres.
+Clear open_bends to refold while preserving the same hole. Read the recognition report or ask which panel if ambiguous.
 Attach the bend to the panel immediately before it. The last panel has no bend. Example for two panels:
 "panels":[{"id":"base","length":60,"bend":{"radius":3,"angle":90}},{"id":"flange","length":25}].
 To add an opening to an existing sheet_metal feature, replace that same feature while preserving its

@@ -205,6 +205,7 @@ export type Measurements = {
   sketches?: Record<string, SketchSolution>;
   parameter_values?: Record<string, { value: number; unit: string }>;
   sheet_metal?: Record<string, FlatPattern>;
+  recognized_sheets?: Record<string, RecognizedSheetReport>;
   surface_area?: number;
   panel_retention?: Record<string, { maximum_deviation_mm: number; maximum_at: Point3; rms_deviation_mm: number; sample_count: number }>;
   region_deformations?: Record<string, { maximum_upper_bound_mm: number; maximum_at?: Point3 | null; face_count: number;
@@ -227,12 +228,14 @@ export type Measurements = {
   machining?: Record<string, MachiningReport>;
 };
 
+export type RecognizedSheetReport = { width_mm: number; thickness_mm: number; difference_mm3: number;
+  panels: { id: string; length: number; bend?: { angle: number; radius: number } }[]; open_bends: string[] };
 export type FlatPattern = {
   length: number; width: number; thickness: number; k_factor: number;
   allowance_method?: "table";
   outline?: [number, number][];
   bends: { id: string; x: number; angle: number; radius: number; allowance: number; direction: "up" | "down";
-    allowance_row?: string; start_y?: number; end_y?: number; points?: [SketchPoint, SketchPoint];
+    allowance_row?: string; opened?: boolean; start_y?: number; end_y?: number; points?: [SketchPoint, SketchPoint];
     forming?: { strain_direction: string; outer_strain: number; strain_limit: number; crack_risk: boolean;
       springback_deg: number; released_angle_deg: number } }[];
   holes: { id: string; panel: string; x: number; y: number; diameter: number }[];

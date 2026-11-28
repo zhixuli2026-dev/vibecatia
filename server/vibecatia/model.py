@@ -920,6 +920,21 @@ class BendAllowance(Record):
     allowance: Dimension
 
 
+class RecognizedSheet(Record):
+    kind: Literal["recognized_sheet"]
+    id: Identifier
+    source: Identifier
+    k_factor: Dimension = 0.4
+    open_bends: Annotated[list[Identifier], Field(max_length=11)] = Field(default_factory=list)
+    holes: Annotated[list[SheetHole], Field(max_length=64)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def unique_bends(self):
+        if len(set(self.open_bends)) != len(self.open_bends):
+            raise ValueError("同一折弯只可选择一次。")
+        return self
+
+
 class SheetOpening(Record):
     kind: Literal["rectangle", "slot"]
     id: Identifier
@@ -1623,7 +1638,7 @@ SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, S
 Feature = Annotated[
     Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
     | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray
-    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | AssetImport
+    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
     | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
     | SurfaceBlend | SurfaceHeal | SurfaceBoundaryCurve | SurfaceExtract | SurfaceUntrim | SurfaceSimplify | SurfaceFillet
@@ -1662,6 +1677,8 @@ def references(feature: Feature) -> tuple[str, ...]:
         return (feature.body, feature.parting_surface) if feature.parting_surface else (feature.body,)
     if isinstance(feature, StructuralFrame):
         return (feature.skeleton,)
+    if isinstance(feature, RecognizedSheet):
+        return (feature.source,)
     if isinstance(feature, (EdgeTreatment, Shell, SheetEmboss)):
         return (feature.body,)
     if isinstance(feature, (Pocket, Groove)):

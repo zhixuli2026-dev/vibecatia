@@ -70,7 +70,7 @@ def _find_allowance(table, thickness, radius, angle):
     return [entry for entry in table if all(abs(a - b) <= TOLERANCE for a, b in zip(entry[:3], (thickness, radius, angle)))]
 
 
-def rebuild(feature: model.SheetMetal, dim):
+def rebuild(feature: model.SheetMetal, dim, *, open_bends=()):
     width = _positive(dim(feature.width), "钣金宽度")
     thickness = _positive(dim(feature.thickness), "板厚")
     factor = dim(feature.k_factor, SCALAR)
@@ -98,6 +98,24 @@ def rebuild(feature: model.SheetMetal, dim):
             raise ValueError(f"折弯 {panel.id} 的角度绝对值须大于 0.001 且小于 180 度。")
         rotation = radians(bend_angle)
         radius = _positive(dim(panel.bend.radius), f"折弯 {panel.id} 的内半径")
+        allowance = abs(rotation) * (radius + factor * thickness)
+        selected = {}
+        if table:
+            matches = _find_allowance(table, thickness, radius, abs(bend_angle))
+            if len(matches) != 1:
+                raise ValueError(f"折弯 {panel.id} 需要一条唯一的板厚、内半径和绝对角度补偿记录。")
+            _, _, _, row, allowance = matches[0]
+            selected["allowance_row"] = row
+        bend_lines.append({"id": panel.id, "x": flat + allowance / 2, "angle": bend_angle, "radius": radius,
+                           "allowance": allowance, "direction": "up" if rotation > 0 else "down", **selected})
+        flat += allowance
+        if panel.id in open_bends:
+            start = end + direction * allowance
+            for side, offset in zip(profiles, offsets):
+                side.append(bd.Edge.make_line(end + normal * offset, start + normal * offset))
+            bend_lines[-1]["opened"] = True
+            folded_length += allowance
+            continue
         sign = 1 if rotation > 0 else -1
         middle_radius = radius + thickness / 2
         center = end + normal * (sign * middle_radius)
@@ -111,17 +129,6 @@ def rebuild(feature: model.SheetMetal, dim):
         bend_geometry[panel.id] = (feature.panels[index + 1].id, arcs)
         angle += rotation
         start = center - _normal(angle) * (sign * middle_radius)
-        allowance = abs(rotation) * (radius + factor * thickness)
-        selected = {}
-        if table:
-            matches = _find_allowance(table, thickness, radius, abs(bend_angle))
-            if len(matches) != 1:
-                raise ValueError(f"折弯 {panel.id} 需要一条唯一的板厚、内半径和绝对角度补偿记录。")
-            _, _, _, row, allowance = matches[0]
-            selected["allowance_row"] = row
-        bend_lines.append({"id": panel.id, "x": flat + allowance / 2, "angle": bend_angle, "radius": radius,
-                           "allowance": allowance, "direction": "up" if rotation > 0 else "down", **selected})
-        flat += allowance
         folded_length += abs(rotation) * middle_radius
 
     closes = [bd.Edge.make_line(profiles[0][position].position_at(at), profiles[1][position].position_at(at))

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { RecognizedSheetReport } from "./api";
 import type { FormEvent, ReactNode } from "react";
 import type { DatumAxisReference, DatumPlaneReference, Dimension, Document, EdgeReference, Feature, HoleCenter, PlanarFaceReference, PlaneSupport } from "./api";
 import { DatumAxisSelect, DatumPlaneSelect, datumPlanes } from "./DatumSelection";
@@ -14,7 +15,7 @@ const planes = ["XY", "XZ", "YZ"];
 const sides = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
 const types = ["extrude", "revolve", "loft", "sweep", "holes", "boolean", "transform", "mirror",
   "fillet", "chamfer", "shell", "pocket", "groove", "rib", "draft", "rectangular_pattern", "circular_pattern", "sheet_metal", "sheet_tray",
-  "sheet_emboss", "mold_tooling", "structural_frame"] as const;
+  "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet"] as const;
 type Kind = typeof types[number];
 type Vector = [Dimension, Dimension, Dimension];
 type FrameWeld = { id: string; vertex: number; leg: Dimension; length: Dimension };
@@ -84,6 +85,8 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
       opening_mm: 12, opening_samples: 5, minimum_draft_deg: 1, output: "both" };
     case "structural_frame": return { ...common, skeleton: skeletons(document.features).at(-1)?.id ?? "",
       width: 10, height: 8, wall: 1, normal: [0,0,1], material: "Steel", welds: [] };
+    case "recognized_sheet": return { ...common, source: document.features.filter(item => item.kind === "step_import").at(-1)?.id ?? "",
+      k_factor: 0.4, open_bends: [], holes: [] };
     case "rectangular_pattern": return { ...common, source: body, directions: [{ axis: "X", count: 2, spacing: 100 }], merge: false };
     case "circular_pattern": return { ...common, source: body, axis: "Z", origin: [0, 0, 0], count: 4, angle: 360, merge: false };
     case "sheet_metal": return { ...common, width: 40, thickness: 2, k_factor: 0.4,
@@ -133,6 +136,7 @@ export function QuantityField({ label, value, parameters, update }: {
 type Props = {
   document: Document;
   selection: string;
+  recognized?: RecognizedSheetReport;
   face?: PlanarFaceReference;
   edge?: EdgeReference;
   initialKind?: Kind;
@@ -141,7 +145,7 @@ type Props = {
   cancel: () => void;
 };
 
-export function FeatureEditor({ document, selection, face, edge, initialKind, existing, apply, cancel }: Props) {
+export function FeatureEditor({ document, selection, recognized, face, edge, initialKind, existing, apply, cancel }: Props) {
   const prior = existing ? document.features.slice(0, document.features.findIndex(item => item.id === existing.id)) : document.features;
   const sketches = prior.filter(isSketch).map(item => item.id);
   const allBodies = prior.filter(canSupplySolid).map(item => item.id);
@@ -149,6 +153,7 @@ export function FeatureEditor({ document, selection, face, edge, initialKind, ex
   const trayBodies = operands.filter(id => prior.some(item => id === item.id && ["sheet_tray", "sheet_emboss"].includes(item.kind)));
   const available = types.filter(type => {
     if (type === "structural_frame") return skeletons(prior).length > 0;
+    if (type === "recognized_sheet") return prior.some(item => item.kind === "step_import");
     if (type === "sheet_metal" || type === "sheet_tray") return true;
     if (type === "sheet_emboss") return trayBodies.length > 0;
     if (type === "loft") return sketches.length >= 2;
@@ -217,6 +222,28 @@ export function FeatureEditor({ document, selection, face, edge, initialKind, ex
         <button type="button" onClick={() => change(key, [...list, { kind: "circle", diameter: 6 }])}>添加圆形{title}</button>
       </div>
     </fieldset>;
+  }
+
+  function sheetHoles(panelIds: string[]) {
+    const holes = (feature.holes ?? []) as SheetHole[];
+    const updateHole = (id: string, patch: Partial<SheetHole>) => change("holes", holes.map(hole => hole.id === id ? { ...hole, ...patch } : hole));
+    return <>
+          {holes.map(hole => <fieldset key={hole.id}>
+            <legend>通孔 {hole.id}</legend>
+            <div className="feature-grid">
+              <Choice label="板段" value={hole.panel} options={panelIds} update={panel => updateHole(hole.id, { panel })} />
+              {qty("沿板段 mm", hole.along, along => updateHole(hole.id, { along }))}
+              {qty("横向 mm", hole.across, across => updateHole(hole.id, { across }))}
+              {qty("孔径 mm", hole.diameter, diameter => updateHole(hole.id, { diameter }))}
+            </div>
+            <button type="button" onClick={() => change("holes", holes.filter(item => item.id !== hole.id))}>移除通孔</button>
+          </fieldset>)}
+          <button type="button" disabled={!panelIds.length || holes.length >= 64} onClick={() => {
+            let index = 1;
+            while (holes.some(hole => hole.id === `hole${index}`)) index += 1;
+            change("holes", [...holes, { id: `hole${index}`, panel: panelIds[0], along: 20, across: 20, diameter: 6 }]);
+          }}>添加板段通孔</button>
+    </>;
   }
 
   function fields(): ReactNode {
@@ -602,13 +629,26 @@ export function FeatureEditor({ document, selection, face, edge, initialKind, ex
           </fieldset>}
         </>;
       }
+      case "recognized_sheet": {
+        const opened = (feature.open_bends ?? []) as string[];
+        const report = feature.source === existing?.source ? recognized : undefined;
+        return <>{pick("source", "导入的折弯实体", prior.filter(item => item.kind === "step_import").map(item => item.id))}
+          {dimension("k_factor", "K 因子", 0.4)}
+          {report ? <><p>已识别 {report.panels.length} 个板段 · 板厚 {report.thickness_mm.toFixed(3)} mm</p>
+            {report.panels.filter(panel => panel.bend).map(panel => <label className="feature-check" key={panel.id}>
+              <input type="checkbox" checked={opened.includes(panel.id)} onChange={event => change("open_bends",
+                event.target.checked ? [...opened, panel.id] : opened.filter(id => id !== panel.id))} />
+              展开折弯 {panel.id}</label>)}
+            {sheetHoles(report.panels.map(panel => panel.id))}</> :
+            <p>应用并预览识别结果，再编辑此特征可选择局部展开的折弯和加工板段。</p>}
+        </>;
+      }
       case "sheet_metal": {
         const panels = feature.panels as SheetPanel[];
         const holes = (feature.holes as SheetHole[] | undefined) ?? [];
         const cuts = (feature.cuts as SheetCut[] | undefined) ?? [];
         const rows = (feature.allowance_table as AllowanceRow[] | undefined) ?? [];
         const updatePanel = (id: string, patch: Partial<SheetPanel>) => change("panels", panels.map(panel => panel.id === id ? { ...panel, ...patch } : panel));
-        const updateHole = (id: string, patch: Partial<SheetHole>) => change("holes", holes.map(hole => hole.id === id ? { ...hole, ...patch } : hole));
         const last = panels.at(-1)!;
         return <>{dimension("width", "板宽 mm", 40)}{dimension("thickness", "板厚 mm", 2)}
           {!rows.length && dimension("k_factor", "K 因子", 0.4)}
@@ -632,21 +672,7 @@ export function FeatureEditor({ document, selection, face, edge, initialKind, ex
             cuts.some(cut => cut.panel === last.id || (cut.kind === "bend_relief" && cut.panel === panels.at(-2)?.id))} onClick={() => {
             change("panels", panels.slice(0, -1).map((panel, index) => index === panels.length - 2 ? { ...panel, bend: null } : panel));
           }}>移除最后板段</button>
-          {holes.map(hole => <fieldset key={hole.id}>
-            <legend>通孔 {hole.id}</legend>
-            <div className="feature-grid">
-              <Choice label="板段" value={hole.panel} options={panels.map(panel => panel.id)} update={panel => updateHole(hole.id, { panel })} />
-              {qty("沿板段 mm", hole.along, along => updateHole(hole.id, { along }))}
-              {qty("横向 mm", hole.across, across => updateHole(hole.id, { across }))}
-              {qty("孔径 mm", hole.diameter, diameter => updateHole(hole.id, { diameter }))}
-            </div>
-            <button type="button" onClick={() => change("holes", holes.filter(item => item.id !== hole.id))}>移除通孔</button>
-          </fieldset>)}
-          <button type="button" disabled={holes.length >= 64} onClick={() => {
-            let index = 1;
-            while (holes.some(hole => hole.id === `hole${index}`)) index += 1;
-            change("holes", [...holes, { id: `hole${index}`, panel: panels[0].id, along: 20, across: 20, diameter: 6 }]);
-          }}>添加板段通孔</button>
+          {sheetHoles(panels.map(panel => panel.id))}
           <SheetMetalDetails panels={panels} thickness={(feature.thickness as Dimension | undefined) ?? 2} cuts={cuts} rows={rows}
             changeCuts={next => change("cuts", next)} changeRows={next => change("allowance_table", next)} quantity={qty} />
         </>;
