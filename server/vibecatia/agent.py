@@ -15,6 +15,7 @@ from . import inspection_model, knowledge, model
 from .analysis_model import ShellDynamics
 from .parameters import Expression, referenced_names, report
 from .standard_parts import Selection as StandardPartSelection
+from .enterprise_catalog import AssemblyChoice
 
 
 class ModelUnavailable(RuntimeError):
@@ -165,13 +166,14 @@ class DocumentTarget(model.Record):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
     instruction: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
     standard_parts: Annotated[list[StandardPartSelection], Field(max_length=8)] = Field(default_factory=list)
+    catalog_parts: Annotated[list[AssemblyChoice],Field(max_length=8)] = Field(default_factory=list,exclude_if=lambda v:not v)
     expected_size_mm: Envelope | None = None
 
     @model_validator(mode="after")
     def absolute_target(self):
         if (self.id is None) == (self.name is None):
             raise ValueError("Select an exact document ID or name one new document")
-        if self.standard_parts and self.kind != "assembly":
+        if (self.standard_parts or self.catalog_parts) and self.kind != "assembly":
             raise ValueError("Standard part sources can be acquired for assembly targets")
         if self.expected_size_mm and self.kind != "part":
             raise ValueError("Specify a finished envelope for a part target")
@@ -720,6 +722,11 @@ and propose the upstream parts first. Do not invent saved revisions of new targe
 An assembly target may request standard_parts using {family, size, length} from conversation.standard_parts
 when the user specifies a listed standard. The requested native catalog part is made available to the assembly
 planner. Keep the selected standard part and dimensions in the instruction and ask for missing dimensions.
+For an enterprise fastener use action delegate to the assembly with catalog_parts. Copy catalog, edition and
+entry IDs from enterprise_catalogs. Set bore_mm and grip_mm from the requested installation or previous turn.
+The bore must fall in the allowed bore range and length minus grip must fall in the engagement range.
+If several candidates fit and the user did not identify one, ask which part number to use. For an explicit
+catalog upgrade replace the old instance source, preserve its pose and ID, and retain every other occurrence.
 For a clicked assembly occurrence, focused_assembly carries the document ID, revision and exact path; delegate
 the placement or assembly inspection to that document. Carry its source revision and target references in the request.
 When focused_assembly is the open document and no part is focused, continue edits there with action delegate,

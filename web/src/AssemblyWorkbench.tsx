@@ -35,6 +35,7 @@ import { buildPreview } from "./PreviewJobs";
 import { SceneSelectionTools, useSceneSelection } from "./SceneSelectionTools";
 import { RenderScenes, type RenderScene } from "./RenderScenes";
 import { ReachStudies, type ReachStudy, type ReachReport } from "./ReachStudies";
+import { EnterpriseFasteners, type EnterprisePart } from "./EnterpriseFasteners";
 import { Viewport } from "./Viewport";
 
 type Assembly = { id: string; name: string; current_revision: number };
@@ -63,7 +64,7 @@ export type AssemblyMeasurements = Omit<Measurements, "manufacturing_marks"> & {
   harness_circuits?: Record<string, CircuitReport>;
   schematics?: Record<string, SchematicReport>;
   manufacturing_marks?: AssemblyMarkReport[];
-  bom: { project_id: string; revision: number; name: string; quantity: number }[] };
+  bom: { project_id: string; revision: number; name: string; quantity: number; part_number?:string;catalog_origin?:EnterprisePart["catalog_origin"] }[] };
 type Revision = DocumentRevision & { document: Document; measurements: AssemblyMeasurements };
 type Representation = "exact" | "envelope";
 type Envelope = { boxes: { path: string[]; name: string }[]; leaf_count: number; sum_excess_mm3: number;
@@ -588,6 +589,19 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
                 setSelected(next.id);
               })} />
             </>}
+            <EnterpriseFasteners key={"company-"+destination} api={api} project={projectId} disabled={busy || !editable}
+              selectedPart={instance?.source.kind==="part" ? instance.source : undefined}
+              selectedOrigin={measurements?.bom.find(b=>instance?.source.kind==="part" && b.project_id===instance.source.project_id && b.revision===instance.source.revision)?.catalog_origin}
+              apply={(part,replace)=>{
+                setParts(previous=>[part,...previous.filter(p=>p.id!==part.id)]);
+                const source:Source={kind:"part",project_id:part.id,revision:part.source_revision};
+                if(replace && instance){
+                  update({...draft,instances:draft.instances.map(i=>i.id===instance.id ? {...i,source,name:part.name} : i)});
+                } else {
+                  const next:Instance={id:nextInstance(draft.instances),name:part.name,source,translation:[0,0,0],rotation:[0,0,0],fixed:!draft.instances.length};
+                  update({...draft,instances:[...draft.instances,next]});setSelected(next.id);
+                }
+              }}/>
             {instance && <section className="assembly-inspector-section" aria-label="组件位置">
               <h2>{instance.id}</h2>
               <p className="selection">{activeSource?.label ?? instance.source.kind}
@@ -738,7 +752,7 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
               <h2>物料明细</h2>
               <table><thead><tr><th scope="col">零件</th><th scope="col">修订</th><th scope="col">数量</th></tr></thead>
                 <tbody>{measurements.bom.map(row => <tr key={`${row.project_id}/${row.revision}`}>
-                  <td>{row.name}</td><td>{row.revision}</td><td>{row.quantity}</td>
+                  <td>{row.name}{row.catalog_origin && <small> · {row.catalog_origin.catalog} 版 {row.catalog_origin.edition} · 件号 {row.part_number}</small>}</td><td>{row.revision}</td><td>{row.quantity}</td>
                 </tr>)}</tbody></table>
             </section>}
             {editable && <AssemblyAgent key={"agent-" + active.id} token={token} endpoint={destination} revision={revision} draft={draft}

@@ -2334,7 +2334,17 @@ class DesignExperiment(Record):
         return self
 
 
+class CatalogOrigin(Record):
+    library_project: UUID
+    catalog: Identifier
+    edition: Annotated[int, Field(ge=1)]
+    entry: Identifier
+    part_number: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    category: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+
+
 class PartSettings(Record):
+    catalog_origin: CatalogOrigin | None = Field(default=None, exclude_if=lambda v:v is None)
     parameters: dict[Identifier, ParameterValue] = Field(default_factory=dict)
     configurations: Annotated[dict[Identifier, dict[Identifier, ParameterValue]], Field(max_length=64)] = Field(
         default_factory=dict, exclude_if=lambda value: not value,

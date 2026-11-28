@@ -27,7 +27,7 @@ from redis.exceptions import RedisError
 
 from . import (agent, analysis_api, assembly_agent, assembly_api, change_branches, conversation, document_exports, drafts,
                drawing_agent, drawing_api, engineering_releases, feature_templates, inspection_model, knowledge, model,
-               package_api, preview_api, publication_links, release_groups, standard_parts)
+               package_api, preview_api, publication_links, release_groups, standard_parts, enterprise_catalog)
 from .artifacts import ArtifactStore, MEDIA_TYPES
 from .conversation_store import ConversationStore
 from .documents import DocumentStore
@@ -304,6 +304,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}")
     def get_project(project_id: UUID, owner: str = Depends(authenticate)):
         return repository().project(owner, project_id)
+
+    @app.get("/api/projects/{project_id}/revisions/{revision}/installation-bores")
+    def installation_bores(project_id:UUID,revision:RevisionNumber,owner:str=Depends(authenticate)):
+        saved=repository().revision(owner,project_id,revision)
+        return geometry_request(project_id,model.Document.model_validate(saved["document"]),enterprise_catalog.measure_bores)["bores"]
 
     @app.get("/api/projects/{project_id}/parts")
     def project_parts(project_id: UUID, owner: str = Depends(authenticate)):
@@ -992,6 +997,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 library.append({"id": str(part["id"]), "name": part["name"], "revision": part["source_revision"],
                                 "specification": selection.model_dump(mode="json"),
                                 "source": {"kind": "part", "project_id": str(part["id"]), "revision": part["source_revision"]}})
+            for choice in target.catalog_parts:
+                install=enterprise_catalog.Choose(**choice.model_dump(exclude={"catalog","edition"}),target_project=project_id)
+                part=enterprise_catalog.materialize(repository(),calculate,owner,project_id,choice.catalog,choice.edition,install)
+                library.append({"id":str(part["id"]),"name":part["name"],"revision":part["source_revision"],
+                                "specification":{**part["catalog_origin"],"grip_mm":choice.grip_mm,"bore_mm":choice.bore_mm},
+                                "source":{"kind":"part","project_id":str(part["id"]),"revision":part["source_revision"]}})
             fields = {}
             snapshot = reference if reference and target.kind == "assembly" else turn["context"].get("assembly")
             if target.kind == "assembly" and snapshot and str(row["id"]) == snapshot["id"]:
@@ -1150,6 +1161,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     context["focused_part"]["scan_surfaces"] = {
                         key: {**surfaces[key], "worst": surfaces[key]["worst"][:1]} for key in keys
                     }
+            if enterprise := enterprise_catalog.planning_catalog(repository(),turn["owner"],project_id):
+                context["enterprise_catalogs"] = enterprise
             for kind in ("part", "assembly", "drawing"):
                 entries = repository().parts(owner, project_id) if kind == "part" else (
                     DocumentStore(repository(), kind).listing(owner, project_id))
@@ -1672,6 +1685,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Content-Disposition": f'attachment; filename="{plan_id}-r{revision}.nc"',
         })
 
+    app.include_router(enterprise_catalog.router(repository, authenticate, calculate))
     app.include_router(drafts.router(repository, authenticate))
     app.include_router(change_branches.router(repository, authenticate, resolve_draft_links, calculate))
     app.include_router(assembly_api.router(repository, authenticate, lambda: app.state.workers, artifact_store,

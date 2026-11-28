@@ -121,21 +121,37 @@ class Repository:
                 (project_id, owner, name),
             ).fetchone()
 
-    def seed_part(self, project_id, owner, name, command, document, measurements):
+    def seed_part(self, project_id, owner, name, command, document, measurements, *, parent=None):
         with self._connect() as connection:
-            inserted = connection.execute(
-                """INSERT INTO projects (id, owner, name, current_revision) VALUES (%s, %s, %s, 1)
-                   ON CONFLICT (id) DO NOTHING RETURNING id, name, current_revision, created_at, is_template, 'owner' AS role""",
-                (project_id, owner, name),
-            ).fetchone()
+            if parent is None:
+                inserted = connection.execute(
+                    """INSERT INTO projects (id, owner, name, current_revision) VALUES (%s, %s, %s, 1)
+                       ON CONFLICT (id) DO NOTHING RETURNING id, name, current_revision, created_at, is_template, 'owner' AS role""",
+                    (project_id, owner, name),
+                ).fetchone()
+            else:
+                root = self._project(connection,owner,parent,lock=True,write=True)
+                if root["parent_project_id"] is not None:
+                    raise CommandConflict("目录零件须直接属于接收工程。")
+                inserted = connection.execute(
+                    """INSERT INTO projects(id,owner,name,parent_project_id,current_revision)
+                       SELECT %s,owner,%s,id,1 FROM projects WHERE id=%s
+                       ON CONFLICT(id) DO NOTHING RETURNING id""",(project_id,name,parent),
+                ).fetchone()
             if inserted is None:
-                return self._project(connection, owner, project_id)
+                existing = self._project(connection, owner, project_id)
+                if parent is not None:
+                    pinned = connection.execute("SELECT document FROM revisions WHERE project_id=%s AND revision=1",
+                                                (project_id,)).fetchone()
+                    if existing["parent_project_id"] != parent or pinned is None or pinned["document"]!=document:
+                        raise CommandConflict("目录件标识已属于不同的源修订。")
+                return existing
             connection.execute(
                 """INSERT INTO revisions (project_id, revision, base_revision, command_id, document, measurements)
                    VALUES (%s, 1, 0, %s, %s, %s)""",
                 (project_id, command, Jsonb(document), Jsonb(measurements)),
             )
-            return inserted
+            return inserted if parent is None else self._project(connection,owner,project_id)
 
     def list_projects(self, owner: str) -> list[dict]:
         with self._connect() as connection:

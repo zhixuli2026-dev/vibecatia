@@ -1404,6 +1404,89 @@ test("E91B real conversation removes the first arm obstruction then separately c
   expect(sight.measurements.reach_studies.reach1.operators.operator2.status).toBe("out_of_reach");
 });
 
+function fixtureCatalogue(){
+  const first={id:"spec1",part_number:"CAB-624",category:"内六角螺钉",shank_mm:6,length_mm:24,head_mm:10,head_height_mm:6,
+    socket_mm:5,socket_depth_mm:3,pitch_mm:1,bore_range_mm:[6.2,6.8],engagement_range_mm:[6,12]};
+  return {name:"机柜紧固件",entries:[first,{...first,id:"spec2",length_mm:36,part_number:"CAB-636"},
+    {...first,id:"spec3",shank_mm:8,bore_range_mm:[8.2,8.8],part_number:"CAB-824"}]};
+}
+async function catalogFrame(request:APIRequestContext){
+  const {project,root}=await seed(request,"E92 机柜安装",{features:[{id:"outline",kind:"sketch",profiles:[{kind:"rectangle",width:40,height:30}],
+    openings:[{kind:"circle",diameter:6.4}]},{id:"plate",kind:"extrude",sketch:"outline",distance:14}],outputs:["plate"]});
+  const assembly=await data(request,root+"/assemblies",{name:"机柜安装装配"});
+  const path=root+"/assemblies/"+assembly.id;
+  await data(request,path+"/revisions",{base_revision:0,command_id:randomUUID(),document:{
+    instances:[{id:"plate",name:"安装板",fixed:true,source:{kind:"part",project_id:project.id,revision:1}}]}});
+  return {project,root,assembly,path};
+}
+
+test("E92 authors a three-size company catalog, measures a real bore, upgrades one occurrence and reads both BOM editions",async({page,request})=>{
+  test.setTimeout(200_000);
+  const {project,root,assembly,path}=await catalogFrame(request);
+  await open(page,project.id,"装配");await label(page,"打开装配").selectOption(assembly.id);
+  await page.locator(".feature-list").getByRole("button",{name:/plate/}).click();
+  const panel=page.getByText("企业紧固件目录",{exact:true});
+  await panel.click();await button(page,"新建企业目录").click();
+  await label(page,"目录名称").fill("机柜紧固件");await label(page,"spec1 件号").fill("CAB-624");
+  await button(page,"增加规格").click();await label(page,"spec2 件号").fill("CAB-636");await label(page,"spec2 杆长 mm").fill("36");
+  await button(page,"增加规格").click();await label(page,"spec3 件号").fill("CAB-824");
+  await label(page,"spec3 杆径 mm").fill("8");await label(page,"spec3 孔径下限 mm").fill("8.2");await label(page,"spec3 孔径上限 mm").fill("8.8");
+  await button(page,"发布目录版次").click();
+  await button(page,"读取选中组件的圆柱孔").click();await button(page,"采用孔段 1 · Ø6.4 × 14 mm").click();
+  await button(page,"匹配安装规格").click();
+  const fits=page.getByRole("region",{name:"适配规格"});
+  await expect(fits.getByRole("button")).toHaveCount(1);await button(page,"插入 CAB-624").click();
+  async function saveAssembly(n:number){
+    await button(page,"保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 "+n,{exact:true})).toBeVisible();
+    return data(request,path+"/revisions/"+n);
+  }
+  const initial=await saveAssembly(2);
+  const oldFastener=initial.document.instances.find((i:{name:string})=>i.name==="CAB-624");
+  const oldBom=initial.measurements.bom.find((i:{part_number:string})=>i.part_number==="CAB-624");
+  expect(oldBom.catalog_origin.edition).toBe(1);expect(oldBom.quantity).toBe(1);
+  await button(page,"编辑下一版目录").click();await label(page,"spec1 件号").fill("CAB-626-B");await label(page,"spec1 杆长 mm").fill("26");
+  await button(page,"发布目录版次").click();await expect(page.getByRole("heading",{name:"机柜紧固件 · 版次 2"})).toBeVisible();
+  expect((await data(request,path+"/revisions/2")).document).toEqual(initial.document);
+  await button(page,"匹配安装规格").click();await button(page,"升级为 CAB-626-B").click();
+  const updated=await saveAssembly(3), component=updated.document.instances.find((i:{id:string})=>i.id===oldFastener.id);
+  expect(component.translation).toEqual(oldFastener.translation);expect(component.rotation).toEqual(oldFastener.rotation);
+  expect(updated.measurements.bom.find((i:{part_number:string})=>i.part_number==="CAB-626-B").catalog_origin.edition).toBe(2);
+  for(const [item,z] of [[oldFastener,30],[component,32]] as const){
+    const rev=await data(request,"/api/projects/"+item.source.project_id+"/revisions/1");
+    expect(rev.measurements.size).toEqual([10,10,z]);expect(rev.document.catalog_origin.part_number).toBe(item.name);
+  }
+  await page.reload();await button(page,"打开列表").click();await label(page,"打开项目").selectOption(project.id);
+  await button(page,"装配").click();await label(page,"打开装配").selectOption(assembly.id);
+  await expect(page.getByRole("cell",{name:/版 2 · 件号 CAB-626-B/})).toBeVisible();
+  const catalog=await data(request,root+"/fastener-catalogs/fasteners/editions/1");
+  expect(catalog.document.entries.map((e:{part_number:string})=>e.part_number)).toEqual(["CAB-624","CAB-636","CAB-824"]);
+});
+
+test("E92B real conversation installs the one matching company screw and upgrades its pinned source on a follow-up",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(350_000);
+  const {project,root,assembly,path}=await catalogFrame(request),library=fixtureCatalogue();
+  const editions=root+"/fastener-catalogs/fasteners/editions";
+  await data(request,editions,{base_edition:0,command_id:randomUUID(),document:library});
+  await open(page,project.id,"装配");await label(page,"打开装配").selectOption(assembly.id);
+  await page.locator(".feature-list").getByRole("button",{name:/plate/}).click();await button(page,"设计对话").click();
+  async function ask(prompt:string,n:number){
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:145_000});return data(request,path+"/revisions/"+n);
+  }
+  const one=await ask("在当前装配使用当前项目的企业目录 fasteners 第 1 版，为安装孔径 6.4 mm、夹持长度 14 mm 选唯一合适的螺钉。将匹配件插入为实例 bolt，在原点，不改安装板，直接保存。",2);
+  const fastener=one.document.instances.find((i:{id:string})=>i.id==="bolt");
+  expect(one.measurements.bom.find((r:{part_number:string})=>r.part_number==="CAB-624").catalog_origin.entry).toBe("spec1");
+  library.entries[0]={...library.entries[0],part_number:"CAB-626-B",length_mm:26};
+  await data(request,editions,{base_edition:1,command_id:randomUUID(),document:library});
+  const two=await ask("现在刚才那个企业目录已经发布第 2 版，把刚装的 bolt 主动升级到这版的同一规格，孔径与夹持长度沿用上轮。保留原实例 ID 和位姿，不要多插一个，直接保存。",3);
+  expect(two.document.instances).toHaveLength(2);
+  const next=two.document.instances.find((i:{id:string})=>i.id==="bolt");
+  expect(next.translation).toEqual(fastener.translation);expect(next.source.project_id).not.toBe(fastener.source.project_id);
+  expect(two.measurements.bom.find((r:{part_number:string})=>r.part_number==="CAB-626-B").catalog_origin.edition).toBe(2);
+});
+
 async function pickShaftRim(page:Page, radius:4|6) {
   const viewport=label(page,"CAD 三维视口");
   await expect(viewport).toHaveAttribute("aria-busy","false");

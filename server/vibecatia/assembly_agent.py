@@ -289,6 +289,10 @@ for missing port, wall or wire details. Use remove_route for explicit removal.
 Use set_reach_study to edit a saved operator reach and line-of-sight study. Use set_instance when asked to
 move an obstructing part. Keep the pinned target, other positions and all unmentioned operator dimensions
 and limits. A saved reach report distinguishes joint limits, arm motion collisions and eye sight occlusion.
+For an enterprise catalog insertion or upgrade use the exact part source supplied in selected_standard_sources.
+For an upgrade set the existing instance with its same ID, translation, rotation and mates, changing its part
+source to the chosen new edition and naming it by the new part number. Leave unrelated instances and their
+previously released source revisions untouched.
 Use set_render_scene to create or update a saved rendering. Copy the entire existing scene, preserving every
 camera, light, material and instance/face binding the user did not request to change. Material, background and
 light colors are hex sRGB strings. Camera and lights are in assembly coordinates. Binding faces are local to

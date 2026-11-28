@@ -262,8 +262,14 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
         elif path is not None:
             output.export(path, format, selectable=instances)
         quantities = work.quantities(quantities)
-        bom = [{"project_id": str(source.project_id), "revision": source.revision,
-                "name": definitions[source][0], "quantity": count} for source, count in quantities.items()]
+        bom = []
+        for source,count in quantities.items():
+            name,original = authored_definitions.get(source,definitions[source])
+            row = {"project_id":str(source.project_id),"revision":source.revision,"name":name,"quantity":count}
+            if origin := getattr(original,"catalog_origin",None):
+                row["catalog_origin"] = origin.model_dump(mode="json")
+                row["part_number"] = origin.part_number
+            bom.append(row)
         def placements_of(solved):
             return {identifier: {"translation": pose.translation.tolist(),
                                  "rotation": pose.rotation.as_euler("xyz", degrees=True, suppress_warnings=True).tolist()}

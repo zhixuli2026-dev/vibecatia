@@ -34,7 +34,9 @@ E89 已验证从空白二维布局放置复用细部、由实例孔驱动空间�
 
 E90 已验证壳体双材质、版本化摄像机和灯光、Linux 产品图像导出及真实对话变更。 [壳体实测](../quality/implementation-status.md#壳体的双材质外观评审)
 
-E91 已验收两种人体尺寸下的阀门维修可达性与视线，能区分臂长、关节限位、首次运动碰撞和视线遮挡。E68–E91 累计 24 组首件通过，E92–E94 共 3 组待验收。 [维修姿态实测](../quality/implementation-status.md#两种臂长下的阀门维修与视线)
+E91 已验收两种人体尺寸下的阀门维修可达性与视线，能区分臂长、关节限位、首次运动碰撞和视线遮挡。 [维修姿态实测](../quality/implementation-status.md#两种臂长下的阀门维修与视线)
+
+E92 已验收企业目录发布、安装孔实测选型、修订固定的原生螺钉和 BOM 主动升级。E68–E92 累计 25 组首件通过，E93–E94 共 2 组待验收。 [紧固件实测](../quality/implementation-status.md#机柜安装板的企业紧固件选型)
 
 本轮从达索公开的 V5 产品目录反查七个领域，核对本地文档模型、内核操作、浏览器入口、对话选区、测试源码及运行中服务的 OpenAPI。P1/P2/P3 在官方目录里是产品层级，本文的“优先”只表示对 VibeCATIA 用户主流程的影响。各版本、配置和选件的命令集合不同，本轮按工程任务对标，未计算整个品牌的功能覆盖率。产品继续独立部署在 Linux 上，全部验收使用自建样件、自有项目包及中性文件。 [V5 产品范围](https://www.3ds.com/products/catia/catia-v5) · [独立产品边界](../decisions/0007-standalone-cad-exchange.md)
 
@@ -91,7 +93,7 @@ E70 已通过无历史板件的孔与矩形盲腔识别。双浏览器完成分�
 | E89 独立二维设计 | 已验收独立布局、参数化孔组与多边形、细部复用、放置尺寸、三维关联基准和修订版 DXF | 任意二维曲线细部、多视图间的投影与约束传播仍须单独验收。 [独立布局](../../server/vibecatia/layout_view.py) · [达索 V5 二维布局](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-2d-layout-for-3d-design-1-lo1_KAyWcJZCSOqMzIeVHGwqcw) |
 | E90 外观评审 | 已验收装配双材质、局部平面绑定、灯光与相机持久化、可复现的 Linux 图像导出 | 贴图、环境反射、阴影和全局光照、动画及复杂材质仍需专项样件。 [图像计算](../../server/vibecatia/appearance.py) · [实时渲染](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/real-time-rendering-2-rtr_ua9zJx-JQzig60EL7LbqPA) |
 | E91 人体工学 | 已验收两组自定义尺寸的单臂限位、连续伸手碰撞、视场与 B-rep 遮挡验证 | 全身多节段姿态、舒适度及力量、动作规划仍需独立工程样件。 [姿态计算](../../server/vibecatia/ergonomics.py) · [原生人体姿态分析范围](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/human-posture-analysis-2-hpa_Zef1pXjOT8qTT4uLdkTgXA) |
-| E92 标准件与企业目录 | 部分。内置 ISO 4762 螺钉和 ISO 7089 垫圈，有单独的特征模板 | 缺可维护的目录分类、系列尺寸和配套选型，以及企业标准件更新对 BOM 的影响检查。 [标准件实现](../../server/vibecatia/standard_parts.py) · [达索装配设计][assembly] |
+| E92 标准件与企业目录 | 已验收带分类和版次的企业内六角紧固件目录、B-rep 实测孔段选型、固化源件与 BOM 升级 | 更多零件族、多级配套件组合、供应商外部目录同步仍需专项验证。 [企业目录](../../server/vibecatia/enterprise_catalog.py) · [达索装配设计][assembly] |
 | E93 供应商交换 | 部分。已有自有项目包、STEP 和冻结交付清单 | 缺按实例和属性选择性发布，仅交付外壳、指定接口及获准标注。 [项目包](../reference/project-package.md) · [Product Data Filtering][df1] |
 | E94 混合模型结构与工程复用 | 部分。特征按顺序保存，多实体可分别输出，有抑制和历史操作 | 缺可命名嵌套几何集、有序几何集及跨集合移动时的依赖预览；复杂曲面工程难以按骨架、主面和修边组织。 [文档模型](../../server/vibecatia/model.py) · [达索 GSD][gsd] |
 

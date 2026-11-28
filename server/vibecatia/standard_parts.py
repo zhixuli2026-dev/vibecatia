@@ -79,8 +79,8 @@ def _washer(size):
     return f"ISO 7089 M{size} 平垫圈", values, features, "washer"
 
 
-def _socket_screw(size, length):
-    diameter, height, flats, depth, pitch = SOCKET_SCREWS[size]
+def _socket_screw(size, length, head=None):
+    diameter, height, flats, depth, pitch = head if head is not None else SOCKET_SCREWS[size]
     values = {"shank_diameter": size, "length": length, "head_diameter": diameter, "head_height": height,
               "socket_width": flats, "socket_depth": depth, "thread_pitch": pitch,
               "top_z": {"expression": "[length] + [head_height]"}}
@@ -103,8 +103,19 @@ def _socket_screw(size, length):
 
 
 def build(selection):
-    name, values, features, output = (_washer(selection.size) if selection.family == "iso7089"
-                                      else _socket_screw(selection.size, selection.length))
+    data = (_washer(selection.size) if selection.family == "iso7089" else _socket_screw(selection.size, selection.length))
+    return _build_part(data)
+
+
+def enterprise_screw(entry, origin):
+    screw = _socket_screw(entry.shank_mm,entry.length_mm,
+                         (entry.head_mm,entry.head_height_mm,entry.socket_mm,entry.socket_depth_mm,entry.pitch_mm))
+    _,document = _build_part(screw)
+    return document.model_copy(update={"catalog_origin":origin})
+
+
+def _build_part(data):
+    name, values, features, output = data
     parameters = {key: {"value": value, "unit": "mm"} if isinstance(value, (int, float)) else value
                   for key, value in values.items()}
     publications = {
@@ -112,7 +123,7 @@ def build(selection):
         "底面": {"kind": "plane", "reference": {"source": output, "side": "-Z"}},
         "顶面": {"kind": "plane", "reference": {"source": output, "side": "+Z"}},
     }
-    if selection.family == "iso4762":
+    if output == "screw":
         publications["座面中心"] = {"kind": "point", "position": [0, 0, _parameter("length")]}
     return name, model.Document.model_validate({
         "parameters": parameters, "features": features, "outputs": [output], "publications": publications,
