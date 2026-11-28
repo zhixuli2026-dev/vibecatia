@@ -1,8 +1,10 @@
-# 线弹性静力分析
+# 结构分析运行
 
 一次运行锁定零件修订、单实体输出、材料、网格尺寸、位移约束和施加载荷。服务端在 Linux 上将精确实体通过 STEP 送入 Gmsh，再使用二次四面体与 CalculiX 执行小变形静力计算。材料为各向同性线弹性，单位为 mm、N、MPa，密度使用 kg/m³。分析面支持唯一全局轴向外侧平面或由选中实体解析的原生平面，包括倾斜平面。 [Gmsh 网格与数据格式](https://gmsh.info/doc/texinfo/) · [CalculiX 悬臂梁示例](https://web.mit.edu/calculix_v2.7/CalculiX/ccx_2.7/doc/ccx/node7.html)
 
 ## 任务接口
+
+同一组接口也可运行矩形薄梁的壳模态与稳态谐响应。静力输入继续沿用原格式。 [壳动力学输入和结果](#矩形薄梁壳动力学)
 
 以下请求以 `/api/projects/{project_id}/analysis-runs` 为公共路径。
 
@@ -63,3 +65,11 @@ E59E 对照件用独立生成的结构化八节点六面体、单独编写的 Ca
 工作台通过 `POST /api/projects/{project_id}/document-export-jobs` 提交。`delivery.kind` 为 `sheet-forming`，`format` 为 `zip`，`document_id` 为毛坯项目，`revision` 为源修订。结果包包含 `forming.json` 与 `blank.dxf`。JSON 保留落模和卸载轮廓、厚度分布、最大冲头反力、最薄点和超限位置。DXF 用 mm 记录闭合毛坯轮廓、轧向箭头、塑性应变比和已输入的成形极限数据。超限是按输入极限曲线判定的风险位置。试件失效后的断裂传播超出当前材料模型范围。
 
 E61B 采用独立生成的八节点六面体成形输入，并用单独的三维弹性释放程序回读末步应力。浏览器分别验证 0°、3 mm 和 90°、1.8 mm 两套轧向与冲头行程，比较回弹、最薄点和超限位置。回弹与最薄厚度的绝对偏差上限分别为 0.03 mm 和 0.008 mm。参考计算由 `tests/sheet_forming_reference.py` 生成。 [板材验收](../quality/product-e2e-requirements.md)
+
+## 矩形薄梁壳动力学
+
+在 `analysis` 中指定 `kind: "shell_frequency"`、零件修订、实体输出、固定端面 `root` 和板面 `skin`。两个面支持方向名或原生实体平面引用。内核检查整件六面、八个角点、正交性及体积，在两层板面之间建立中面。当前算例限于等截面矩形悬臂，宽度不超过跨度的一半，厚度不超过宽度的三分之一。开孔、局部补强、接触和多支承需其他离散方法。
+
+`mesh_size_mm` 控制二次八节点 S8R 单元边长。材料使用 MPa 和 kg/m³。夹紧整条根边的六个自由度，CalculiX 输出质量归一化特征向量。自由端的法向合力 `force_n` 按二次边形函数分布，输出为同一端边的加权法向位移。用保留的 `modes` 阶做复数模态叠加，各阶使用相同的临界阻尼比 `damping_ratio`。回应包括 `start_hz` 到 `end_hz` 的均匀采样，并额外计算范围内固有频率及相应单自由度理论共振频率。超过最高保留模态的扫频范围会返回诊断。 [CalculiX 求解器手册](https://www.dhondt.de/ccx_2.22.pdf)
+
+完整 JSON 包括输入、网格、每阶振型向量、频率响应的实部、虚部、幅值和相位，及原样可重跑的 `deck`。单元连接和端边节点使用从 1 开始的求解器编号。摘要保存求解器二进制摘要、输入卡 SHA-256 和前两阶法向弯曲频率的 Euler–Bernoulli 梁解对照。更改网格、阻尼或源零件后新建运行，历史文件继续绑定当时的源修订。 [独立数值对照](../../tests/test_shell_dynamics.py)

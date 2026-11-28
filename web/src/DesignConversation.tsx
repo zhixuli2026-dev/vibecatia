@@ -18,6 +18,7 @@ import { mechanismLabels } from "./MechanismClosure";
 import type { MechanismReport } from "./MechanismClosure";
 import { ServicePathReport, type ServiceReport } from "./ServicePathPanel";
 import { Viewport } from "./Viewport";
+import { ShellRunCard } from "./ShellResponse";
 
 const endpoint = "/design/threads";
 const activeThread = "vibecatia-design-thread";
@@ -51,7 +52,8 @@ export type DesignDestination = { kind: "part" | "assembly" | "drawing"; id: str
 export type AssemblyHandoff = { projectId: string; destination: DesignDestination & { kind: "assembly" }; revision: number; path?: string };
 type Candidate = { id: string; label: string; measurements: Measured; destination?: DesignDestination };
 type Result = {
-  message: string; action?: "change" | "inspect" | "clarify" | "compare" | "deliver" | "release"; base_revision?: number;
+  message: string; action?: "change" | "inspect" | "clarify" | "compare" | "deliver" | "release" | "analyze"; base_revision?: number;
+  analysis_run?:string;
   diagnostic?: string | { feature?: string; message?: string }; measurements?: Measured; formats?: string[];
   candidates?: Candidate[]; group?: string;
   commit?: { revision?: number; candidate: string; destination?: DesignDestination;
@@ -664,6 +666,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
             </div>}
             <div className="conversation-response">
               {result?.message ? <p>{result.message}</p> : <p role="status">{states[turn.state]}</p>}
+              {result?.analysis_run && result.destination && <ShellRunCard api={api} part={result.destination.id} runId={result.analysis_run} active={active}/>}
               {result && turn.state === "cancelled" && <p role="status">已舍弃方案</p>}
               {!!result?.diagnostic && <p className="error">{typeof result.diagnostic === "string" ? result.diagnostic :
                 [result.diagnostic.feature, result.diagnostic.message].filter(Boolean).join(" · ")}</p>}

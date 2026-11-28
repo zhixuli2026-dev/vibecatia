@@ -12,6 +12,7 @@ import httpx
 from pydantic import Field, FiniteFloat, StringConstraints, ValidationError, field_validator, model_validator
 
 from . import inspection_model, knowledge, model
+from .analysis_model import ShellDynamics
 from .parameters import Expression, referenced_names, report
 from .standard_parts import Selection as StandardPartSelection
 
@@ -188,7 +189,7 @@ class ReleaseSelection(model.Record):
 
 
 class Plan(model.Record):
-    action: Literal["change", "inspect", "clarify", "compare", "deliver", "delegate", "release"]
+    action: Literal["change", "inspect", "clarify", "compare", "deliver", "delegate", "release", "analyze"]
     message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     commands: list[Action] = Field(default_factory=list)
     inspections: Annotated[list[inspection_model.GeometryMeasurement], Field(max_length=12, exclude_if=lambda value: not value)] = Field(default_factory=list)
@@ -199,6 +200,7 @@ class Plan(model.Record):
     target: DocumentTarget | None = Field(default=None, exclude_if=lambda value: value is None)
     targets: Annotated[list[DocumentTarget], Field(max_length=8, exclude_if=lambda value: not value)] = Field(default_factory=list)
     release: ReleaseSelection | None = Field(default=None, exclude_if=lambda value: value is None)
+    shell_study: ShellDynamics | None = Field(default=None, exclude_if=lambda value: value is None)
     basis: Annotated[list[DesignBasis], Field(max_length=8, exclude_if=lambda value: not value)] = Field(default_factory=list)
     expected_size_mm: Envelope | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -218,6 +220,10 @@ class Plan(model.Record):
 
     @model_validator(mode="after")
     def separate_alternatives(self):
+        if (self.action == "analyze") != (self.shell_study is not None):
+            raise ValueError("A shell solve requires one explicit shell_study")
+        if self.shell_study and (self.commands or self.inspections or self.surface_checks):
+            raise ValueError("Save the source geometry before solving a shell study")
         if self.action == "compare":
             labels = {option.label for option in self.alternatives}
             if (len(labels) != len(self.alternatives) or len(labels) < 2 or self.commands
@@ -697,6 +703,12 @@ ordinary edits to the currently focused part, use action change directly. Ask fo
 document targets still match the request. Do not delegate when the conversation data omits the catalog.
 For the first project in an empty design conversation, a request to create a named part or shape uses action
 change and native commands. Delegate only for a distinct child document or grouped design inside a project.
+Use action analyze with shell_study for an explicitly requested modal or harmonic-response solve of a saved
+rectangular cantilever. Set kind shell_frequency and copy the actual focused part revision and output body.
+The root is the fixed end face, skin the perpendicular broad face. Respect exact selected planar references.
+Carry forward the previous analysis_run.analysis when asked to change e.g. damping, mesh size or sweep only.
+Use material in MPa, kg/m³ and Poisson's ratio, damping_ratio as a fraction, normal force in N and range in Hz.
+Ask for missing material or boundary conditions when unresolved; never state numerical results from a proposed solve.
 Never return action delegate with no target or targets.
 When the user explicitly states an overall finished X, Y and Z envelope for a solid part, include
 expected_size_mm in the matching part target or in the single change plan. Copy the three finished

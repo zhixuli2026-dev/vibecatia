@@ -20,7 +20,7 @@ ATTEMPT_KEY = re.compile(rf"projects/({GUID})/(exports|preview|analysis)/({GUID}
 def expected_name(row):
     if row["format"] == "preview":
         return "preview", "sheet.json" if row["task_input"]["kind"] == "drawing" else "preview.glb"
-    if row["format"] == "static":
+    if row["format"] in ("static", "shell_frequency"):
         return "analysis", "result.json"
     if row["format"] == "document_export":
         return "exports", document_filename(row["task_input"])

@@ -1051,6 +1051,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             entry = {"prompt": item["prompt"], "selection": item["context"], "state": item["state"],
                      "assistant": result.get("message"), "document": result.get("destination"),
                      "confirmed_revision": (result.get("commit") or {}).get("revision")}
+            if run_id := result.get("analysis_run"):
+                run = analysis_api.public_run(repository().export_job(turn["owner"], UUID(result["destination"]["id"]),
+                                                                      UUID(run_id), analysis=True))
+                entry["analysis_run"] = {k: run[k] for k in ("analysis", "status", "error")}
+                if summary := run["measurements"]:
+                    entry["analysis_run"].update({k: summary[k] for k in ("modes", "resonances", "deck_sha256")})
             if motion:
                 entry["checked_revision"] = result.get("base_revision")
                 keys = ("axis", "unit", "moving_path", "obstacle_path", "first_collision", "minimum")
@@ -1194,6 +1200,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         basis = [item.model_dump(mode="json") for item in initial.basis]
         if initial.action == "clarify":
             return {"action": "clarify", "message": initial.message, "basis": basis}
+        if initial.shell_study:
+            if not context.get("focused_part") or not revision or initial.shell_study.part_revision != revision:
+                return {"action":"clarify","message":"请选定要分析的已保存零件修订。"}
+            settings = task_config()
+            identifier = uuid5(turn["id"], "shell_frequency")
+            with store.active_lease(turn):
+                try:
+                    job = repository().export_job(owner, focused["id"], identifier, analysis=True)
+                except MissingExport:
+                    request = analysis_api.NewRun(command_id=identifier, name=turn["prompt"][:100], analysis=initial.shell_study)
+                    job = analysis_api.create_run(repository(), owner, focused["id"], request, identifier)
+            asyncio.run(dispatch(settings,job))
+            return {"action":"analyze","message":"已提交薄梁壳模态与扫频计算。","analysis_run":str(job["id"]),
+                    "base_revision":revision,"basis":basis,
+                    "destination":{"kind":"part","id":str(focused["id"]),"name":focused["name"]}}
         if project_id is None and initial.action in ("inspect", "deliver", "release"):
             return {"action": "clarify", "message": "请先打开已有项目或生成可检查的几何。"}
         if project_id is None:

@@ -452,7 +452,8 @@ class Repository:
     def _export_job(self, connection, owner, project_id, job_id, analysis):
         self._project(connection, owner, project_id)
         row = connection.execute(
-            "SELECT * FROM export_jobs WHERE project_id = %s AND id = %s AND format <> 'preview' AND (format = 'static') = %s",
+            """SELECT * FROM export_jobs WHERE project_id = %s AND id = %s AND format <> 'preview'
+               AND (format IN ('static', 'shell_frequency')) = %s""",
             (project_id, job_id, analysis),
         ).fetchone()
         if row is None:
@@ -463,7 +464,7 @@ class Repository:
         with self._connect() as connection:
             self._project(connection, owner, project_id)
             return connection.execute(
-                """SELECT * FROM export_jobs WHERE project_id = %s AND format <> 'preview' AND (format = 'static') = %s
+                """SELECT * FROM export_jobs WHERE project_id = %s AND format <> 'preview' AND (format IN ('static', 'shell_frequency')) = %s
                    ORDER BY created_at DESC, id DESC""",
                 (project_id, analysis),
             ).fetchall()

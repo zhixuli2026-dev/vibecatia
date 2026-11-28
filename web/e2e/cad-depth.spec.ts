@@ -37,6 +37,29 @@ async function open(page: Page, id: string, workspace: string) {
   if (workspace !== "零件") await button(page, workspace).click();
 }
 
+test("E87B real conversation solves the selected beam and changes only damping on a follow-up",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const {project,root}=await seed(request,"E87 对话薄梁",plate(120,16,2));
+  await open(page,project.id,"零件");
+  await page.locator(".feature-list").getByText("solid",{exact:true}).click();
+  await button(page,"设计对话").click();
+  async function ask(prompt:string){
+    await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    const turn=designTurns(page).last();
+    await expect(turn).toContainText(prompt);
+    await expect(turn.getByRole("region",{name:"对话壳动力学报告"})).toContainText("求解完成",{timeout:125_000});
+    const runs=await data(request,root+"/analysis-runs");
+    return data(request,root+"/analysis-runs/"+runs[0].id+"/result");
+  }
+  const first=await ask("请对当前零件的 solid 薄梁做壳模态和扫频求解。固定 -X 端面，取 +Z 板面，材料弹性模量 70000 MPa、泊松比 0.3、密度 2700 kg/m³。网格 7 mm，法向合力 1 N，模态阻尼比 0.02，2 到 850 Hz，160 个采样点，保留 8 阶。");
+  const second=await ask("把刚才那次计算的阻尼比改成 0.04，其余输入原样再算一次。");
+  expect(second.input.analysis).toEqual({...first.input.analysis,damping_ratio:.04});
+  expect(second.deck).toBe(first.deck);
+  expect(second.measurements.resonances[0].amplitude_mm/first.measurements.resonances[0].amplitude_mm).toBeCloseTo(.5,2);
+  expect((await data(request,root)).current_revision).toBe(1);
+});
+
 for (const shape of ["slot", "ellipse"] as const) {
   test(`E68 ${shape} builds an inclined profile, dimensions it and preserves its analytic size after editing`, async ({ page, request }) => {
     const stock = plate(10, 10, 2);

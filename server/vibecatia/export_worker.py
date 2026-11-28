@@ -33,7 +33,8 @@ async def reconcile(ctx):
 
 
 async def _generate(repository, job_id, attempt_id, source, destination, format, deadline=GEOMETRY_DEADLINE):
-    module = {"static": "analysis_process", "preview": "preview_process", "document_export": "preview_process"}.get(format, "export_process")
+    module = {"static": "analysis_process", "shell_frequency": "analysis_process",
+              "preview": "preview_process", "document_export": "preview_process"}.get(format, "export_process")
     arguments = ["-m", "vibecatia." + module, str(source), str(destination)]
     if module == "export_process":
         arguments.append(format)
@@ -133,7 +134,7 @@ async def export_revision(ctx, identifier):
     if claimed is None:
         return
     format = claimed["format"]
-    analysis = format == "static"
+    analysis = format in ("static", "shell_frequency")
     preview = format == "preview"
     delivery = format == "document_export"
     engineering_label = {"contact-fe": "有限形变接触", "sheet-forming": "板材成形"}.get(
@@ -173,7 +174,7 @@ async def export_revision(ctx, identifier):
             if not completed or not report_path.is_file():
                 await asyncio.to_thread(
                     repository.finish_export, job_id, attempt_id, "failed",
-                    error=f"{engineering_label}求解进程失败。" if engineering_label else "静力求解进程失败。" if analysis
+                    error=f"{engineering_label}求解进程失败。" if engineering_label else "结构求解进程失败。" if analysis
                           else "CAD 预览进程失败。" if preview else "CAD export failed."
                 )
                 return
@@ -200,7 +201,7 @@ async def export_revision(ctx, identifier):
     except TimeoutError:
         await asyncio.to_thread(
             repository.finish_export, job_id, attempt_id, "failed",
-            error=f"{engineering_label}求解超时。" if engineering_label else "静力求解超时。" if analysis
+            error=f"{engineering_label}求解超时。" if engineering_label else "结构求解超时。" if analysis
                   else "CAD 预览超时。" if preview else "CAD export timed out."
         )
     except Exception as error:

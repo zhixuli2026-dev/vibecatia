@@ -4,18 +4,22 @@ import json
 import sys
 from pathlib import Path
 
-from .analysis_model import StaticAnalysis
+from .analysis_model import ShellDynamics, StaticAnalysis
 from .artifacts import source_paths
 from .model import Document
 
 
 def main():
-    from .static_analysis import evaluate
-
     source, destination = map(Path, sys.argv[1:])
     request = json.loads(source.read_bytes())
     document = Document.model_validate(request["document"])
-    spec = StaticAnalysis.model_validate(request["analysis"]["analysis"])
+    definition = request["analysis"]["analysis"]
+    if definition.get("kind") == "shell_frequency":
+        from .shell_dynamics import evaluate
+        spec = ShellDynamics.model_validate(definition)
+    else:
+        from .static_analysis import evaluate
+        spec = StaticAnalysis.model_validate(definition)
     result = evaluate(spec, document, source_paths(source.parent, document.assets()), temporary_root=source.parent)
     result["input"] = request["analysis"]
     destination.write_text(json.dumps(result, allow_nan=False, separators=(",", ":")), encoding="utf-8")

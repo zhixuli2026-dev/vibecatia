@@ -84,3 +84,5 @@ python -m vibecatia.backup restore /srv/backups/vibecatia/2026-11-27
 | 数据与权限 | 账号只能访问其有权限的项目、任务和导出产物。备份需通过实际恢复后的项目打开与导出验证 |
 
 功能用例见 [产品设计](../product-design.md#功能验收)，浏览器操作见 [工作台交互设计](../ux/workbench.md)。开发机和部署主机的定时清理边界见 [Docker 定时维护](infrastructure-reuse.md#本地-docker-定时维护)。
+
+迁移 `0028_shell_frequency` 允许在原有分析队列提交壳频率任务。升级 API 和 worker 后，两种结构分析共用现有的租约、队列与 S3 项目前缀。已保存静力运行沿用原输入格式。 [壳分析接口](../reference/static-analysis.md#矩形薄梁壳动力学)

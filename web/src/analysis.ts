@@ -31,11 +31,21 @@ export type AnalysisMeasurements = {
 export type AnalysisRun = {
   id: string;
   name: string;
-  analysis: StaticInput;
+  analysis: StaticInput | ShellInput;
   status: ExportJob["status"];
   error: string | null;
-  measurements: AnalysisMeasurements | null;
+  measurements: AnalysisMeasurements | ShellMeasurements | null;
 };
+export type ShellInput = Pick<StaticInput, "body"|"part_revision"|"material"|"mesh_size_mm"> & {
+  kind:"shell_frequency"; root:AnalysisFace; skin:AnalysisFace; damping_ratio:number; force_n:number;
+  start_hz:number; end_hz:number; samples:number; modes:number;
+};
+export type FrequencyPoint = {hz:number; real_mm:number; imag_mm:number; amplitude_mm:number; phase_deg:number};
+export type ShellMeasurements = {kind:"shell_frequency"; nodes:number; elements:number; span_mm:number;
+  width_mm:number; thickness_mm:number; deck_sha256:string; flexural_modes:number[]; beam_reference_hz:number[];
+  modes:{number:number; frequency_hz:number; flexural:boolean}[]; resonances:FrequencyPoint[]};
+export type ShellResult = {input:{analysis:ShellInput};measurements:ShellMeasurements;deck:string;
+  mesh:{positions:Point3[];elements:number[][]}; mode_displacements:Point3[][]; sweep:FrequencyPoint[]};
 export type SurfaceField = {
   positions: Point3[];
   displacements: Point3[];
