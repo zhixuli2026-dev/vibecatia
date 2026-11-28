@@ -102,6 +102,27 @@ def test_selected_hole_edit_preserves_current_thickness_and_locations():
         check_selected_hole_constraints(draft, Document.model_validate(document), "mounting_holes", prompt)
 
 
+def test_edit_retains_requested_visible_curves_and_output_order_from_current_draft():
+    from vibecatia.agent import check_requested_outputs
+
+    source = plate()
+    source["features"].extend({"id": name, "kind": "curve", "points": [[0,0,0],[0,y,0]]}
+                              for y, name in enumerate(("straight", "bowed", "spare"), start=1))
+    source["outputs"].extend(["straight", "bowed"])
+    draft = Draft.model_validate(source)
+    before = Document.model_validate(source)
+    for prompt in ("只把脊线换成 bowed，保留每段边、连续性和已有输出。",
+                   "保留并显示原有曲线和生成的曲面。", "Keep all existing outputs."):
+        for outputs in (["mounting_holes", "bowed"], ["mounting_holes", "bowed", "straight"]):
+            with pytest.raises(InvalidPlan, match="可见几何"):
+                check_requested_outputs(draft, before.model_copy(update={"outputs": outputs}), prompt)
+        check_requested_outputs(draft, before.model_copy(update={"outputs": [*draft.outputs,"spare"]}), prompt)
+    hidden = before.model_copy(update={"outputs": ["mounting_holes", "bowed"]})
+    for prompt in ("保留已有输出，但隐藏 straight。", "这次不用保留原有曲线。", "不保留已有输出。", "Only show bowed and mounting_holes."):
+        check_requested_outputs(draft, hidden, prompt)
+    check_requested_outputs(draft, before.model_copy(update={"outputs":["straight","bowed"]}), "保留原有曲线。")
+
+
 def test_removed_output_rejects_the_candidate():
     plan = Plan.model_validate({
         "action": "change", "message": "删除一个特征",

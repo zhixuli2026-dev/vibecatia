@@ -621,6 +621,8 @@ test("E74AA real dialogue keeps both segmented rails when changing the common gu
   const first=await ask("新建名为 skin 的直纹桥接面。第一侧按 left1、left2 组成边链，第二侧按 right1、right2 组成边链，各段 G0。用独立曲线 straight 作共同脊线，在脊线法平面内配对，保留并显示原有曲线和生成的曲面。",2);
   const feature=first.document.features.at(-1);
   expect(feature).toMatchObject({id:"skin",first:{source:"left1"},first_chain:[{source:"left2"}],second:{source:"right1"},second_chain:[{source:"right2"}],spine:{use:"curve",source:"straight"}});
+  expect(first.document.outputs).toContain("skin");
+  expect(first.document.outputs.filter((id:string)=>id!=="skin")).toEqual(["left1","left2","right1","right2","straight","bowed"]);
   checkPanelSpine(first.measurements.coupled_blends.skin,true);
   const next=await ask("沿用刚才的分段桥接，只把共同脊线改成 bowed。保留每段边、连续性和已有输出。",3);
   expect(next.document.features.at(-1)).toEqual({...feature,spine:{use:"curve",source:"bowed"}});

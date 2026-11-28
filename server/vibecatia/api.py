@@ -791,6 +791,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             candidate = agent.apply_plan(draft, plan, reports)
         if candidate is not None:
             if request is not None:
+                agent.check_requested_outputs(draft, candidate, request.prompt)
                 agent.check_selected_hole_constraints(draft, candidate, request.selected_feature, request.prompt)
             candidate = resolve_draft_links(owner, project_id, candidate)
             report = measured(candidate)

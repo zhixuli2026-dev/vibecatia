@@ -682,6 +682,30 @@ def check_selected_hole_constraints(draft: Draft, updated: model.Document, selec
             raise InvalidPlan("本轮要求保持板厚。请使用当前草稿中的厚度，旧消息中的初始尺寸不用于覆盖手工修订。")
 
 
+def check_requested_outputs(draft: Draft, updated: model.Document, prompt: str) -> None:
+    """Catch lost visible geometry when a design edit explicitly retains existing outputs."""
+    if not draft.outputs or draft.outputs == updated.outputs:
+        return
+    # A selective change to visibility needs the planner to interpret the named exceptions.
+    if search(r"隐藏|不再显示|移除|排除|除了|只显示|仅显示|只保留|仅保留|(?:曲线|输出)(?:中的|之一)|(?:不|别|不用|无需|无须|不要|不必|不再)(?:全部|都|再)?保留|"
+              r"\b(?:hide|except|exclude|remove|drop|without|unless)\b|\b(?:do not|don't)\s+(?:keep|retain|preserve)", prompt, IGNORECASE):
+        return
+    targets = findall(r"(?:保留|保持|沿用)[^。！？；，,;\n]{0,40}?(?:已有|现有|原有|当前|原来|之前|原先)(?:的)?(输出|可见曲线|曲线)"
+                      r"|(?:保持|保留)(?:全部|所有)?(输出)(?:不变|原样)"
+                      r"|\b(?:keep|retain|preserve)\s+(?:(?:all|the|current|existing|original|visible)\s+)+(outputs|curves)\b",
+                      prompt, IGNORECASE)
+    kinds = {label.casefold() for match in targets for label in match if label}
+    if not kinds:
+        return
+    required = draft.outputs
+    if not kinds.intersection({"输出", "outputs"}):
+        curves = {f.id for f in draft.features if isinstance(f, model.CURVE_FEATURES)}
+        required = [identifier for identifier in required if identifier in curves]
+    visible = set(required)
+    if [identifier for identifier in updated.outputs if identifier in visible] != required:
+        raise InvalidPlan("本轮要求保留当前可见几何。请按原顺序保留这些输出，可另加本轮要求的新输出：" + "、".join(required))
+
+
 def _check_effect(draft: Draft, updated: model.Document, construction_roots):
     by_id = {feature.id: feature for feature in updated.features}
     suppressed = set(updated.suppressed)
@@ -1232,6 +1256,8 @@ When the user asks to compare two or three candidate dimensions or designs, use 
 alternative's label, one or more commands and any requested inspections in alternatives. Evaluate each against the
 same draft independently. Omit top-level commands and inspections. Use only alternatives given or authorized by the user.
 For a change, provide a compact list of edits, preserving unrelated features and parameters.
+For an in-place edit keep draft.outputs in order. Omit set_outputs when visibility is unchanged. If asked to
+keep existing curves or outputs visible while adding a feature, retain the requested existing IDs and add the new output.
 When conversation.focused_part is present, use the request for that part and its stated dimensions, orientation
 and feature positions. Earlier assembly discussion provides context for references. A travel requirement belongs
 to the assembly unless it explicitly drives a dimension or feature in the focused part.
