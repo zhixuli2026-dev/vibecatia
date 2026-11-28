@@ -586,7 +586,11 @@ class ModelService:
 
 def _validation_message(error: ValidationError) -> str:
     items = error.errors(include_input=False, include_url=False, include_context=False)
-    return "; ".join(f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}" for issue in items[:5])
+    detail = "; ".join(f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}" for issue in items[:5])
+    if any("inspections" in issue["loc"] and "reference" in issue["loc"] for issue in items):
+        detail += ("。长度、角度等 inspections 需要具体几何引用。检查接缝 G0/G1/G2/G3 时使用 "
+                   "surface_checks，first 和 second 直接填两个曲面特征编号。")
+    return detail
 
 
 def check_group_part_finishes(plan: Plan, context: dict) -> None:
@@ -1082,7 +1086,10 @@ Delegate general mechanisms with closure joints and follower limits to the assem
 Delegate slider impact, contact with thermal response, and contact reruns to the assembly specialist for the saved
 assembly. Use the current assembly context or the assembly document from the previous contact result.
 Use surface_checks for exact continuity between two existing or proposed surface feature IDs, e.g.
-{"first":"inner_panel","second":"outer_panel"}. The kernel computes G0/G1, angle, and boundary gap.
+{"first":"inner_panel","second":"outer_panel"}. For a bridge between two supports with measured G2 continuity
+use two surface_checks, one for each support against the bridge, both with the requested curvature_tolerance.
+Leave inspections empty unless a separate length, angle, area or other dimensional measurement is requested.
+The kernel computes G0/G1, angle, and boundary gap.
 For a G2 check include curvature_tolerance in inverse millimeters. For G3 include both curvature_tolerance
 and curvature_gradient_tolerance in inverse square millimeters. Use "continuity":"g3" on each requested
 surface_blend boundary and verify both supports with surface_checks. Surface filling supports up to G2.

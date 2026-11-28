@@ -36,6 +36,17 @@ def test_planner_retries_a_broken_connection_once_with_the_same_input(monkeypatc
     assert "json" in payload["messages"][0]["content"].casefold()
 
 
+def test_bridge_probe_error_explains_how_to_correct_the_plans_inspection(monkeypatch):
+    face = {"kind":"face","reference":{"source":"leftsheet"}}
+    invalid = {"action":"inspect", "message":"检查两个支撑", "inspections":[{"kind":"angle","first":face,"second":face}]}
+    def respond(_request):
+        return httpx.Response(200, json={"choices":[{"message":{"content":json.dumps(invalid)}}]})
+    client = httpx.Client
+    monkeypatch.setattr(httpx,"Client",lambda **options: client(transport=httpx.MockTransport(respond),**options))
+    with pytest.raises(InvalidPlan, match="surface_checks"):
+        ModelService("https://model.test","fixture").complete("plan", Plan, {})
+
+
 @pytest.mark.parametrize("action", ["angle", "distance", "other"])
 def test_measure_pair_uses_saved_references_and_leaves_compound_requests_to_full_planner(monkeypatch, action):
     picks = [{"kind": "face", "reference": {"source": "plate", "normal": [0.6, 0, 0.8],
