@@ -674,6 +674,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     plan = service.generate(draft, request.prompt, request.selected_feature, correction, clarification,
                                             selected_face=request.selected_face, selected_edge=request.selected_edge,
                                             part_only=True, **extra)
+                if context and context.get("group_part_request"):
+                    agent.check_group_part_finishes(plan, context)
                 if plan.action == "compare":
                     candidates = []
                     for option in plan.alternatives:
@@ -1033,6 +1035,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             planning_context["focused_part"] = {"id": str(row["id"]), "name": row["name"], "revision": row["current_revision"]}
             if target.expected_size_mm:
                 planning_context["expected_size_mm"] = target.expected_size_mm
+                if coordinated and not target.id:
+                    planning_context["group_part_request"] = turn["prompt"]
             selected = reference["selections"] if reference else []
             proposal = plan_part(row["id"], NewProposal(base_revision=row["current_revision"], prompt=target.instruction,
                                  selected_feature=next((r["source"] for r in selected if r["kind"] == "feature"), None),

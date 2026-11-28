@@ -4,7 +4,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from re import IGNORECASE, findall, search
+from re import IGNORECASE, findall, search, sub
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -526,6 +526,13 @@ class ModelService:
             if intent.intent == "clarify":
                 return Plan(action="clarify", message=intent.message)
         instructions, schema = (PART_INSTRUCTIONS, PartPlan) if part_only else (INSTRUCTIONS, Plan)
+        if context.get("group_part_request"):
+            instructions += (
+                "\nconversation.group_part_request is the user's original specification for the group. "
+                "Use the focused part name to identify its requirements. When the delegated work instruction "
+                "suggests an optional detail absent from the user's specification, omit that detail. "
+                "Machining operations and edge finishing change the delivered geometry."
+            )
         plan = self.complete(instructions, schema, user_input)
         if context.get("focused_part") and len(context.get("references", [])) <= 1:
             from .developable_intent import cutting_output_plan
@@ -577,6 +584,37 @@ class ModelService:
 def _validation_message(error: ValidationError) -> str:
     items = error.errors(include_input=False, include_url=False, include_context=False)
     return "; ".join(f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}" for issue in items[:5])
+
+
+def check_group_part_finishes(plan: Plan, context: dict) -> None:
+    """A delegated dimensioned part must retain the user's edge-finish requirements."""
+    plans = plan.alternatives if plan.action == "compare" else (plan,)
+    finishes = {
+        command.feature.kind
+        for option in plans for command in option.commands
+        if isinstance(command, AddFeature) and isinstance(command.feature, model.EdgeTreatment)
+    }
+    if not finishes:
+        return
+    original = context["group_part_request"]
+    messages = [original, *(t.get("prompt", "") for t in reversed(context.get("history", [])))]
+    discretion = r"自行(?:设计|决定|处理)|自由设计|酌情设计|use your judg(?:e)?ment|at your discretion"
+    requested = {
+        "chamfer": r"倒角|倒棱|去毛刺|chamfer|deburr|break (?:the )?edges?",
+        "fillet": r"圆角|倒圆|圆滑过渡|fillet|round(?:ed|ing)? (?:the )?(?:edges?|corners?)",
+    }
+    for kind in sorted(finishes):
+        finish = "(?:" + requested[kind] + ")"
+        excluded = r"(?:不要|不得|无须|无需|不用|不做|不加|禁止|取消|不需要|\bno\b|without|omit|skip|do not)[^。；，,;.]{0,14}?" + finish
+        for text in messages:
+            if search(finish, text, IGNORECASE):
+                if search(finish, sub(excluded, "", text, flags=IGNORECASE), IGNORECASE):
+                    break
+                raise InvalidPlan(f"请遵守原始零件要求，省略 {kind}。")
+            if search(discretion, text, IGNORECASE):
+                break
+        else:
+            raise InvalidPlan(f"原始零件要求没有指定 {kind}。请保留指定的轮廓和孔，省略分派说明自行添加的边缘加工。")
 
 
 def bind_picked_hole_support(plan: Plan, face: model.PlanarFaceReference | None, prompt: str) -> Plan:
@@ -1338,6 +1376,8 @@ conversation catalog. Include each document's dimensions, units, geometric detai
 own instruction. For an explicitly stated finished X/Y/Z envelope include expected_size_mm for that part.
 Carry any requested common units, origin, extrusion direction or shape conventions into each applicable instruction.
 Keep assembly travel and motion studies out of part instructions unless the user links them to specific part geometry.
+Do not add optional deburring, chamfers, fillets, mounting details or process operations to a dimensioned
+part's work instruction unless requested by the user. Refer to the original specification for every added detail.
 Do not generate features or assembly commands in this response. The separate document planners do that.
 If a downstream document needs a source that is not saved, plan the upstream documents first and explain
 the stages. Use clarify only for engineering information that is required and still unavailable.

@@ -152,6 +152,22 @@ def test_explicit_construction_surface_can_be_saved_outside_visible_outputs():
     assert "cutter" not in model.outputs
 
 
+def test_delegated_part_cannot_add_an_unrequested_edge_finish_to_a_dimensioned_base():
+    from vibecatia.agent import check_group_part_finishes
+
+    plan = Plan.model_validate({"action": "change", "message": "加工底座", "commands": [
+        {"kind": "add_feature", "feature": {"kind": "chamfer", "id": "deburr", "body": "mounting_holes",
+         "size": 0.5, "parallel_to": "Z"}}]})
+    context = {"group_part_request": "安装底座 160×100×10 mm，四个通孔。另建导轨和滑台。"}
+    with pytest.raises(InvalidPlan, match="原始零件要求"):
+        check_group_part_finishes(plan, context)
+    check_group_part_finishes(plan, {**context, "group_part_request": context["group_part_request"] + "底座竖棱做 0.5 mm 倒角。"})
+    history = [{"prompt": "底座外侧有 0.5 mm 倒角。"}]
+    check_group_part_finishes(plan, {**context, "history": history})
+    with pytest.raises(InvalidPlan, match="原始零件要求"):
+        check_group_part_finishes(plan, {"group_part_request":"新底座不要倒角。", "history":history})
+
+
 def test_drilling_on_the_picked_finished_face_keeps_its_exact_support_reference():
     from vibecatia.agent import bind_picked_hole_support
     from vibecatia.model import PlanarFaceReference
