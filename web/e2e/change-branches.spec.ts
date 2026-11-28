@@ -65,6 +65,7 @@ test("E67G merges isolated cross-project changes after field and derived-referen
   await expect(banner).toHaveText("已保存 · 修订 1");
   await project.selectOption(base.id);
   await expect(page.locator(".project-heading")).toHaveText(base.name);
+  await expect(page.locator("summary").filter({hasText:"跨项目变更分支"})).toHaveCount(1);
   await edit("客户接口", base.name, { 厚度: 10, 宽度: 30 }, 1);
   await button(page, "返回零件主线").click();
   await expect(banner).toHaveText("已保存 · 修订 1");
