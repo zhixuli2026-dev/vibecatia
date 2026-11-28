@@ -525,9 +525,12 @@ class ModelService:
                             commands=[AdoptExperimentWinner(kind="adopt_experiment_winner", experiment=intent.study)])
             if intent.intent == "clarify":
                 return Plan(action="clarify", message=intent.message)
-        if part_only:
-            return self.complete(PART_INSTRUCTIONS, PartPlan, user_input)
-        return self.complete(INSTRUCTIONS, Plan, user_input)
+        instructions, schema = (PART_INSTRUCTIONS, PartPlan) if part_only else (INSTRUCTIONS, Plan)
+        plan = self.complete(instructions, schema, user_input)
+        if context.get("focused_part") and len(context.get("references", [])) <= 1:
+            from .developable_intent import native_cut_plan
+            return native_cut_plan(draft, request, plan)
+        return plan
 
     def complete(self, instructions, schema, user_input):
         if "json" not in instructions.casefold():
@@ -1240,7 +1243,9 @@ To add an opening to an existing sheet_metal feature, replace that same feature 
 identifier, panels, other openings and allowance_table. Append to cuts for rectangles and slots. A slot
 example is {"kind":"slot","id":"access","panel":"flange","along":17,"across":20,"length":12,"width":4,"direction":"across"}.
 When the panel, center, overall dimensions and direction are specified, all slot inputs are available.
-For a cutting pattern of a trimmed face use surface_develop with id, surface (the upstream feature),
+For the cutting pattern of an existing developable surface_blend, replace that same feature, setting only
+developable.flat_tolerance_mm. This keeps the release ends, rulings, rail edits and downloadable DXF together.
+For a cutting pattern of an imported or trimmed face use surface_develop with id, surface (the upstream feature),
 point (the picked 3D point on that face, required when multiple faces exist) and flat_tolerance_mm (0.001..1 mm).
 For a full closed cylinder or cone supply seam_point, a 3D material point on the requested cut generator.
 The kernel develops actual trim loops and opens holes intersected by that seam. Preserve the original part outputs.

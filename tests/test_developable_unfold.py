@@ -154,6 +154,29 @@ def test_a_planar_strip_winding_past_one_turn_cannot_be_issued_as_a_simple_cut()
         unfold(sheet, 0.01)
 
 
+def test_general_planner_keeps_a_native_flat_pattern_on_its_existing_rails():
+    from vibecatia.agent import AddFeature, Draft, Plan, apply_plan
+    from vibecatia.developable_intent import native_cut_plan
+    from vibecatia.model import SurfaceDevelop
+
+    plate = feature(start="free_first", end="free_second", max_gaussian_per_mm2=1e-9)
+    rails = [{"id": item.source, "kind": "curve", "points": [[0, y, 0], [2, y, 0]]}
+             for y, item in enumerate((plate.first, plate.second))]
+    draft = Draft(features=[*rails, plate], outputs=[plate.id])
+    derived = SurfaceDevelop(kind="surface_develop", id="blank_flat", surface=plate.id, flat_tolerance_mm=.005)
+    plan = Plan(action="change", message="展开", commands=[AddFeature(kind="add_feature", feature=derived)],
+                construction_roots=[derived.id])
+    request = "给选中的面生成二维下料展开图，保留释放端和边界。"
+    result = apply_plan(draft, native_cut_plan(draft, request, plan))
+    assert result.features[:-1] == draft.features[:-1] and result.outputs == draft.outputs
+    assert result.features[-1] == plate.model_copy(update={
+        "developable": plate.developable.model_copy(update={"flat_tolerance_mm": .005})
+    })
+    assert native_cut_plan(result, request, plan).action == "inspect"
+    for independent in ("生成独立下料图", "生成下料图，命名 blank_flat"):
+        assert native_cut_plan(draft, independent, plan) == plan
+
+
 def test_cut_pattern_planner_preserves_unrequested_inputs_and_reads_saved_patterns():
     from types import SimpleNamespace
     from vibecatia.agent import Draft, InvalidPlan

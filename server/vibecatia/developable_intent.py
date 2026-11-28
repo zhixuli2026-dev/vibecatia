@@ -44,6 +44,35 @@ def _explicit_pattern_creation(request):
     )
 
 
+def native_cut_plan(draft, request, plan):
+    """Keep a native sheet's rail edits and its cutting DXF on the same feature."""
+    from .agent import AddFeature, ReplaceFeature
+
+    if len(plan.commands) != 1 or not isinstance(plan.commands[0], AddFeature):
+        return plan
+    pattern = plan.commands[0].feature
+    if (
+        not isinstance(pattern, model.SurfaceDevelop)
+        or pattern.seam_point is not None
+        or not _explicit_pattern_creation(request)
+        or pattern.id.casefold() in request.casefold()
+        or re.search(r"独立|单独|另[行存建]|副本|命名|取名|新特征|separate|independent|copy|named|new feature", request, re.I)
+    ):
+        return plan
+    sheet = next((f for f in draft.features if f.id == pattern.surface), None)
+    if not isinstance(sheet, model.SurfaceBlend) or sheet.developable is None:
+        return plan
+    settings = sheet.developable.model_copy(update={"flat_tolerance_mm": pattern.flat_tolerance_mm})
+    updated = sheet.model_copy(update={"developable": settings})
+    if updated == sheet:
+        from .agent import Plan
+        return Plan(action="inspect", message=plan.message, basis=plan.basis)
+    return plan.model_copy(update={
+        "commands": [ReplaceFeature(kind="replace_feature", feature=updated)],
+        "construction_roots": [f for f in plan.construction_roots if f != pattern.id],
+    })
+
+
 def _seam_reference(request):
     """Return the user's literal witness or request to bind the current material pick."""
     number = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
