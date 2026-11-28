@@ -218,7 +218,14 @@ def test_step_roundtrip_and_vector_drawing_retain_each_trim_segment(tmp_path):
     assert delivered == wanted
     pdf = tmp_path / "drawing.pdf"
     result = evaluate(drawing, wrapper, {source: ("卷板", doc)}, assets, pdf, "pdf")
-    assert "error" not in result and pdf.read_bytes().startswith(b"%PDF")
+    assert "error" not in result
+    from pypdf import PdfReader
+
+    pages = PdfReader(pdf).pages
+    assert len(pages) == 1
+    page = pages[0]
+    assert page.mediabox.width > page.mediabox.height
+    assert sum(op == b"l" for _, op in page.get_contents().operations) >= len(wanted)
 
 
 def test_double_curvature_is_rejected_even_for_a_bilinear_spline():
