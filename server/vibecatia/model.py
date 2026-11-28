@@ -1066,7 +1066,7 @@ class CircularFlange(Record):
     angle: Dimension = 90
     straight_length: Dimension
     unfolded: bool = False
-    formed_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    omit_stock_estimate: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class RollWindow(Record):

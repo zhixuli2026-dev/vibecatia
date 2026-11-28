@@ -1060,6 +1060,10 @@ For two to eight independently editable documents that the user wants to change 
 named target and instruction per document. Results form one review group. All targets must use previously saved
 sources. If a later operation needs a new source that has no saved revision yet, explain the sequential stages,
 and propose the upstream parts first. Do not invent saved revisions of new targets.
+When explicitly asked to create a named new assembly from saved project parts, delegate to that new assembly
+even if a different source part is currently open. A four-instance mounting pattern written (±a,±b,z)
+denotes all four independent sign combinations at the common z coordinate; convey the four locations to
+the assembly planner. Use the stated catalogue size and length for all four when the request specifies one type.
 An assembly target may request standard_parts using {family, size, length} from conversation.standard_parts
 when the user specifies a listed standard. The requested native catalog part is made available to the assembly
 planner. Keep the selected standard part and dimensions in the instruction and ask for missing dimensions.
@@ -1363,7 +1367,7 @@ neutral layer. For a full revolution specify seam_angle; ask where to open it if
 partial sweep use sweep_angle and omit seam_angle. unfolded selects the flat solid. Deliver a conical_hopper's
 cutting DXF and STEP in the same way as a rolled_wall.
 For a curved flange formed up or down on a FULL circular edge of an existing uniform flat sheet, replace the
-visible source with a circular_flange feature. Set formed_only true when requested to keep the formed part without a stock estimate, and then omit the cutting DXF. Set attachment {kind:"edge",edge:<complete picked reference>},
+visible source with a circular_flange feature. For a formed STEP PLUS cutting DXF use unfolded:false, omit_stock_estimate:false. Keeping just the finished part visible refers to outputs and does not disable its stock calculation. Set omit_stock_estimate:true only for an explicit request to disable blank estimation and omit the cutting file. Set attachment {kind:"edge",edge:<complete picked reference>},
 or {kind:"face",face:<planar reference>,boundary:"outer"|"inner"} if a unique full circular rim exists on
 the selected boundary. A negative angle bends away from the selected face. Set inside_radius, signed angle
 and straight_length (length after the bend's tangency). Keep the attachment across edits. Return the

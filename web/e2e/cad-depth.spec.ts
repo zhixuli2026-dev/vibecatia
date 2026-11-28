@@ -1109,7 +1109,7 @@ test("E78L keeps a long formed collar when no positive constant-volume blank fit
   await expect(page.getByRole("alert")).toContainText("孔口材料不足");expect((await data(request,root)).current_revision).toBe(1);
   await button(page,"编辑特征").click();await label(page,"估算等体积毛坯").uncheck();await expect(label(page,"显示等体积平板毛坯")).toBeDisabled();
   await button(page,"应用特征").click();const formed=await save(page,project.id,2),name=formed.document.outputs[0];
-  expect(formed.document.features.at(-1).formed_only).toBe(true);expect(formed.measurements.sheet_metal?.[name]).toBeUndefined();
+  expect(formed.document.features.at(-1).omit_stock_estimate).toBe(true);expect(formed.measurements.sheet_metal?.[name]).toBeUndefined();
   expect(formed.measurements.size[2]).toBeCloseTo(23,5);
   const headers={Authorization:"Bearer "+requireTestDeployment()};
   const step=await request.get(root+"/revisions/2/export/step",{headers});expect(step.ok()).toBe(true);

@@ -757,12 +757,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             command_id=request.command_id,
         ), proposal_id=proposal_id)
 
-    def whole_document_formats(kind, formats, measurements):
+    def whole_document_formats(kind, formats, measurements, document=None):
         if kind != "part" or "dxf" not in formats:
             return list(dict.fromkeys(formats))
         measured = measurements or {}
         if not drawing_model.flat_profiles(measured.get("sheet_metal", {}), measured.get("coupled_blends", {}),
                                            measured.get("developed_faces")):
+            skipped = [f.id for f in document.features if isinstance(f, model.CircularFlange) and
+                       f.id in document.outputs and f.omit_stock_estimate] if document else []
+            if skipped:
+                raise agent.InvalidPlan("翻边 " + "、".join(skipped) + " 已关闭毛坯估算。成形 STEP 与下料 DXF "
+                                        "可以同时交付。需要二者时使用 unfolded=false 并启用毛坯估算 "
+                                        "(omit_stock_estimate=false)。")
             raise agent.InvalidPlan("这个零件修订没有可交付的下料轮廓。请生成钣金或可展面展开，工程图 DXF 则应交付图纸修订。")
         # Flat DXFs are feature-scoped. Each pattern has its own revision-pinned download.
         return list(dict.fromkeys(f for f in formats if f != "dxf"))
@@ -779,7 +785,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      **geometry_request(project_id, document, evaluate_surface_continuity, check)}
                     for check in plan.surface_checks
                 ]
-            whole_document_formats("part", plan.delivery_formats, result)
+            whole_document_formats("part", plan.delivery_formats, result, document)
             if "stl" in plan.delivery_formats and not result["solid_count"]:
                 raise agent.InvalidPlan("STL 交付需要实体。可以使用 STEP 或 IGES 交付线框和曲面。")
             return result

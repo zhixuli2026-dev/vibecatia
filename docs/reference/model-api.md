@@ -65,7 +65,7 @@
 
 开放轮廓从它的第一条母线展开。整圈用 `seam_angle` 显式指定起缝，单位为度，从轮廓起点沿其走向量取。下料长度为圆心角绝对值的弧度值乘以 `内半径 + K × 板厚`。`unfolded=true` 生成与起缝处相切的平板实体，恢复 `false` 得到成形实体。修改 K 值影响平板长度，成形内外圆柱保持原尺寸。`sheet_metal[特征名].roll` 返回内外与中性层半径、实际起缝外缘母线、展开切向和成形状态。下料 DXF 的 CUT 轮廓附有 `VIBECATIA` 扩展数据，依次保存类型、内半径、中性层半径、圆心角、起缝角、外缘起缝两端和展开切向。 [几何及交换回读](../../tests/test_rolled_wall.py)
 
-`circular_flange` 在现有薄板的整圆外边或整圆孔口生成曲边翻边。精确选边用 `attachment:{kind:"edge",edge}`，板面选择用 `{kind:"face",face,boundary:"inner"|"outer"}`。同一面上若有多条候选圆边须指定具体的边。内弯半径为 `inside_radius`，`angle` 给出角度和方向，`straight_length` 从弯曲切点量至自由端，可以为零。内核从选边侧壁取得该处板厚，负角朝向另一侧。默认在源板等厚时生成等体积毛坯，`unfolded=true` 可将该平板作为实体输出。若源板远处有台阶或等体积毛坯没有可行的正孔径，设置 `formed_only=true` 可交付成形件，此时可下载 STEP。已有毛坯的 `sheet_metal[特征名].circular_flange` 返回毛坯圆边半径、净面积、自由边中面半径和周长变化比例。 [圆周翻边的下料假设](../decisions/0026-circular-flange-stock.md)
+`circular_flange` 在现有薄板的整圆外边或整圆孔口生成曲边翻边。精确选边用 `attachment:{kind:"edge",edge}`，板面选择用 `{kind:"face",face,boundary:"inner"|"outer"}`。同一面上若有多条候选圆边须指定具体的边。内弯半径为 `inside_radius`，`angle` 给出角度和方向，`straight_length` 从弯曲切点量至自由端，可以为零。内核从选边侧壁取得该处板厚，负角朝向另一侧。默认在源板等厚时生成等体积毛坯，`unfolded=true` 可将该平板作为实体输出。若源板远处有台阶或等体积毛坯没有可行的正孔径，设置 `omit_stock_estimate=true` 可交付成形件，此时可下载 STEP。已有毛坯的 `sheet_metal[特征名].circular_flange` 返回毛坯圆边半径、净面积、自由边中面半径和周长变化比例。 [圆周翻边的下料假设](../decisions/0026-circular-flange-stock.md)
 
 `conical_hopper` 生成法向等厚的圆锥台形料斗。尺寸定义用 `profile.kind=dimensions`、起始与终止内半径 `start_radius`、`end_radius`、轴向高度 `height`、起点圆心 `center` 与平面 `plane`。也可用 `profile.kind=rims` 和 `start`、`end` 分别引用两个共轴整圆，各自接受含唯一圆边的特征编号或完整三维选边引用。高度取两圆心距离，轴向取起端指向终端，首圆的几何起点定义零度母线。角度、起缝、K 因子、折回和修订级文件的用法与卷壁相同。板端沿法向切齐，内外圆口存在轴向错位。 `sheet_metal[特征名].hopper` 给出两端中性层半径、母线长、展开圆环扇形角、扇形内外半径、净面积和实际起边。`outline_bulges` 与 `outline` 的顶点一一对应，零值表示直边。 [料斗模型约定](../decisions/0025-conical-hopper-patterns.md)
 

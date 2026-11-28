@@ -47,6 +47,33 @@ def test_part_delivery_validates_actual_cutting_patterns_before_offering_dxf(cli
             assert client.get(root+"/revisions/2/sheet-metal/roll/flat.dxf",headers=auth).is_success
 
 
+def test_flange_delivery_recovers_stock_without_unfolding_the_part(client):
+    class Planner:
+        def generate(self, *args, **kwargs):
+            return agent.Plan(action="deliver",message="交付成形件和毛坯",delivery_formats=["step","dxf"])
+
+    client.app.state.settings = replace(client.app.state.settings,model_service=Planner())
+    auth = {"Authorization":"Bearer "+"a"*40}
+    project=client.post("/api/projects",headers=auth,json={"name":"圆周翻边交付"}).json()
+    root="/api/projects/"+project["id"]
+    attachment={"kind":"face","face":{"source":"plate","side":"+Z"},"boundary":"outer"}
+    base=[{"kind":"sketch","id":"disk","profiles":[{"kind":"circle","diameter":60}]},
+          {"kind":"extrude","id":"plate","sketch":"disk","distance":2}]
+    for n,skip in enumerate((True,False),1):
+        flange={"kind":"circular_flange","id":"rim","attachment":attachment,"inside_radius":3,"straight_length":10,
+                "unfolded":False,"omit_stock_estimate":skip}
+        doc={"features":[*base,flange],"outputs":["rim"]}
+        saved=client.post(root+"/revisions",headers=auth,json={"command_id":str(uuid4()),"base_revision":n-1,"document":doc})
+        assert saved.status_code==201
+        proposal=client.post(root+"/agent/proposals",headers=auth,json={"base_revision":n,"prompt":"交付成形 STEP 和下料 DXF"})
+        if skip:
+            assert proposal.status_code==422 and "omit_stock_estimate=false" in proposal.text
+        else:
+            assert proposal.is_success,proposal.text
+            measured=proposal.json()["measurements"]
+            assert measured["size"][2]==pytest.approx(15) and measured["sheet_metal"]["rim"]["circular_flange"]["blank_area_mm2"]>0
+
+
 def test_agent_comparison_measures_and_saves_only_the_chosen_alternative(client):
     class Model:
         def generate(self, *args, **kwargs):

@@ -37,9 +37,9 @@ export function CircularFlangeEditor({feature,bodies,picked,update,quantity,rend
       {quantity("翻边角度 °",(feature.angle??90) as Dimension,v=>update({...feature,angle:v}))}
       {quantity("切点后直边长度 mm",feature.straight_length as Dimension,v=>update({...feature,straight_length:v}))}
     </div>
-    <label className="feature-check"><input type="checkbox" checked={!feature.formed_only}
-      onChange={e=>update({...feature,formed_only:!e.target.checked,unfolded:false})}/>估算等体积毛坯</label>
-    <label className="feature-check"><input type="checkbox" disabled={!!feature.formed_only} checked={!!feature.unfolded}
+    <label className="feature-check"><input type="checkbox" checked={!feature.omit_stock_estimate}
+      onChange={e=>update({...feature,omit_stock_estimate:!e.target.checked,unfolded:false})}/>估算等体积毛坯</label>
+    <label className="feature-check"><input type="checkbox" disabled={!!feature.omit_stock_estimate} checked={!!feature.unfolded}
       onChange={e=>update({...feature,unfolded:e.target.checked})}/>显示等体积平板毛坯</label>
   </>;
 }

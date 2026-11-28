@@ -37,7 +37,7 @@ def built(
     leg=10,
     unfolded=False,
     sources=None,
-    formed_only=False,
+    omit_stock_estimate=False,
 ):
     boundary = "inner" if inside else "outer"
     face = {"source": "plate", "side": "+Z"}
@@ -63,7 +63,7 @@ def built(
         "inside_radius": 3,
         "straight_length": leg,
         "unfolded": unfolded,
-        "formed_only": formed_only,
+        "omit_stock_estimate": omit_stock_estimate,
     }
     return rebuild(
         Document.model_validate(
@@ -167,16 +167,16 @@ def test_failures_and_single_rim_face_shortcut():
         built(angle=181)
     with pytest.raises(GeometryError, match="孔口材料不足"):
         built(True, leg=100)
-    formed = built(True, leg=100, formed_only=True)
+    formed = built(True, leg=100, omit_stock_estimate=True)
     assert formed.shape.is_valid and not formed.flat_profiles
     with pytest.raises(GeometryError, match="启用等体积"):
-        built(True, unfolded=True, formed_only=True)
+        built(True, unfolded=True, omit_stock_estimate=True)
     assert built(angle=180, leg=0).shape.is_valid
     with pytest.raises(GeometryError, match="直边长度"):
         built(leg=-1)
 
 
-def test_blind_pocket_is_kept_on_a_formed_only_part():
+def test_blind_pocket_is_kept_on_a_omit_stock_estimate_part():
     sources = [
         sketch(),
         {"kind": "extrude", "id": "stock", "sketch": "outline", "distance": 2},
@@ -197,7 +197,7 @@ def test_blind_pocket_is_kept_on_a_formed_only_part():
     ]
     with pytest.raises(GeometryError, match="源件厚度不均"):
         built(sources=sources)
-    product = built(sources=sources, formed_only=True)
+    product = built(sources=sources, omit_stock_estimate=True)
     assert not product.flat_profiles and len(product.shape.solids()) == 1
     solid = product.shape.solids()[0]
     assert solid.is_inside((8, 4, 0.5)) and not solid.is_inside((8, 4, 1.5))

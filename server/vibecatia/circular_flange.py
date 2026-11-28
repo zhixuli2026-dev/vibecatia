@@ -20,7 +20,7 @@ def _neighbors(source, edge):
     ]
 
 
-def _stock(attachment, shapes, reverse, formed_only):
+def _stock(attachment, shapes, reverse, omit_stock_estimate):
     if isinstance(attachment, model.FlangePickedRim):
         source = shapes[attachment.edge.source]
         edge = resolve_edge(source, attachment.edge)
@@ -59,7 +59,7 @@ def _stock(attachment, shapes, reverse, formed_only):
     normal = skin.normal_at()
     t = (center - other.arc_center).dot(normal)
     _positive(t, "源板厚度")
-    if not formed_only:
+    if not omit_stock_estimate:
         prism = bd.Solid.extrude(skin, -normal * t)
         common = source.intersect(prism)
         shared = sum(s.volume for s in common.solids()) if common else 0
@@ -116,11 +116,11 @@ def build(feature, shapes, dim):
     leg = dim(feature.straight_length)
     if leg < 0 or 0 < leg <= TOLERANCE:
         raise ValueError("直边长度可取零，正长度须大于建模容差。")
-    if feature.formed_only and feature.unfolded:
+    if feature.omit_stock_estimate and feature.unfolded:
         raise ValueError("显示平板需要启用等体积毛坯估算。")
     theta = radians(abs(angle))
     source, skin, plane, r, t, side = _stock(
-        feature.attachment, shapes, angle < 0, feature.formed_only
+        feature.attachment, shapes, angle < 0, feature.omit_stock_estimate
     )
     if side < 0 and r - (bend + t) * sin(min(theta, pi / 2)) <= TOLERANCE:
         raise ValueError("孔口过小，翻边截面会越过中心轴。")
@@ -164,7 +164,7 @@ def build(feature, shapes, dim):
         or abs(formed.volume - source.volume - add.volume) > tolerance
     ):
         raise ValueError("翻边与源板的其他区域相交。")
-    if feature.formed_only:
+    if feature.omit_stock_estimate:
         return formed, None
     square = r * r + side * add.volume / (pi * t)
     if square <= TOLERANCE * TOLERANCE:

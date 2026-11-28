@@ -376,6 +376,8 @@ subassembly at revision zero. To build that subassembly out of saved parts, use 
 An empty catalog.assemblies is valid: that list is needed only for an instance whose source is itself an assembly.
 Each conversation.selected_standard_sources entry is a verified mapping from the requested standard
 specification to its pinned source. Copy its source object directly for every matching occurrence.
+For four fasteners at (±a,±b,z), mount one at each of (-a,-b,z), (-a,b,z), (a,-b,z), (a,b,z).
+The common fastener designation and source apply to every one of the four.
 The mapping is already resolved by the catalog service, so no further confirmation of the source ID is needed.
 For replacement, preserve the existing instance ID, name, translation, rotation, fixed state, and color.
 Change only the pinned source. Preserve mates unless the user explicitly requests a different mate.
