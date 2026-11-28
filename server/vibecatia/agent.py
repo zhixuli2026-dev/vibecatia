@@ -4,7 +4,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from re import findall
+from re import IGNORECASE, findall, search
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -577,6 +577,34 @@ class ModelService:
 def _validation_message(error: ValidationError) -> str:
     items = error.errors(include_input=False, include_url=False, include_context=False)
     return "; ".join(f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}" for issue in items[:5])
+
+
+def bind_picked_hole_support(plan: Plan, face: model.PlanarFaceReference | None, prompt: str) -> Plan:
+    """Use the picked finished face when a new drill on it refers to an earlier support."""
+    if face is None or plan.action != "change":
+        return plan
+    edits = [command for command in plan.commands if not isinstance(command, SetOutputs)]
+    if len(edits) != 1 or not isinstance(edits[0], AddFeature):
+        return plan
+    hole = edits[0].feature
+    if not isinstance(hole, model.Holes) or hole.body != face.source or hole.support == face:
+        return plan
+    if not search(
+        r"(?:在|从|沿)(?:我|当前|刚才|刚刚|本轮|这个|这张|所|的)*(?:选中|选定|拾取|点选|点击)[^，。；！？,;!?]{0,12}面|"
+        r"(?:在|沿|从)(?:这个|这张)面|(?:这个|这张)面上|\b(?:on|from) (?:the |my |this )?(?:selected|picked) (?:planar )?face\b",
+        prompt, IGNORECASE,
+    ) or search(r"不要|别在|不用|跳过|忽略|改用|改在|而[是改]|而非|\b(?:not|instead|ignore)\b", prompt, IGNORECASE):
+        return plan
+    if (
+        not isinstance(hole.support, model.PlanarFaceReference)
+        or hole.offset != 0
+        or hole.support.model_dump(exclude={"source"}) != face.model_dump(exclude={"source"})
+    ):
+        raise InvalidPlan(f"请按所选面的完整引用加工孔：{face.model_dump_json()}。")
+    command = edits[0].model_copy(update={"feature": hole.model_copy(update={"support": face})})
+    return plan.model_copy(update={
+        "commands": [command if item is edits[0] else item for item in plan.commands]
+    })
 
 
 def check_selected_hole_constraints(draft: Draft, updated: model.Document, selection: str | None, prompt: str):

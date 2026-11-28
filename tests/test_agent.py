@@ -152,6 +152,33 @@ def test_explicit_construction_surface_can_be_saved_outside_visible_outputs():
     assert "cutter" not in model.outputs
 
 
+def test_drilling_on_the_picked_finished_face_keeps_its_exact_support_reference():
+    from vibecatia.agent import bind_picked_hole_support
+    from vibecatia.model import PlanarFaceReference
+
+    picked = PlanarFaceReference(source="mounting_holes", side="+Z")
+    blind = {"kind": "holes", "id": "blind", "body": picked.source, "diameter": 4, "depth": 2,
+             "support": {"source": "plate", "side": "+Z"}, "centers": [[0, 0]]}
+    plan = Plan.model_validate({"action": "change", "message": "加工盲孔", "commands": [
+        {"kind": "add_feature", "feature": blind}, {"kind": "set_outputs", "outputs": ["blind"]}
+    ]})
+    request = "在选中的外侧基准面，从局部原点朝材料内侧加工一个盲孔。"
+    fixed = bind_picked_hole_support(plan, picked, request)
+    doc = apply_plan(Draft.model_validate(plate()), fixed)
+    assert doc.features[-1].support == picked and doc.outputs == ["blind"]
+    assert fixed.commands[0].feature == plan.commands[0].feature.model_copy(update={"support": picked})
+    assert bind_picked_hole_support(plan, picked, "不要在选中的面打孔，使用 plate 基准面。") == plan
+    assert bind_picked_hole_support(plan, None, request) == plan
+    missing = plan.commands[0].model_copy(update={
+        "feature": plan.commands[0].feature.model_copy(update={"support": None})
+    })
+    with pytest.raises(InvalidPlan, match="所选面的完整引用"):
+        bind_picked_hole_support(plan.model_copy(update={"commands": [missing]}), picked, "这个面上加工孔。")
+    wrong_side = picked.model_copy(update={"side": "-Z"})
+    with pytest.raises(InvalidPlan, match="所选面的完整引用"):
+        bind_picked_hole_support(plan, wrong_side, request)
+
+
 def test_agent_cannot_include_an_earlier_body_along_with_later_machining():
     draft = Draft.model_validate(plate())
     blind = {"kind": "holes", "id": "blind", "body": "mounting_holes", "diameter": 4, "depth": 2,
