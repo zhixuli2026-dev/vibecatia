@@ -9,6 +9,7 @@ import build123d as bd
 
 from . import assembly_model as spec, assembly_pmi, contact_simulation, flexible_assembly, inspection_model, kinematics, model, routing, schematic, tolerance_analysis
 from .assembly_solver import solve
+from .appearance_model import RenderRequest
 from .conversation import BoundarySelection, FaceSelection
 from .geometry import GeometryError, Result, rebuild
 from .nonlinear_contact_model import NonlinearContact
@@ -126,7 +127,7 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
              path: Path | None = None, format: model.Format = "step",
              pair: spec.InterferencePair | inspection_model.Section | inspection_model.Motion | inspection_model.MotionPose | inspection_model.Occurrence |
              inspection_model.Mechanism | inspection_model.MechanismPose | spec.ServicePath | spec.ContactRun | NonlinearContact | spec.DragTarget | spec.Explosion |
-             spec.ManufacturingGeometryPick | FaceSelection | BoundarySelection | None = None,
+             spec.ManufacturingGeometryPick | FaceSelection | BoundarySelection | RenderRequest | None = None,
              label: str = "VibeCATIA Assembly"):
     try:
         authored, authored_definitions = document, definitions
@@ -140,7 +141,8 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
         leaf_paths = {} if isinstance(pair, (inspection_model.Occurrence, inspection_model.MotionPose)) or (
             isinstance(pair, inspection_model.Motion) and (pair.moving_path or pair.obstacle_path)) else None
         tolerances = {} if pair is None or drag is not None else None
-        local_shapes = {} if isinstance(pair, (spec.ContactRun, NonlinearContact)) else None
+        has_scenes = bool(document.render_scenes) and pair is None and path is None
+        local_shapes = {} if isinstance(pair, (spec.ContactRun, NonlinearContact, RenderRequest)) or has_scenes else None
         routes = {} if pair is None or drag is not None else None
         circuits = {} if routes is not None else None
         schematics = {} if routes is not None else None
@@ -151,6 +153,13 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
                                                                  tolerance_reports=tolerances, local_shapes=local_shapes,
                                                                  route_reports=routes, route_shapes=routed, circuit_reports=circuits,
                                                                  manufacturing=manufacturing, schematic_reports=schematics, origins=work.origins)
+        if isinstance(pair, RenderRequest):
+            from .appearance import render
+            scene = next((item for item in document.render_scenes if item.id == pair.scene),None)
+            if scene is None or path is None:
+                raise GeometryError(pair.scene, "未找到外观场景或输出目标。")
+            return render(scene, local_shapes, poses, {k:v for k,v in instances.items() if k not in local_shapes},
+                          path, {"scene":scene.id, "assembly":pair.assembly_id, "revision":pair.revision})
         if pick:
             return assembly_pmi.pick(document, definitions, *exported, pair, work.origins)
         if contextual:
@@ -262,6 +271,13 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
         placements = placements_of(poses)
         response = {"measurements": {**output.measurements(), "instance_count": sum(quantities.values()), "bom": bom,
                                      "placements": placements, "constraints": constraints}}
+        if has_scenes:
+            from .appearance import binding_map
+            for scene in document.render_scenes:
+                try:
+                    binding_map(scene, local_shapes)
+                except ValueError as error:
+                    raise GeometryError(scene.id, str(error)) from error
         if document.service_paths and path is None:
             from .service_path import travel
             response["measurements"]["service_paths"] = {

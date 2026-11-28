@@ -258,3 +258,9 @@
 ## 模架明细表
 
 当工程图绑定含双板模架的零件修订时，可在图页设置 `include_tooling_bom`。PDF 列出该修订输出的独立模架件、数量和校核状态，DXF 将同一张表写入 BOM 图层。查询图页可从 `tooling_bom` 读取件号、来源特征、修订、数量、体积与外形尺寸。修改水路后重新采用源修订会生成新的图页记录。 [模架设置](model-api.md#双板模架顶出与冷却)
+
+## 装配外观场景
+
+装配修订的 `render_scenes` 保存摄像机、背景、平行光、材质表、表面绑定和像素尺寸。摄像机的眼点和瞄准点使用装配毫米坐标，垂直视场角使用度，正交投影使用垂直取景高度。灯向量从模型指向远光源，颜色采用六位十六进制 sRGB。材质包含底色、金属度和粗糙度。绑定可覆盖整个实例，也可用实例局部的语义平面覆盖该实例的默认材质。重复指定同一面或无法重建的面会令该场景校验失败。
+
+`GET /api/projects/{project_id}/assemblies/{assembly_id}/revisions/{revision}/scenes/{scene_id}.png` 根据固定装配和组件修订生成 PNG，项目权限沿用装配规则。Linux 进程使用实际 B-rep 面三角化、装配求解位置、透视或正交投影、近平面裁剪和逐像素深度比较。着色在线性空间组合漫反射与高光，再转换成 sRGB。PNG 文本元数据记录装配 ID、修订、场景 ID。场景使用定向直接光和常量环境光；纹理、物体投射的阴影、环境反射和全局光照属于后续覆盖。 [原生图像回归](../../tests/test_appearance.py) · [达索实时渲染功能范围](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/real-time-rendering-2-rtr_ua9zJx-JQzig60EL7LbqPA)

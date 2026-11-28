@@ -870,6 +870,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             context["manufacturing_marks"] = marks
         if diagrams := stored["document"].get("schematics"):
             context["schematics"] = diagrams
+        if scenes := stored["document"].get("render_scenes"):
+            context["render_scenes"] = scenes
         boards = {item["id"]: item["formboard"] for item in stored["document"].get("harness_circuits", [])
                   if item.get("formboard")}
         if boards:

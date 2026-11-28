@@ -31,6 +31,11 @@ class SetServicePath(model.Record):
     path: assembly.ServicePath
 
 
+class SetRenderScene(model.Record):
+    kind: Literal["set_render_scene"]
+    scene: assembly.RenderScene
+
+
 class SetToleranceStack(model.Record):
     kind: Literal["set_tolerance_stack"]
     stack: assembly.ToleranceStack
@@ -63,12 +68,13 @@ class SetDrilling(model.Record):
 
 class Remove(model.Record):
     kind: Literal["remove_instance", "remove_mate", "remove_mechanism", "remove_tolerance_stack", "remove_route",
-                  "remove_harness_circuit", "remove_schematic", "remove_manufacturing_mark", "remove_drilling", "remove_service_path"]
+                  "remove_harness_circuit", "remove_schematic", "remove_manufacturing_mark", "remove_drilling", "remove_service_path",
+                  "remove_render_scene"]
     id: model.Identifier
 
 
 Command = Annotated[SetInstance | SetMate | SetMechanism | SetToleranceStack | SetRoute | SetHarnessCircuit | SetSchematic |
-                    SetManufacturingMark | SetDrilling | SetServicePath | Remove,
+                    SetManufacturingMark | SetDrilling | SetServicePath | SetRenderScene | Remove,
                     Field(discriminator="kind")]
 
 
@@ -86,6 +92,7 @@ class Plan(model.Record):
 
 
 class Draft(model.Record):
+    render_scenes: Annotated[list[assembly.RenderScene], Field(max_length=16)] = Field(default_factory=list)
     instances: Annotated[list[assembly.Instance], Field(max_length=assembly.MAX_DIRECT_INSTANCES)] = Field(default_factory=list)
     default_representation: Literal["exact", "envelope"] | None = Field(default=None, exclude_if=lambda value: value is None)
     drilling: Annotated[list[assembly.AssemblyHole], Field(max_length=48)] = Field(default_factory=list)
@@ -131,6 +138,7 @@ def apply(draft, plan):
     mates = {item.id: item for item in draft.mates}
     mechanisms = {item.id: item for item in draft.mechanisms}
     paths = {item.id: item for item in draft.service_paths}
+    scenes = {item.id: item for item in draft.render_scenes}
     stacks = {item.id: item for item in draft.tolerance_stacks}
     routes = {item.id: item for item in draft.routes}
     circuits = {item.id: item for item in draft.harness_circuits}
@@ -138,12 +146,13 @@ def apply(draft, plan):
     marks = {item.id: item for item in draft.manufacturing_marks}
     holes = {item.id: item for item in draft.drilling}
     original = (draft.instances, draft.mates, draft.mechanisms, draft.tolerance_stacks, draft.routes, draft.harness_circuits,
-                draft.schematics, draft.manufacturing_marks, draft.drilling, draft.service_paths)
-    if tuple(map(len, (instances, mates, mechanisms, stacks, routes, circuits, schematics, marks, holes, paths))) != tuple(map(len, original)):
+                draft.schematics, draft.manufacturing_marks, draft.drilling, draft.service_paths, draft.render_scenes)
+    if tuple(map(len, (instances, mates, mechanisms, stacks, routes, circuits, schematics, marks, holes, paths, scenes))) != tuple(map(len, original)):
         raise agent.InvalidPlan("The draft has duplicate assembly identifiers.")
     removals = {"remove_instance": instances, "remove_mate": mates, "remove_mechanism": mechanisms,
                 "remove_tolerance_stack": stacks, "remove_route": routes, "remove_harness_circuit": circuits,
-                "remove_schematic": schematics, "remove_manufacturing_mark": marks, "remove_drilling": holes, "remove_service_path": paths}
+                "remove_schematic": schematics, "remove_manufacturing_mark": marks, "remove_drilling": holes, "remove_service_path": paths,
+                "remove_render_scene":scenes}
     for command in plan.commands:
         if isinstance(command, SetInstance):
             instances[command.instance.id] = command.instance
@@ -153,6 +162,8 @@ def apply(draft, plan):
             mechanisms[command.mechanism.id] = command.mechanism
         elif isinstance(command, SetServicePath):
             paths[command.path.id] = command.path
+        elif isinstance(command, SetRenderScene):
+            scenes[command.scene.id] = command.scene
         elif isinstance(command, SetToleranceStack):
             stacks[command.stack.id] = command.stack
         elif isinstance(command, SetRoute):
@@ -177,12 +188,13 @@ def apply(draft, plan):
                                      mechanisms=list(mechanisms.values()), service_paths=list(paths.values()), tolerance_stacks=list(stacks.values()),
                                      routes=list(routes.values()), harness_circuits=list(circuits.values()),
                                      schematics=list(schematics.values()), manufacturing_marks=list(marks.values()),
-                                     annotation_views=draft.annotation_views, drilling=list(holes.values()),
+                                     annotation_views=draft.annotation_views, drilling=list(holes.values()),render_scenes=list(scenes.values()),
                                      default_representation=draft.default_representation)
     except ValidationError as error:
         raise agent.InvalidPlan(agent._validation_message(error)) from error
     if (document.instances, document.mates, document.mechanisms, document.tolerance_stacks,
-            document.routes, document.harness_circuits, document.schematics, document.manufacturing_marks, document.drilling, document.service_paths) == original:
+            document.routes, document.harness_circuits, document.schematics, document.manufacturing_marks, document.drilling, document.service_paths,
+            document.render_scenes) == original:
         raise agent.InvalidPlan("The commands leave the assembly unchanged.")
     return document
 
@@ -264,6 +276,10 @@ instance IDs. Port axes point out from each connector, with reversed true when t
 points inward. Use via only for explicit guide points. The server can calculate and validate an obstacle
 bypass when via is omitted. Copy diameters, radius and lead lengths from the user's constraints, and ask
 for missing port, wall or wire details. Use remove_route for explicit removal.
+Use set_render_scene to create or update a saved rendering. Copy the entire existing scene, preserving every
+camera, light, material and instance/face binding the user did not request to change. Material, background and
+light colors are hex sRGB strings. Camera and lights are in assembly coordinates. Binding faces are local to
+their instance (source must equal the instance ID). A direction points toward a distant light.
 Use set_harness_circuit for a multi-branch electrical circuit. Copy its terminal instance and pin IDs and supply
 the exact route and wire IDs for its legs. Ask for missing connections. Use remove_harness_circuit on explicit removal.
 For a manufacturing nailboard set formboard on that circuit. Use an existing terminal instance/pin

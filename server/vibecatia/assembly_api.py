@@ -14,6 +14,7 @@ from pydantic import Field
 
 from . import agent, assembly_agent, assembly_context, assembly_envelope, assembly_model as spec, assembly_revision_update, inspection_model, model, product_variants, schematic
 from .artifacts import MEDIA_TYPES
+from .appearance_model import RenderRequest
 from .documents import DocumentStore
 from .repository import MissingDocument, MissingProject, MissingRevision, ProjectAccessDenied, RevisionConflict
 from .worker import evaluate_assembly, export_part_occurrence
@@ -422,6 +423,20 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
             return JSONResponse({"assembly_id": str(assembly_id), "revision": revision,
                                  "diagram": diagram.model_dump(mode="json"), "measurements": report}, headers=headers)
         return Response(schematic.svg(report, revision), media_type="image/svg+xml", headers=headers)
+
+    @api.get("/{assembly_id}/revisions/{revision}/scenes/{scene_id}.png")
+    def render_scene(project_id: UUID, assembly_id: UUID, revision: Revision, scene_id: model.Identifier,
+                     owner: str = Depends(authenticate)):
+        document = revision_document(owner, project_id, assembly_id, revision)
+        if not any(s.id == scene_id for s in document.render_scenes):
+            raise HTTPException(404, "此装配修订没有指定的外观场景。")
+        with TemporaryDirectory(prefix="vibecatia-scene-") as directory:
+            path = Path(directory) / "scene.png"
+            calculate(owner, project_id, assembly_id, document, path, "png",
+                      RenderRequest(scene=scene_id, assembly_id=assembly_id, revision=revision))
+            return Response(path.read_bytes(), media_type="image/png", headers={
+                "Content-Disposition": f'inline; filename="{scene_id}-r{revision}.png"',
+            })
 
     @api.get("/{assembly_id}/revisions/{revision}/harness/{circuit_id}/formboard.dxf")
     def export_formboard(project_id: UUID, assembly_id: UUID, revision: Revision, circuit_id: model.Identifier,

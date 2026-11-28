@@ -33,6 +33,7 @@ import { useDocumentHistory } from "./documentHistory";
 import type { DocumentRevision, HistoryAction } from "./documentHistory";
 import { buildPreview } from "./PreviewJobs";
 import { SceneSelectionTools, useSceneSelection } from "./SceneSelectionTools";
+import { RenderScenes, type RenderScene } from "./RenderScenes";
 import { Viewport } from "./Viewport";
 
 type Assembly = { id: string; name: string; current_revision: number };
@@ -43,6 +44,7 @@ type Color = [number, number, number, number];
 type Instance = { id: string; name: string; source: Source; translation: Point3; rotation: Point3; fixed?: boolean; color?: Color;
   mate_drives?: MateDrives };
 export type AssemblyDocument = { instances: Instance[]; default_representation?: Representation; mates?: Mate[]; mechanisms?: MechanismDefinition[];
+  render_scenes?: RenderScene[];
   service_paths?:ServicePath[];
   tolerance_stacks?: ToleranceStack[]; routes?: RouteDefinition[]; harness_circuits?: Circuit[]; manufacturing_marks?: AssemblyMark[];
   schematics?: Schematic[]; annotation_views?: AnnotationView[]; drilling?: AssemblyHole[] };
@@ -663,6 +665,10 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
                 reports={previewed || !dirty ? measurements?.schematics : undefined} disabled={busy || !editable} saved={revision > 0 && !dirty && !previewed}
                 change={schematics => update({ ...draft, schematics })}
               locate={line => { applyAnnotationView(null); setLocatedLine(line); }} />}
+            <RenderScenes key={"studio-"+destination} api={api} path={destination} revision={revision}
+              scenes={draft.render_scenes ?? []} instances={draft.instances} selected={selected}
+              size={measurements?.size} minimum={measurements?.minimum} saved={revision>0 && !dirty && !previewed}
+              editable={editable && !busy} run={run} change={render_scenes=>update({...draft,render_scenes})}/>
             {draft.instances.length >= 2 && <details className="assembly-inspector-section">
               <summary>组件爆炸视图</summary>
               <label>爆炸方向<select aria-label="爆炸方向" value={explosion.axis} disabled={busy} onChange={event => {

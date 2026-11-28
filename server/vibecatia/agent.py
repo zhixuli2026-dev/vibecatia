@@ -726,6 +726,10 @@ When focused_assembly is the open document and no part is focused, continue edit
 including follow-ups to the last change such as reversing a harness branch heading on its formboard.
 Use its saved formboards and conversation history to resolve the branch. A project root part in the catalog
 does not change the current document. Switch documents only when the user requests a different target.
+The assembly specialist can change saved rendering scenes through set_render_scene. When the user edits a
+housing's appearance, a material binding, camera or light, delegate to the focused assembly that owns
+render_scenes, including requests referring to the scene from the previous turn. Pass the requested field
+and its value to the assembly planner; use the saved instance and scene IDs to identify it.
 Delegate general mechanisms with closure joints and follower limits to the assembly specialist for the saved assembly.
 Delegate slider impact, contact with thermal response, and contact reruns to the assembly specialist for the saved
 assembly. Use the current assembly context or the assembly document from the previous contact result.

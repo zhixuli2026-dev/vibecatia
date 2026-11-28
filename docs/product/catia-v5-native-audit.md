@@ -30,7 +30,9 @@ E87 已验证矩形薄梁的壳网格、弯曲模态与阻尼扫频，修改零�
 
 E88 已验证阶梯轴外圆、开槽、切断和卡爪干涉修复，支持从历史修订独立回读车削程序。 [车削实测](../quality/implementation-status.md#阶梯轴车削与卡爪干涉)
 
-E89 已验证从空白二维布局放置复用细部、由实例孔驱动空间基准及其他零件的钻孔、回读带尺寸的 DXF。E68–E89 累计 22 组首件通过，E90–E94 共 5 组待验收。 [二维布局实测](../quality/implementation-status.md#独立二维布局驱动空间定位)
+E89 已验证从空白二维布局放置复用细部、由实例孔驱动空间基准及其他零件的钻孔、回读带尺寸的 DXF。 [二维布局实测](../quality/implementation-status.md#独立二维布局驱动空间定位)
+
+E90 已验证壳体双材质、版本化摄像机和灯光、Linux 产品图像导出及真实对话变更。E68–E90 累计 23 组首件通过，E91–E94 共 4 组待验收。 [壳体实测](../quality/implementation-status.md#壳体的双材质外观评审)
 
 本轮从达索公开的 V5 产品目录反查七个领域，核对本地文档模型、内核操作、浏览器入口、对话选区、测试源码及运行中服务的 OpenAPI。P1/P2/P3 在官方目录里是产品层级，本文的“优先”只表示对 VibeCATIA 用户主流程的影响。各版本、配置和选件的命令集合不同，本轮按工程任务对标，未计算整个品牌的功能覆盖率。产品继续独立部署在 Linux 上，全部验收使用自建样件、自有项目包及中性文件。 [V5 产品范围](https://www.3ds.com/products/catia/catia-v5) · [独立产品边界](../decisions/0007-standalone-cad-exchange.md)
 
@@ -85,7 +87,7 @@ E70 已通过无历史板件的孔与矩形盲腔识别。双浏览器完成分�
 | E87 工程分析 | 已验收等厚矩形板的壳中面、二次单元、模态与线性阻尼谐响应。另有实体静力和装配接触样件 | 任意曲壳、多支承、多材料、多工况间耦合仍需各自的网格、求解与测量样件。 [分析输入](../../server/vibecatia/analysis_model.py) · [专项接触](../../server/vibecatia/nonlinear_contact_model.py) · [分析目录][analysis] |
 | E88 制造加工 | 已验收阶梯轴单通道 XZ 车削、卡爪干涉、双刀塔轨迹的连续间隙与排程。已有钻铣、指定机型的曲面五轴程序及回读 | 双通道机床专用同步后处理、通用机床运动链定义和跨机型验证仍缺样件。 [车削模型](../../server/vibecatia/turning.py) · [加工目录][machining] |
 | E89 独立二维设计 | 已验收独立布局、参数化孔组与多边形、细部复用、放置尺寸、三维关联基准和修订版 DXF | 任意二维曲线细部、多视图间的投影与约束传播仍须单独验收。 [独立布局](../../server/vibecatia/layout_view.py) · [达索 V5 二维布局](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-2d-layout-for-3d-design-1-lo1_KAyWcJZCSOqMzIeVHGwqcw) |
-| E90 外观评审 | 部分。浏览器已有真实 WebGL、相机和几何选择 | 缺可持久化并交付的材质外观、灯光、场景与产品渲染。 [视口](../../web/src/Viewport.tsx) · [达索造型与渲染][scan] |
+| E90 外观评审 | 已验收装配双材质、局部平面绑定、灯光与相机持久化、可复现的 Linux 图像导出 | 贴图、环境反射、阴影和全局光照、动画及复杂材质仍需专项样件。 [图像计算](../../server/vibecatia/appearance.py) · [实时渲染](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/real-time-rendering-2-rtr_ua9zJx-JQzig60EL7LbqPA) |
 | E91 人体工学 | 未见入口 | 数字人尺寸、姿态、维修伸手可达性与视野分析。 [数字样机目录][synthesis] |
 | E92 标准件与企业目录 | 部分。内置 ISO 4762 螺钉和 ISO 7089 垫圈，有单独的特征模板 | 缺可维护的目录分类、系列尺寸和配套选型，以及企业标准件更新对 BOM 的影响检查。 [标准件实现](../../server/vibecatia/standard_parts.py) · [达索装配设计][assembly] |
 | E93 供应商交换 | 部分。已有自有项目包、STEP 和冻结交付清单 | 缺按实例和属性选择性发布，仅交付外壳、指定接口及获准标注。 [项目包](../reference/project-package.md) · [Product Data Filtering][df1] |

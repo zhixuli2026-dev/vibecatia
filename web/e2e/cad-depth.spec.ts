@@ -1228,6 +1228,102 @@ test("E89B real conversation moves the selected published hole's instance and re
   expect(second.measurements.publications.mounting.origin).toEqual([58,-4,6]);
 });
 
+async function reviewHousing(request:APIRequestContext,withScene=false){
+  const document=plate(40,30,20);
+  const {project,root}=await seed(request,"E90 壳体外观",{features:[...document.features,
+    {id:"shell",kind:"shell",body:"solid",opening:"+Z",thickness:2}],outputs:["shell"]});
+  const assembly=await data(request,root+"/assemblies",{name:"壳体外观评审"});
+  const path=root+"/assemblies/"+assembly.id;
+  const scene={id:"studio1",width:240,height:200,background:"#142233",ambient:0.4,
+    camera:{eye:[45,-65,45],target:[0,0,9],up:[0,0,1],projection:"orthographic",height_mm:62,fov_deg:36},
+    lights:[{direction:[1,-1,2],intensity:0.8,color:"#ffffff"}],
+    materials:{body:{color:"#d92828",roughness:0.55,metallic:0},accent:{color:"#1833d6",roughness:0.25,metallic:0}},
+    bindings:[{instance:"case",material:"body"},{instance:"case",material:"accent",face:{source:"case",side:"-Y"}}]};
+  await data(request,path+"/revisions",{base_revision:0,command_id:randomUUID(),document:{
+    instances:[{id:"case",name:"壳体",source:{kind:"part",project_id:project.id,revision:1},fixed:true}],
+    ...(withScene ? {render_scenes:[scene]} : {})}});
+  return {project,root,assembly,path,scene};
+}
+
+test("E90 renders two housing finishes from saved geometry, changes lighting and reopens the original photograph",async({page,request})=>{
+  test.setTimeout(180_000);
+  const {project,root,assembly,path}=await reviewHousing(request);
+  await open(page,project.id,"装配");await label(page,"打开装配").selectOption(assembly.id);
+  await page.getByText("产品外观与渲染",{exact:true}).click();
+  await button(page,"新建外观场景").click();
+  await label(page,"相机投影").selectOption("orthographic");
+  await label(page,"取景高度 mm").fill("62");
+  await label(page,"图像宽 px").fill("240");await label(page,"图像高 px").fill("200");
+  await label(page,"颜色 body").fill("#d92828");await label(page,"颜色 accent").fill("#1833d6");
+  await label(page,"金属度 body").fill("0");await label(page,"金属度 accent").fill("0");
+  await label(page,"灯光强度 1").fill("0.8");
+  await button(page,"应用场景").click();
+  async function saveReview(n:number){
+    await button(page,"保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 "+n,{exact:true})).toBeVisible();
+    return data(request,path+"/revisions/"+n);
+  }
+  const authored=await saveReview(2);
+  async function readPhoto(){
+    await button(page,"渲染场景 studio1").click();
+    const image=page.getByRole("img",{name:"产品渲染 studio1"});
+    await expect(image).toBeVisible();
+    return image.evaluate(async node=>{
+      const img=node as HTMLImageElement;await img.decode();
+      const canvas=document.createElement("canvas");canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
+      const ctx=canvas.getContext("2d")!;ctx.drawImage(img,0,0);
+      const {data}=ctx.getImageData(0,0,canvas.width,canvas.height);
+      let red=0,blue=0,brightness=0;
+      for(let i=0;i<data.length;i+=4){
+        const [r,g,b]=[data[i],data[i+1],data[i+2]];
+        if(r>2*b)red++;if(b>2*r)blue++;if(b>2*r || r>2*b)brightness+=r+g+b;
+      }
+      return {width:canvas.width,height:canvas.height,red,blue,brightness,corner:[...data.slice(0,3)]};
+    });
+  }
+  const original=await readPhoto();
+  expect(original.width).toBe(240);expect(original.height).toBe(200);expect(original.red).toBeGreaterThan(1000);
+  expect(original.blue).toBeGreaterThan(800);expect(original.corner).toEqual([232,237,242]);
+  const download=page.waitForEvent("download");await button(page,"下载场景 PNG studio1").click();
+  const originalPng=await readFile((await (await download).path())!);
+  expect(originalPng.subarray(1,4).toString()).toBe("PNG");
+  expect(originalPng.includes(Buffer.from(assembly.id))).toBe(true);
+  await button(page,"编辑场景 studio1").click();await label(page,"灯光强度 1").fill("0.2");await button(page,"应用场景").click();
+  const dimmed=await saveReview(3);
+  expect(dimmed.document.render_scenes[0].bindings).toEqual(authored.document.render_scenes[0].bindings);
+  expect(dimmed.document.render_scenes[0].camera).toEqual(authored.document.render_scenes[0].camera);
+  expect((await readPhoto()).brightness).toBeLessThan(original.brightness);
+  await page.reload();await button(page,"打开列表").click();await label(page,"打开项目").selectOption(project.id);
+  await button(page,"装配").click();await label(page,"打开装配").selectOption(assembly.id);
+  await page.getByText("产品外观与渲染",{exact:true}).click();
+  await button(page,"编辑场景 studio1").click();await expect(label(page,"灯光强度 1")).toHaveValue("0.2");
+  const oldFile=await request.get(path+"/revisions/2/scenes/studio1.png",{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect((await oldFile.body()).equals(originalPng)).toBe(true);
+  expect((await data(request,root)).current_revision).toBe(1);
+  expect(dimmed.measurements.volume).toBeCloseTo(40*30*20-36*26*18);
+});
+
+test("E90B real conversation changes the chosen housing face finish and then only its scene lighting",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const {project,assembly,path}=await reviewHousing(request,true);
+  await open(page,project.id,"装配");await label(page,"打开装配").selectOption(assembly.id);
+  await page.locator(".feature-list").getByRole("button",{name:/case/}).click();await button(page,"设计对话").click();
+  const first=await data(request,path+"/revisions/1");
+  async function ask(prompt:string,n:number){
+    await label(page,"校验通过后直接保存").check();
+    await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:130_000});
+    return data(request,path+"/revisions/"+n);
+  }
+  const changed=await ask("选中壳体的现有外观场景 studio1，把它局部负 Y 外表面所用的 accent 材质颜色设为 #20aa49，其他材质、绑定、相机、灯光都原样保存。",2);
+  const before=first.document.render_scenes[0], color=changed.document.render_scenes[0];
+  expect(color).toEqual({...before,materials:{...before.materials,accent:{...before.materials.accent,color:"#20aa49"}}});
+  const lit=await ask("继续修改刚才的同一个场景，把原来那盏平行光的强度调到 0.3，保留刚改的表面颜色和其他设置，直接保存。",3);
+  expect(lit.document.render_scenes[0]).toEqual({...color,lights:[{...color.lights[0],intensity:0.3}]});
+  expect(lit.measurements.volume).toBe(first.measurements.volume);
+});
+
 async function pickShaftRim(page:Page, radius:4|6) {
   const viewport=label(page,"CAD 三维视口");
   await expect(viewport).toHaveAttribute("aria-busy","false");
