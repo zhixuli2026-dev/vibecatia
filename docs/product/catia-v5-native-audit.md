@@ -8,7 +8,7 @@
 
 E77 后续已完成平面折线驱动的矩形空心型材、斜切、指定焊长的内角焊缝、切割清单及图纸更新。空间分支节点、其他型材截面和其他焊接工艺需各自样件验收。 [焊接机架实测](../quality/implementation-status.md#矩形型材焊接机架)
 
-E78 已验证中性 STEP 等厚直壁件的壁与折弯识别、局部展开打孔、折回、展开图交付及局部变厚诊断。E78A/B/C 扩展至有厚度的圆柱卷壁，分别量测成形内外径、中性层下料、关联圆边以及修改 K 因子后的旧修订。E78D/E 增加跨起缝的矩形贯穿窗口，要求在旧、新两版的切割文件和成形体中独立核对位置。E78F/G/H 增加光滑圆锥台料斗，核对法向板厚、两道实际料口、精确圆弧下料和三维关联。E78J/K/L 增加整圆外缘及孔口曲边翻边，分别验证成形几何、等厚体积毛坯和仅生成成形件。方圆过渡、折线压弯料斗、沿非圆边的法兰及任意形状的卷壁开口仍需独立工件。 [卷壁实测](../quality/implementation-status.md#卷壁的成形实体与中性层下料) [折弯板实测](../quality/implementation-status.md#从中性-step-识别折弯并局部展开加工) · [展开验收场景](../quality/product-e2e-requirements.md) · [达索钣金参数与关联图纸](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-sheetmetal-design-1-sm1_IUknWOluSS6nOdchWlXrgQ)
+E78 已验证中性 STEP 等厚直壁件的壁与折弯识别、局部展开打孔、折回、展开图交付及局部变厚诊断。E78A/B/C 扩展至有厚度的圆柱卷壁，分别量测成形内外径、中性层下料、关联圆边以及修改 K 因子后的旧修订。E78D/E 增加跨起缝的矩形贯穿窗口，要求在旧、新两版的切割文件和成形体中独立核对位置。E78F/G/H/I 增加光滑圆锥台料斗，核对法向板厚、两道实际料口、精确圆弧下料，以及跨轮对话中两次三维拾取的顺序和关联。E78J/K/L 增加整圆外缘及孔口曲边翻边，分别验证成形几何、等厚体积毛坯和仅生成成形件。方圆过渡、折线压弯料斗、沿非圆边的法兰及任意形状的卷壁开口仍需独立工件。 [卷壁实测](../quality/implementation-status.md#卷壁的成形实体与中性层下料) [折弯板实测](../quality/implementation-status.md#从中性-step-识别折弯并局部展开加工) · [展开验收场景](../quality/product-e2e-requirements.md) · [达索钣金参数与关联图纸](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-sheetmetal-design-1-sm1_IUknWOluSS6nOdchWlXrgQ)
 
 E79 已验证两片 XYZ 扫描配准、清理、定位坏区、重拟合圆柱面、STEP 交付和项目包恢复。E79C/D 扩展至矩形投影域上的双曲率外板，第三测站的点号能定位到偏差位置。扫描网格修补、自动分片、带悬垂的多片自由曲面仍待开发。 [圆柱扫描](../quality/implementation-status.md#两片扫描的配准拟合与交付) · [双曲率外板](../quality/implementation-status.md#双曲率扫描外板与第三测站)
 
