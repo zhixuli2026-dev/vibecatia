@@ -6,10 +6,11 @@ from uuid import UUID
 from pydantic import Field, FiniteFloat, StringConstraints, model_validator
 
 from .assembly_model import Source
-from .model import Identifier, Record
+from .model import Identifier, PublicationName, Record
 
 
-Kind = Literal["front", "top", "right", "isometric", "section", "detail", "flat_pattern"]
+Kind = Literal["front", "top", "right", "isometric", "section", "detail", "flat_pattern",
+               "auxiliary", "stepped_section", "broken", "breakout"]
 Format = Literal["pdf", "dxf"]
 Paper = Literal["A4", "A3"]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -20,6 +21,54 @@ Point = tuple[FiniteFloat, FiniteFloat]
 Side = Literal["bottom", "left", "top", "right"]
 Tolerance = Annotated[FiniteFloat, Field(ge=0, le=1000)]
 DatumLetter = Annotated[str, StringConstraints(pattern=r"^[A-Z]$")]
+
+
+class PublishedFrame(Record):
+    path: Annotated[tuple[Identifier, ...], Field(max_length=8)] = ()
+    publication: PublicationName
+
+
+class Auxiliary(Record):
+    kind: Literal["auxiliary"]
+    plane: PublishedFrame
+
+
+class AssemblyHoleCenter(Record):
+    drilling: Identifier
+    center: Annotated[int, Field(ge=1, le=128)]
+
+
+class SourceGeometry(Record):
+    source: Source
+
+
+class SteppedSection(Record):
+    kind: Literal["stepped_section"]
+    along: Literal["X", "Y"] = "X"
+    stations: Annotated[list[PublishedFrame | AssemblyHoleCenter | Point], Field(min_length=2, max_length=16)]
+
+
+class Broken(Record):
+    kind: Literal["broken"]
+    projection: Literal["front", "top", "right"] = "front"
+    interval: Point
+    gap_mm: Annotated[FiniteFloat, Field(gt=0)] = 5
+
+    @model_validator(mode="after")
+    def leaves_material(self):
+        if self.interval[1] - self.interval[0] <= self.gap_mm:
+            raise ValueError("断裂区间须从小到大，且长于图上保留的间距。")
+        return self
+
+
+class Breakout(Record):
+    kind: Literal["breakout"]
+    projection: Literal["front", "top", "right"] = "front"
+    outline: Annotated[list[Point], Field(min_length=3, max_length=64)]
+    depth_mm: Annotated[FiniteFloat, Field(gt=0)]
+
+
+SpecialView = Annotated[Auxiliary | SteppedSection | Broken | Breakout, Field(discriminator="kind")]
 
 
 class View(Record):
@@ -35,9 +84,15 @@ class View(Record):
     )
     magnification: Annotated[FiniteFloat, Field(ge=1.25, le=10)] | None = Field(default=None, exclude_if=lambda value: value is None)
     flat_feature: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    construction: SpecialView | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_view(self):
+        if self.kind in {"auxiliary", "stepped_section", "broken", "breakout"}:
+            if self.construction is None or self.construction.kind != self.kind:
+                raise ValueError(f"视图 {self.id} 缺少匹配的投影或剖切定义。")
+        elif self.construction is not None:
+            raise ValueError("该视图类型不接受额外剖切定义。")
         detail = (self.detail_from, self.detail_center, self.detail_size, self.magnification)
         if self.kind == "detail" and any(item is None for item in detail):
             raise ValueError("A detail view requires a source view, projected center, size and magnification")
@@ -156,7 +211,7 @@ class Drawing(Draft):
         return self
 
     def validate_page(self, page: Page):
-        standard = [view.kind for view in page.views if view.kind not in {"section", "detail"}]
+        standard = [view.kind for view in page.views if view.kind in {"front", "top", "right", "isometric", "flat_pattern"}]
         if not page.views or len(page.views) > (4 if page.paper == "A4" else 8):
             raise ValueError("An A4 page needs one to four views and an A3 page one to eight")
         if len(set(standard)) != len(standard) or len({view.id for view in page.views}) != len(page.views):
@@ -187,7 +242,7 @@ class Drawing(Draft):
                 raise ValueError(f"Annotation {mark.id} requires an appropriate orthographic view")
             if isinstance(mark, (Dimension, EdgeAnnotation)) and mark.hole is not None and kind not in ("front", "top", "right", "flat_pattern"):
                 raise ValueError(f"Annotation {mark.id} requires an orthographic hole view")
-            if isinstance(mark, Balloon) and (not page.include_bom or kind in ("section", "detail", "flat_pattern")):
+            if isinstance(mark, Balloon) and (not page.include_bom or kind not in ("front", "top", "right", "isometric")):
                 raise ValueError(f"Balloon {mark.id} requires an assembly bill of materials and a projection view")
             if isinstance(mark, GeometricTolerance) and not set(mark.datums).issubset(letters):
                 raise ValueError(f"Annotation {mark.id} refers to an undefined datum letter")

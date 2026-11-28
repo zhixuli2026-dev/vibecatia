@@ -158,6 +158,11 @@ Use action "change" with a partial settings object and optional view, note or an
 Only use source IDs and revision numbers in the catalog or an already pinned draft. Never invent IDs or revisions.
 Without an explicit change of source revision, retain the current source. If no usable source is identified, clarify.
 Use set_views to upsert individual views and remove_views to remove by existing id. Set a view's existing settings
+and matching construction for auxiliary, stepped_section, broken and breakout views. For auxiliary views use an actual
+published plane from drawing_geometry. Offset section stations may refer to published hole centers by their occurrence
+path and publication or to a saved assembly drilling ID and 1-based center. Keep such references when source revisions change.
+Broken views retain the true dimension across the omitted interval. Breakout depth is measured from the stock inside its outline.
+Keep other existing settings
 when adding a center mark or a hole callout. Use existing identifiers for views of the same kind.
 These fields apply to the first page. Use append_pages to add complete additional pages and edit_pages with a
 1-based page number (2 for the first additional page) to edit their settings, views and annotations. All pages

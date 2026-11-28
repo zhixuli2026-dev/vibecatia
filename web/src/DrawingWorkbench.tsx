@@ -5,6 +5,7 @@ import type { Project } from "./api";
 import { DrawingAgent } from "./DrawingAgent";
 import type { Proposal } from "./DrawingAgent";
 import { DrawingAnnotations, DrawingNumber as Numeric } from "./DrawingAnnotations";
+import { DrawingSectionViews, specialKinds } from "./DrawingSectionViews";
 import { DraftRecovery } from "./DraftRecovery";
 import { DocumentExports, enqueueDocumentExport } from "./DocumentExports";
 import { EngineeringReleases } from "./EngineeringReleases";
@@ -397,7 +398,7 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
                 装配明细表</label>}
             </div>
             <section aria-label="选用图纸视图" className="assembly-inspector-section"><h2>视图</h2>
-              {Object.entries(viewNames).map(([kind, title]) => {
+              {Object.entries(viewNames).filter(([kind]) => !specialKinds.has(kind)).map(([kind, title]) => {
                 const active = draft.views.find(view => view.kind === kind);
                 const enabled = !!active;
                 const unavailable = kind === "detail" ? !orthographic.length : kind === "flat_pattern" ? !availableFlats.length : false;
@@ -453,6 +454,9 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
                       item.id === view.id ? { ...item, [key]: event.target.checked } : item) })} />{text}</label>)}
               </fieldset>)}
             </section>
+            {draft.source && <DrawingSectionViews key={destination + "/" + currentPage} token={token} endpoint={destination}
+              source={draft.source} views={draft.views} annotations={draft.annotations ?? []} locked={locked} capacity={viewCapacity}
+              change={views => change({ views })} />}
             <DrawingAnnotations disabled={busy} editable={editable} draft={draft}
               references={references}
               results={previewed || !dirty ? displayed?.annotations : undefined}

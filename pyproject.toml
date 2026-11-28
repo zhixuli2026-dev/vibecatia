@@ -20,7 +20,10 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8,<10"]
+dev = [
+    "pypdf>=5,<7",
+    "pytest>=8,<10",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["server"]

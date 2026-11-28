@@ -1,11 +1,17 @@
 export type Source = { kind: "part"; project_id: string; revision: number }
   | { kind: "assembly"; assembly_id: string; revision: number };
 export const viewNames = { front: "主视图", top: "俯视图", right: "右视图", isometric: "等轴测", section: "剖切截面",
-  detail: "局部详图", flat_pattern: "钣金展开" };
+  detail: "局部详图", flat_pattern: "钣金展开", auxiliary: "辅助视图", stepped_section: "阶梯剖视", broken: "断裂视图", breakout: "局部剖视" };
 export type ViewKind = keyof typeof viewNames;
 export type Point = [number, number];
+export type Frame = { path: string[]; publication: string };
+export type Station = Point | Frame | { drilling: string; center: number };
+export type Direction = "front" | "top" | "right";
+export type Construction = { kind: "auxiliary"; plane: Frame } | { kind: "stepped_section"; along: "X" | "Y"; stations: Station[] }
+  | { kind: "broken"; projection: Direction; interval: Point; gap_mm: number }
+  | { kind: "breakout"; projection: Direction; outline: Point[]; depth_mm: number };
 export type View = { id: string; kind: ViewKind; section_height: number; center_marks?: boolean; hole_callouts?: boolean;
-  detail_from?: string; detail_center?: Point; detail_size?: Point; magnification?: number; flat_feature?: string };
+  detail_from?: string; detail_center?: Point; detail_size?: Point; magnification?: number; flat_feature?: string; construction?: Construction };
 export type Note = { id: string; text: string; position: Point };
 type Mark = { id: string; view: string };
 type Positioned = Mark & { position: Point };

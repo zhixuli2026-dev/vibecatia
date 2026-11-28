@@ -31,7 +31,7 @@ function newMark(id: string, view: string, kind: Annotation["kind"], letters: st
 
 function supported(view: Document["views"][number], kind: Annotation["kind"]) {
   return kind === "dimension" ? !["isometric", "detail"].includes(view.kind) :
-    kind === "balloon" ? !["section", "detail", "flat_pattern"].includes(view.kind) : true;
+    kind === "balloon" ? ["front", "top", "right", "isometric"].includes(view.kind) : true;
 }
 
 function samePoint(left: Point, right?: Point | null) {

@@ -273,6 +273,7 @@ summary { cursor: pointer; margin-bottom: 8px; }
 .drawing-line { fill: none; stroke: #131b1e; stroke-width: .28; }
 .drawing-line.HIDDEN { stroke: #505c62; stroke-width: .14; stroke-dasharray: 1.5 1.1; }
 .drawing-line.DIMENSION { stroke: #374952; stroke-width: .14; }
+.drawing-line.HATCH { stroke-width: .14; }
 .drawing-line.CENTER { stroke: #374952; stroke-width: .14; stroke-dasharray: 2.5 .8 .5 .8; }
 .drawing-line.DETAIL, .drawing-line.BEND_UP, .drawing-line.BEND_DOWN, .drawing-line.FORM_UP, .drawing-line.FORM_DOWN {
   stroke-width: .17; stroke-dasharray: 1.5 1.1;

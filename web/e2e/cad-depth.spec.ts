@@ -294,6 +294,98 @@ test("E72 scopes counterbored, through and tapped assembly holes to one three-pl
   await check(imported, 3, 2);
 });
 
+test("E73A updates an offset section when a named hole moves and publishes its auxiliary view on page two", async ({ page, request }) => {
+  const stock = plate(80, 26, 10);
+  const { project, root } = await seed(request, "E73 剖视板", { ...stock, features: [...stock.features,
+    { id: "machined", kind: "holes", body: "solid", diameter: 6, support: { source: "solid", side: "+Z" },
+      centers: [{ id: "a", point: [-18, -4] }, { id: "b", point: [16, 6] }] },
+    { id: "faceprofile", kind: "sketch", profiles: [{ kind: "rectangle", width: 20, height: 12 }] },
+    { id: "blank", kind: "extrude", sketch: "faceprofile", distance: 3 },
+    { id: "inclined", kind: "transform", source: "blank", axis: "X", angle: 30, translation: [55, 0, 0] }],
+    outputs: ["machined", "inclined"], publications: { P1: { kind: "feature_hole", source: "machined", center: "a" },
+      P2: { kind: "feature_hole", source: "machined", center: "b" },
+      Slope: { kind: "plane", reference: { source: "inclined", normal: [0, -0.5, Math.sqrt(3) / 2] } } } });
+  await open(page, project.id, "工程图");
+  await label(page, "新图纸名称").fill("定位与安装面");
+  await button(page, "新建图纸").click();
+  await label(page, "图纸源模型").selectOption("part:" + project.id);
+  const id = await label(page, "打开图纸").inputValue();
+  await label(page, "图幅").selectOption("A3");
+  await page.getByText("生产图纸视图", { exact: true }).click();
+  await button(page, "添加生产视图").click();
+  await label(page, "剖切站 1").selectOption("P1");
+  await label(page, "剖切站 2").selectOption("P1");
+  await button(page, "保存图纸修订").click();
+  await expect(page.getByText(/各站点须沿指定方向递增/).first()).toBeVisible();
+  await label(page, "剖切站 2").selectOption("P2");
+  await button(page, "添加图纸页").click();
+  await page.getByText("生产图纸视图", { exact: true }).click();
+  await label(page, "生产视图类型").selectOption("auxiliary");
+  await button(page, "添加生产视图").click();
+  await expect(label(page, "辅助投影平面")).toHaveValue("Slope");
+  await button(page, "保存图纸修订").click();
+  await expect(page.getByText("已保存 · 图纸修订 1", { exact: true })).toBeVisible();
+  const path = root + "/drawings/" + id;
+  const check = async (rev: number, x: number) => {
+    const row = await data(request, path + "/revisions/" + rev);
+    const cut = row.measurements.views.find((v: { kind: string }) => v.kind === "stepped_section");
+    expect(cut.station_centers_mm).toEqual([[-18, -4], [x, 6]]);
+    const auxiliary = row.measurements.additional_pages[0].views.find((v: { kind: string }) => v.kind === "auxiliary");
+    expect(auxiliary.plane.direction[1]).toBeCloseTo(-.5, 6);
+    const lengths = auxiliary.edge_anchors.map(([[x1, y1], [x2, y2]]: number[][]) => Math.round(Math.hypot(x1 - x2, y1 - y2) * 100) / 100);
+    expect(lengths).toEqual(expect.arrayContaining([20, 12]));
+  };
+  await check(1, 16);
+  await button(page, "零件").click();
+  await page.locator(".feature-list").getByText("machined", { exact: true }).click();
+  await button(page, "编辑特征").click();
+  await page.getByRole("group", { name: "孔中心 2 · b", exact: true }).getByLabel("中心 X mm", { exact: true }).fill("20");
+  await button(page, "应用特征").click();
+  await save(page, project.id, 2);
+  await button(page, "工程图").click();
+  await label(page, "打开图纸").selectOption(id);
+  await button(page, "采用图纸来源新修订").click();
+  await button(page, "保存图纸修订").click();
+  await expect(page.getByText("已保存 · 图纸修订 2", { exact: true })).toBeVisible();
+  await check(2, 20);
+  await check(1, 16);
+  const exportFile = page.waitForEvent("download");
+  await button(page, "下载图纸").click();
+  expect((await readFile((await (await exportFile).path())!)).toString("latin1")).toMatch(/\/Count\s+2\b/);
+});
+
+test("E73B retains true shaft length across a break and measures a bounded local cut", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E73 长轴", { features: [
+    { id: "profile", kind: "sketch", plane: "YZ", profiles: [{ kind: "circle", diameter: 16 }] },
+    { id: "shaft", kind: "extrude", sketch: "profile", distance: 120 }], outputs: ["shaft"] });
+  await open(page, project.id, "工程图");
+  await label(page, "新图纸名称").fill("长轴加工图");
+  await button(page, "新建图纸").click();
+  await label(page, "图纸源模型").selectOption("part:" + project.id);
+  await label(page, "图幅").selectOption("A3");
+  await page.getByText("生产图纸视图", { exact: true }).click();
+  await label(page, "生产视图类型").selectOption("broken");
+  await button(page, "添加生产视图").click();
+  await label(page, "断裂起点 mm").fill("20");
+  await label(page, "断裂终点 mm").fill("90");
+  await label(page, "生产视图类型").selectOption("breakout");
+  await button(page, "添加生产视图").click();
+  for (const [i, x] of [8, 18, 18, 8].entries()) await label(page, "边界点 " + (i + 1) + " X mm").fill(String(x));
+  await label(page, "局部剖深 mm").fill("30");
+  await button(page, "保存图纸修订").click();
+  await expect(page.getByText(/所设局部剖深/).first()).toBeVisible();
+  await label(page, "局部剖深 mm").fill("4");
+  await button(page, "保存图纸修订").click();
+  await expect(page.getByText("已保存 · 图纸修订 1", { exact: true })).toBeVisible();
+  const sheet = await data(request, root + "/drawings/" + await label(page, "打开图纸").inputValue() + "/revisions/1/sheet");
+  const shortened = sheet.views.find((v: { kind: string }) => v.kind === "broken");
+  expect(shortened.original_width_mm).toBeCloseTo(120, 5);
+  expect(shortened.drawn_width_mm).toBeCloseTo(55, 5);
+  expect(sheet.views.find((v: { kind: string }) => v.kind === "breakout").cut_area_mm2).toBeCloseTo(80, 5);
+  expect(sheet.texts).toContainEqual(expect.objectContaining({ layer: "DIMENSION", view: "broken-1", text: "120" }));
+  expect(sheet.lines.filter((line: { layer: string }) => line.layer === "BREAK")).toHaveLength(2);
+});
+
 test("E46 publishes multiple pages with independent sections and a fixed common source", async ({ page, request }) => {
   const { project, root } = await seed(request, "E46 模型", plate());
   const drawing = await data(request, root + "/drawings", { name: "多页加工图" });

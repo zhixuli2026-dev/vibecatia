@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from . import agent, assembly_model as assembly, drawing_agent, drawing_model as spec, preview_model
+from . import agent, assembly_context, assembly_model as assembly, drawing_agent, drawing_model as spec, preview_model
 from .assembly_api import ConfirmProposal, NewDocument, RestoreDocument, Revision, load_source_models, source_catalogue
 from .documents import DocumentStore
 from .repository import MissingDocument, MissingProject, MissingRevision, ProjectAccessDenied, RevisionConflict
@@ -28,6 +28,25 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
     def read_document(owner, project_id, drawing_id, revision):
         row = store().revision(owner, project_id, drawing_id, revision)
         return spec.Drawing.model_validate(row["document"])
+
+    def source_geometry(owner, project_id, drawing_id, source):
+        root = preview_model.drawing_root(spec.Draft(title="图纸来源", source=source))
+        definitions, _ = load_source_models(repository(), owner, project_id, drawing_id, root)
+        if isinstance(source, assembly.PartSource):
+            leaves = [((), (), source)]
+            holes = []
+        else:
+            document = definitions[source][1]
+            leaves = [(row["path"], row["names"], assembly.PartSource.model_validate(row["part"]))
+                      for row in assembly_context.catalogue(document, definitions)]
+            holes = [{"drilling": hole.id, "center": i + 1} for hole in document.drilling for i in range(len(hole.centers))]
+        rows, saved = [], {}
+        for path, names, part in leaves:
+            if part not in saved:
+                saved[part] = repository().revision(owner, part.project_id, part.revision)["measurements"].get("publications", {})
+            rows.extend({"path": path, "names": names, "publication": name, "kind": frame["kind"]}
+                        for name, frame in saved[part].items() if frame["kind"] in {"plane", "point", "axis"})
+        return {"frames": rows, "hole_centers": holes}
 
     def calculate(owner, project_id, drawing_id, document, output=None, format=None):
         root = preview_model.drawing_root(document)
@@ -67,6 +86,11 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
     @api.get("/{drawing_id}")
     def get(project_id: UUID, drawing_id: UUID, owner: str = Depends(authenticate)):
         return store().get(owner, project_id, drawing_id)
+
+    @api.post("/{drawing_id}/source-geometry")
+    def references(project_id: UUID, drawing_id: UUID, request: spec.SourceGeometry, owner: str = Depends(authenticate)):
+        store().get(owner, project_id, drawing_id)
+        return source_geometry(owner, project_id, drawing_id, request.source)
 
     @api.get("/{drawing_id}/revisions")
     def history(project_id: UUID, drawing_id: UUID, owner: str = Depends(authenticate)):
@@ -147,6 +171,7 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
             context["previous_clarification"] = {"request": previous["prompt"], "question": previous["plan"]["message"]}
         if draft.source and draft.views:
             try:
+                context["drawing_geometry"] = source_geometry(owner, project_id, drawing_id, draft.source)
                 if isinstance(draft.source, assembly.PartSource):
                     source_row = repository().revision(owner, draft.source.project_id, draft.source.revision)
                     context["available_flat_patterns"] = list(source_row["measurements"].get("sheet_metal", {}))
