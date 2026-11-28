@@ -174,6 +174,11 @@ class CagePlan(model.Record):
                              Field(discriminator="kind")]] = Field(default_factory=list)
 
 
+class PickedPairIntent(model.Record):
+    action: Literal["angle", "distance", "other"]
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
 class RecoveredDimension(model.Record):
     dimension: Literal["hole_diameter", "pocket_depth"]
     original_mm: Annotated[FiniteFloat, Field(gt=0)]
@@ -404,6 +409,22 @@ class ModelService:
         if conversation is not None:
             user_input["conversation"] = conversation
         group_request = request.casefold()
+        context = conversation or {}
+        picks = context.get("selected", [])
+        if (context.get("focused_part") and len(context.get("references", [])) <= 1 and len(picks) == 2
+                and all(p.get("kind") in ("face", "edge") and p.get("reference") for p in picks)
+                and any(word in group_request for word in ("夹角", "角度", "距离", "间距", "angle", "distance", "gap"))):
+            intent = self.complete(
+                "Interpret the user's request about the two currently picked items. Choose angle or distance "
+                "only for a single read-only measurement between these exact picks. Choose other for changes, "
+                "compound requests, comparisons, references to other items or ambiguous instructions. Describe "
+                "the requested check in the user's language without guessing the result. Return JSON matching: "
+                + json.dumps(PickedPairIntent.model_json_schema()), PickedPairIntent,
+                {"request": request, "items": [{"kind": p["kind"], "source": p["reference"]["source"]} for p in picks]})
+            if intent.action != "other":
+                first, second = ({"kind": p["kind"], "reference": p["reference"]} for p in picks)
+                check = inspection_model.GeometryMeasurement(kind=intent.action, first=first, second=second)
+                return Plan(action="inspect", message=intent.message, inspections=[check])
         cage_features = [f for f in draft.features if isinstance(f, model.BranchedCage)]
         cage_words = ("三叉", "三岔", "分叉", "分支手柄", "分支控制", "分支细分", "半锐", "控制棱", "branched", "three-port", "three-ended", "semi-sharp")
         contextual_words = ("刚才", "刚刚", "这条", "折痕", "挤出", "笼面", "顶点", "crease", "that edge", "extrude", "vertex")

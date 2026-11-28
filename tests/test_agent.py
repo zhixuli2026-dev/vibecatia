@@ -1,9 +1,33 @@
 import pytest
 
 from test_geometry import plate
-from vibecatia.agent import Draft, InvalidPlan, Plan, apply_plan, check_selected_hole_constraints
+from vibecatia.agent import Draft, InvalidPlan, ModelService, PickedPairIntent, Plan, apply_plan, check_selected_hole_constraints
 from vibecatia.geometry import rebuild
 from vibecatia.model import Document
+
+
+@pytest.mark.parametrize("action", ["angle", "distance", "other"])
+def test_measure_pair_uses_saved_references_and_leaves_compound_requests_to_full_planner(monkeypatch, action):
+    picks = [{"kind": "face", "reference": {"source": "plate", "normal": [0.6, 0, 0.8],
+                                             "plane_distance": 12.345678901, "region_point": [14, 0, 4.93209862625]}},
+             {"kind": "face", "reference": {"source": "plate", "side": "+Y"}}]
+    request = {"angle": "这两个面夹角多少？", "distance": "这两个面的距离呢？",
+               "other": "先测夹角，再钻孔。"}[action]
+    def complete(self, instructions, schema, payload):
+        if schema is PickedPairIntent:
+            assert payload["items"] == [{"kind": "face", "source": "plate"}] * 2
+            return schema(action=action, message="检查选中几何")
+        assert action == "other" and schema is Plan
+        return Plan(action="clarify", message="钻孔的直径是多少？")
+    monkeypatch.setattr(ModelService, "complete", complete)
+    plan = ModelService("http://model.test", "model").generate(
+        Draft.model_validate(plate()), request, None, conversation={"selected": picks, "focused_part": {"revision": 1}})
+    if action == "other":
+        assert plan.action == "clarify" and not plan.inspections
+    else:
+        check, = plan.inspections
+        assert plan.action == "inspect" and not plan.commands and check.kind == action
+        assert [p.model_dump(mode="json", exclude_none=True) for p in (check.first, check.second)] == picks
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
