@@ -447,6 +447,10 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 
 `max_gaussian_per_mm2` 是成品曲面绝对高斯曲率的允许上界，单位 mm⁻²，范围 1e-12 至 0.01，默认 1e-7。发布的 `coupled_blends[id]` 中 `mode` 为 `developable`，`gaussian_bound_per_mm2` 是对整张输出曲面求得的保守上界。五条可定位母线以 `section_mm` 保存，两端的比例相对于各自原始有向边的完整弧长，因此可用于量取被裁短的部分。 [计算与适用范围](../decisions/0022-developable-ruled-sheets.md)
 
+在 `developable` 中提供 `flat_tolerance_mm` 可生成该开放直纹面的平面下料轮廓。公差为 0.001 至 1 mm，省略时只生成三维面。保存的 `coupled_blends[id].flat_pattern` 包含毫米坐标的闭合外轮廓 `outline`、三条参考母线 `rulings`、三维板面积与下料面积（mm²）、两边的三维及二维折线长度、最大边长差、弦上采样偏差与基于控制多边形的弦偏差上界（mm）。轮廓经过自交和面积检查。结果以该几何面作为展开基准，材料厚度和回弹需要独立的工艺输入。
+
+`GET /api/projects/{id}/revisions/{revision}/developable/{feature_id}/flat.dxf` 按访问身份读取该修订的展开轮廓；未启用展开的修订返回 404。毫米 DXF 在 `CUT` 图层保存一条闭合折线，三条定位母线单列于 `RULINGS`。工程图中的 `flat_pattern` 视图可用 `flat_feature` 引用该特征，随图纸源修订重建。 [展开方法与精度](../decisions/0023-developed-cutting-patterns.md)
+
 ## 混合零件中的嵌套几何集
 
 确认过的对话变更会记录移动特征、目标集合和当时的前插成员。下一条消息引用“刚才移动的曲面”时可以区分被移动的对象和用于定位顺序的另一个成员。

@@ -1,16 +1,20 @@
-import type { FlatPattern } from "./api";
+import type { DevelopedPattern, FlatPattern } from "./api";
 
 const number = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 5 });
 
-export function FlatPatternView({ profile }: { profile: FlatPattern }) {
+type DisplayProfile = Omit<FlatPattern, "thickness" | "k_factor"> & Partial<Pick<DevelopedPattern, "rulings">>;
+
+export function FlatPatternView({ profile }: { profile: DisplayProfile }) {
   const span = Math.max(profile.length, profile.width);
   const margin = span * 0.05;
   return <div className="drawing-canvas">
-    <svg className="drawing-paper" role="img" aria-label="钣金展开图"
+    <svg className="drawing-paper" role="img" aria-label={profile.rulings ? "可展板展开图" : "钣金展开图"}
       viewBox={`${-margin} ${-margin} ${profile.length + 2 * margin} ${profile.width + 2 * margin}`}>
       {profile.outline ? <polygon className="drawing-line VISIBLE"
         points={profile.outline.map(([x, y]) => `${x},${profile.width - y}`).join(" ")} /> :
         <rect width={profile.length} height={profile.width} className="drawing-line VISIBLE" />}
+      {profile.rulings?.map(([[x1, y1], [x2, y2]], i) =>
+        <line key={i} className="drawing-line RULINGS" x1={x1} x2={x2} y1={profile.width - y1} y2={profile.width - y2} />)}
       {profile.bends.map(bend => {
         const [[x1, y1], [x2, y2]] = bend.points ?? [[bend.x, bend.end_y ?? profile.width], [bend.x, bend.start_y ?? 0]];
         return <line key={bend.id} className={`drawing-line ${bend.direction === "up" ? "BEND_UP" : "BEND_DOWN"}`}

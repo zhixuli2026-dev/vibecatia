@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -29,6 +31,9 @@ def test_planner_retries_a_broken_connection_once_with_the_same_input(monkeypatc
         with pytest.raises(ModelUnavailable):
             service.complete("plan", Plan, {"revision":4})
     assert len(requests) == expected_calls and len(set(requests)) == 1
+    payload = json.loads(requests[0])
+    assert payload["response_format"] == {"type": "json_object"}
+    assert "json" in payload["messages"][0]["content"].casefold()
 
 
 @pytest.mark.parametrize("action", ["angle", "distance", "other"])

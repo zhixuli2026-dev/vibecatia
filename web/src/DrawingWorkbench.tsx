@@ -80,7 +80,7 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
   const [committed, setCommitted] = useState<Sheet | null>(null);
   const [agentSheet, setAgentSheet] = useState<Sheet | null>(null);
   const [anchors, setAnchors] = useState<{ key: string; views: Sheet["views"] } | null>(null);
-  const [partDetails, setPartDetails] = useState<{ source: string; flats: string[]; marks: MeasuredMark[] } | null>(null);
+  const [partDetails, setPartDetails] = useState<{ source: string; flats: string[]; developed: string[]; marks: MeasuredMark[] } | null>(null);
   const [draftCommit, setDraftCommit] = useState(0);
   const [previewed, setPreviewed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -111,8 +111,10 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
     if (!pinnedPart) return;
     const abort = new AbortController();
     void new Api(token).request("/projects/" + pinnedPart, { signal: abort.signal }).then(response => response.json())
-      .then((row: { measurements?: { sheet_metal?: Record<string, unknown>; manufacturing_marks?: MeasuredMark[] } }) => {
-        if (!abort.signal.aborted) setPartDetails({source:pinnedPart, flats:Object.keys(row.measurements?.sheet_metal ?? {}),
+      .then((row: { measurements?: { sheet_metal?: Record<string, unknown>; coupled_blends?: Record<string, {flat_pattern?: unknown}>; manufacturing_marks?: MeasuredMark[] } }) => {
+        const developed = Object.entries(row.measurements?.coupled_blends ?? {}).filter(([, report]) => report.flat_pattern).map(([id]) => id);
+        if (!abort.signal.aborted) setPartDetails({source:pinnedPart, flats:[...Object.keys(row.measurements?.sheet_metal ?? {}), ...developed],
+          developed,
           marks:row.measurements?.manufacturing_marks ?? []});
       }).catch(failure => { if (!abort.signal.aborted) setError(String(failure)); });
     return () => abort.abort();
@@ -312,6 +314,7 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
   const viewCapacity = draft.paper === "A3" ? 8 : 4;
   const detail = draft.views.find(view => view.kind === "detail");
   const flatPattern = draft.views.find(view => view.kind === "flat_pattern");
+  const viewName = (view: View) => view.flat_feature && pinnedDetails?.developed.includes(view.flat_feature) ? "可展板展开" : viewNames[view.kind];
 
   return <div className="assembly-workbench drawing-workbench">
     <aside className="assembly-explorer">
@@ -439,7 +442,7 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
                   onChange={event => change({
                     views: event.target.checked ? [...draft.views, nextView(kind as ViewKind)]
                       : draft.views.filter(view => view.kind !== kind),
-                  })} />{title}</label>;
+                  })} />{kind === "flat_pattern" && pinnedDetails?.developed.length ? "展开视图" : title}</label>;
               })}
               {sections.map((section, index) => <div className="feature-row" key={section.id}>
                 <Numeric label={index ? `剖切 ${index + 1} Z mm` : "剖切 Z mm"} value={section.section_height} disabled={locked}
@@ -470,16 +473,16 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
                 <Numeric label="相对放大倍率" value={detail.magnification ?? 2} min={1.25} max={10} disabled={locked}
                   change={magnification => viewChange(detail.id, { magnification })} />
               </fieldset>}
-              {flatPattern && <label>展开特征<select disabled={locked} value={flatPattern.flat_feature}
+              {flatPattern && <label>展开特征<select aria-label="展开特征" disabled={locked} value={flatPattern.flat_feature}
                 onChange={event => viewChange(flatPattern.id, { flat_feature: event.target.value })}>
                 {!availableFlats.includes(flatPattern.flat_feature ?? "") && <option value={flatPattern.flat_feature}>当前特征不可用</option>}
                 {availableFlats.map(id => <option key={id}>{id}</option>)}
               </select></label>}
               {[...orthographic, ...(flatPattern ? [flatPattern] : [])].map(view => <fieldset
                 key={view.id} className="drawing-note">
-                <legend>{viewNames[view.kind]}标注</legend>
+                <legend>{viewName(view)}标注</legend>
                 {([["center_marks", "孔中心线"], ["hole_callouts", "孔径标注"]] as const).map(([key, text]) =>
-                  <label key={key} className="feature-check"><input type="checkbox" aria-label={viewNames[view.kind] + text}
+                  <label key={key} className="feature-check"><input type="checkbox" aria-label={viewName(view) + text}
                     checked={!!view[key]} disabled={locked} onChange={event => change({ views: draft.views.map(item =>
                       item.id === view.id ? { ...item, [key]: event.target.checked } : item) })} />{text}</label>)}
               </fieldset>)}

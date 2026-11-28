@@ -1171,7 +1171,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             history.append(entry)
         snapshot = turn["context"].get("part") or {}
         selections = snapshot.get("selections", [])
-        context = {"history": history, "selected": selections, "catalog": [], "standard_parts": standard_parts.catalogue(),
+        context = {"history": history, "selected": selections, "selected_part_id": snapshot.get("project_id"),
+                   "catalog": [], "standard_parts": standard_parts.catalogue(),
                    "focused_assembly": turn["context"].get("assembly")}
         if references := turn["context"].get("references"):
             context.update(references=references, focused_drawing=turn["context"].get("drawing"), edit_target=turn["context"].get("edit_target"))
@@ -1659,6 +1660,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with TemporaryDirectory(prefix="vibecatia-flat-pattern-") as directory:
             path = Path(directory) / f"{feature_id}-r{revision}.dxf"
             geometry_request(project_id, document, export_flat_pattern, path, feature_id)
+            return Response(path.read_bytes(), media_type="image/vnd.dxf", headers={
+                "Content-Disposition": f'attachment; filename="{path.name}"',
+            })
+
+    @app.get("/api/projects/{project_id}/revisions/{revision}/developable/{feature_id}/flat.dxf")
+    def developed_pattern(project_id: UUID, revision: RevisionNumber, feature_id: model.Identifier,
+                          owner: str = Depends(authenticate)):
+        from .sheet_metal import export_flat
+
+        source = repository().revision(owner, project_id, revision)
+        profile = source["measurements"].get("coupled_blends", {}).get(feature_id, {}).get("flat_pattern")
+        if profile is None:
+            raise HTTPException(404, "此修订没有为该可展板生成展开轮廓。")
+        with TemporaryDirectory(prefix="vibecatia-developed-") as directory:
+            path = Path(directory) / f"{feature_id}-r{revision}.dxf"
+            export_flat(profile, path)
             return Response(path.read_bytes(), media_type="image/vnd.dxf", headers={
                 "Content-Disposition": f'attachment; filename="{path.name}"',
             })

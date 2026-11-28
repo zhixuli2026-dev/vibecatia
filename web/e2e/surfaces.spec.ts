@@ -832,8 +832,7 @@ test("E74R real conversation builds a developable blank and substitutes its uppe
   close((await revision(request,id,2)).measurements.coupled_blends.blank.stations[0].first_ratio,.25);
 });
 
-test("E74S opens both editable surface examples and rechecks their delivered sections after package import",async({page,request})=>{
-  test.setTimeout(150_000);
+async function openDuctSample(page: Page) {
   await enter(page);await page.getByText("项目包",{exact:true}).click();
   const importing=page.waitForResponse(r=>r.url().endsWith("/api/projects/import-package"));
   const bytes=await readFile(new URL("../../docs/guides/examples/duct-surfaces.vibecatia",import.meta.url));
@@ -842,6 +841,12 @@ test("E74S opens both editable surface examples and rechecks their delivered sec
   expect(reply.status(),await reply.text()).toBe(201);
   const root=await reply.json();
   await expect(label(page,"打开项目")).toHaveValue(root.id);
+  return root;
+}
+
+test("E74S opens both editable surface examples and rechecks their delivered sections after package import",async({page,request})=>{
+  test.setTimeout(150_000);
+  const root=await openDuctSample(page);
   await page.locator(".feature-list").getByText("ring",{exact:true}).click();
   await expect(label(page,"桥接对应截面")).toContainText("桥接分片 6 张");
   await button(page,"定位截面 起缝").click();
@@ -857,6 +862,124 @@ test("E74S opens both editable surface examples and rechecks their delivered sec
   const changed=await save(page,panelId,3);
   close(changed.measurements.coupled_blends.blank.stations[0].first_ratio,35/80);
   expect((await revision(request,panelId,2)).document).toEqual(panel.document);
+});
+
+async function openSampleBlank(page: Page) {
+  await openDuctSample(page);
+  await label(page, "零件文档").selectOption({label:"可展锥面板"});
+  await page.locator(".feature-list").getByText("blank", {exact:true}).click();
+  return label(page, "零件文档").inputValue();
+}
+
+async function checkCutFile(page: Page, action: ReturnType<Page["getByRole"]>, rev: number, outline: number[][]) {
+  const pending = page.waitForEvent("download");
+  await action.click();
+  const download = await pending;
+  expect(download.suggestedFilename()).toBe("blank-r"+rev+".dxf");
+  const lines = (await readFile((await download.path())!, "utf8")).trim().split(/\r?\n/).map(s => s.trim());
+  const pairs: [string,string][] = [];
+  for (let i=0; i+1<lines.length; i+=2) pairs.push([lines[i],lines[i+1]]);
+  const start=pairs.findIndex(([k,v]) => k==="2" && v==="ENTITIES");
+  expect(start).toBeGreaterThan(0);
+  const entities: [string,string][][]=[];
+  for (const item of pairs.slice(start+1)) {
+    if (item[0]==="0" && item[1]==="ENDSEC") break;
+    if (item[0]==="0") entities.push([]);
+    entities.at(-1)!.push(item);
+  }
+  const onLayer=(layer:string)=>entities.filter(e => e.some(([k,v])=>k==="8" && v===layer));
+  expect(onLayer("RULINGS")).toHaveLength(3);
+  const cuts=onLayer("CUT");
+  expect(cuts).toHaveLength(1);
+  expect(cuts[0][0][1]).toBe("LWPOLYLINE");
+  expect(Number(cuts[0].find(([k])=>k==="70")?.[1]) & 1).toBe(1);
+  const values=(code:string)=>cuts[0].filter(([k])=>k===code).map(([,v])=>Number(v));
+  const xs=values("10"),ys=values("20");
+  expect(xs.length).toBe(outline.length);expect(ys.length).toBe(outline.length);
+  for (const [i,[x,y]] of outline.entries()) {
+    expect(xs[i]).toBeCloseTo(x,7);expect(ys[i]).toBeCloseTo(y,7);
+  }
+}
+
+test("E74T unfolds an imported cone, downloads its cutting boundary and places it on a pinned drawing",async({page,request})=>{
+  test.setTimeout(180_000);
+  const id=await openSampleBlank(page);
+  const headers={Authorization:"Bearer "+requireTestDeployment()};
+  expect((await request.get(`/api/projects/${id}/revisions/2/developable/blank/flat.dxf`,{headers})).status()).toBe(404);
+  await edit(page,"blank",async()=>{
+    await label(page,"生成可展板展开图").check();
+    await fill(page,"展开轮廓公差 mm",.005);
+  });
+  const saved=await save(page,id,3);
+  const flat=saved.measurements.coupled_blends.blank.flat_pattern;
+  expect(flat.rail_lengths_mm[0]).toBeCloseTo(8*Math.PI/3,4);
+  expect(flat.max_rail_error_mm).toBeLessThanOrEqual(.005);
+  await button(page,"查看可展板展开图").click();
+  const drawing=page.getByRole("img",{name:"可展板展开图"});
+  await expect(drawing.locator("line.RULINGS")).toHaveCount(3);
+  await checkCutFile(page,button(page,"下载可展板展开 DXF"),3,flat.outline);
+  await button(page,"工程图").click();
+  await label(page,"新图纸名称").fill("可展锥板下料");
+  await button(page,"新建图纸").click();
+  await option(page,"图纸源模型","part:"+id);
+  const views=page.getByRole("region",{name:"选用图纸视图"});
+  await views.getByRole("checkbox",{name:"等轴测",exact:true}).uncheck();
+  await views.getByRole("checkbox",{name:"展开视图",exact:true}).check();
+  await expect(label(page,"展开特征")).toHaveValue("blank");
+  const saving=page.waitForResponse(r=>/\/drawings\/[a-f0-9-]+\/revisions$/.test(r.url()) && r.request().method()==="POST");
+  await button(page,"保存图纸修订").click();
+  const response=await saving;
+  expect(response.status(),await response.text()).toBe(201);
+  expect((await response.json()).document.source).toMatchObject({project_id:id,revision:3});
+  const sheet=await request.get(response.url()+"/1/sheet",{headers});
+  expect(sheet.ok(),await sheet.text()).toBe(true);
+  const geometry=await sheet.json();
+  const view=geometry.views.find((item:{flat_feature?:string})=>item.flat_feature==="blank");
+  expect(view.size[0]).toBeCloseTo(flat.length,5);expect(view.size[1]).toBeCloseTo(flat.width,5);
+  expect(geometry.lines.filter((item:{layer:string})=>item.layer==="RULINGS")).toHaveLength(3);
+});
+
+test("E74U real conversation delivers two independently downloadable cutting patterns after changing the upper rail",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires an isolated real model deployment");
+  test.setTimeout(300_000);
+  const id=await openSampleBlank(page);
+  await button(page,"设计对话").click();
+  const clear=button(page,"清空选区");
+  if (await clear.isVisible()) await clear.click();
+  await button(page,"俯视").click();
+  await button(page,"拾取面").click();
+  const viewport=label(page,"设计三维视口");
+  await expect(viewport).toHaveAttribute("aria-busy","false");
+  const box=(await viewport.boundingBox())!;
+  await viewport.click({position:{x:box.width/2,y:box.height/2}});
+  await expect(label(page,"本轮参考几何")).toContainText("面");
+  async function ask(message:string, rev:number) {
+    await label(page,"校验通过后直接保存").check();
+    await label(page,"设计要求").fill(message);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+rev,{timeout:135_000});
+    return revision(request,id,rev);
+  }
+  const first=await ask("给我选中的这个面生成二维下料展开图，导出可下载的展开 DXF。轮廓公差 0.01 mm，保留三维板上的释放端、边界和之前的输出。",3);
+  await expect(designTurns(page).last().getByLabel("随消息发送的选区")).toContainText("面 blank");
+  const flat=first.measurements.coupled_blends.blank.flat_pattern;
+  expect(flat.tolerance_mm).toBe(.01);
+  expect(flat.rail_lengths_mm[1]).toBeCloseTo(5*Math.PI,4);
+  const next=await ask("接着改刚才的 blank，只将第二边从 upper 换成 shorter，原展开公差及所有其他设置保持不变。给我更新后的展开 DXF。",4);
+  const changed=next.measurements.coupled_blends.blank.flat_pattern;
+  expect(changed.tolerance_mm).toBe(flat.tolerance_mm);
+  expect(changed.rail_lengths_mm[1]).toBeCloseTo(15*Math.PI/4,4);
+  expect(next.document.outputs).toEqual(first.document.outputs);
+  const files=page.getByRole("button",{name:"下载 blank 展开 DXF",exact:true});
+  await expect(files).toHaveCount(2);
+  await checkCutFile(page,files.nth(0),3,flat.outline);
+  await checkCutFile(page,files.nth(1),4,changed.outline);
+  await label(page,"设计要求").fill("直接下载当前已保存的 blank 展开 DXF，不更改零件或图纸。");
+  await button(page,"发送").click();
+  const latest=designTurns(page).last();
+  const current=latest.getByRole("button",{name:"下载 blank 展开 DXF",exact:true});
+  await expect(current).toBeVisible({timeout:95_000});
+  await checkCutFile(page,current,4,changed.outline);
+  expect((await request.get(`/api/projects/${id}/revisions/5`,{headers:{Authorization:"Bearer "+requireTestDeployment()}})).status()).toBe(404);
 });
 
 async function panelRails(page:Page) {

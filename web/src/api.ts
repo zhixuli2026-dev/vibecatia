@@ -259,7 +259,7 @@ export type Measurements = {
     crease_angle_range_deg:[number,number] | null; cage_lines:Point3[][]}>;
   scan_surfaces?: Record<string, ScanSurfaceReport>;
   scan_patches?: Record<string, ScanPatchReport>;
-  coupled_blends?: Record<string,{periodic?:boolean;gaussian_bound_per_mm2?:number;patch_ranges?:[number,number][];stations:Array<({
+  coupled_blends?: Record<string,{periodic?:boolean;gaussian_bound_per_mm2?:number;flat_pattern?:DevelopedPattern;patch_ranges?:[number,number][];stations:Array<({
     first_ratio:number; second_ratio:number; end_derivatives_mm:[number,number]
   } | {spine_ratio:number; spine_point_mm:Point3; normal:Point3; plane_error_mm:number}) & {section_mm:Point3[]}>}>;
   branched_cages?: Record<string,{cage_vertices:number; cage_quads:number; control_edges:[number,number][];
@@ -314,6 +314,13 @@ export type FlatPattern = {
     thickness_samples?: { count: number; minimum_mm: number; maximum_mm: number; minimum_at_mm: Point3 } }[];
   corner_joints?: { id: string; corner: string; clearance_mm: number; required_mm: number; within_limit: boolean }[];
   forming_material?: { name: string; rolling_direction: "X" | "Y" };
+};
+
+export type DevelopedPattern = Pick<FlatPattern, "length" | "width" | "bends" | "holes"> & {
+  outline: SketchPoint[]; rulings: [SketchPoint, SketchPoint][];
+  surface_area_mm2: number; cut_area_mm2: number; tolerance_mm: number;
+  max_rail_error_mm: number; max_chord_sample_error_mm: number; max_chord_bound_mm: number;
+  rail_lengths_mm: [number, number]; cut_rail_lengths_mm: [number, number];
 };
 
 export type RevisionSummary = {

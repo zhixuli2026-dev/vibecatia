@@ -203,10 +203,15 @@ def report(shapes, feature, face):
                 "end_derivatives_mm": [length, length],
             }
         )
-    return {
+    result = {
         "mode": "developable",
         "gaussian_bound_per_mm2": gaussian_bound(
             face, feature.developable.max_gaussian_per_mm2
         ),
         "stations": stations,
     }
+    if feature.developable.flat_tolerance_mm is not None:
+        from .developable_unfold import unfold
+
+        result["flat_pattern"] = unfold(face, feature.developable.flat_tolerance_mm)
+    return result

@@ -23,6 +23,11 @@ Tolerance = Annotated[FiniteFloat, Field(ge=0, le=1000)]
 DatumLetter = Annotated[str, StringConstraints(pattern=r"^[A-Z]$")]
 
 
+def flat_profiles(sheet_metal, coupled_blends):
+    return {**sheet_metal, **{name: report["flat_pattern"] for name, report in coupled_blends.items()
+                              if "flat_pattern" in report}}
+
+
 class PublishedFrame(Record):
     path: Annotated[tuple[Identifier, ...], Field(max_length=8)] = ()
     publication: PublicationName

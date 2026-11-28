@@ -19,7 +19,7 @@ DIRECTIONS = {
 VIEW_TITLES = {"front": "主视图", "top": "俯视图", "right": "右视图", "isometric": "等轴测", "section": "剖切截面",
                "detail": "局部详图", "flat_pattern": "钣金展开", "stepped_section": "阶梯剖视",
                "auxiliary": "辅助视图", "broken": "断裂视图", "breakout": "局部剖视"}
-PATTERN_LAYERS = {"BEND_UP", "BEND_DOWN", "FORM_UP", "FORM_DOWN"}
+PATTERN_LAYERS = {"BEND_UP", "BEND_DOWN", "FORM_UP", "FORM_DOWN", "RULINGS"}
 SCALES = (10, 5, 2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001)
 
 
@@ -225,7 +225,7 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
         elif view.kind == "flat_pattern":
             profile = (flat_profiles or {}).get(view.flat_feature)
             if profile is None:
-                raise GeometryError(view.id, f"模型修订中没有钣金展开特征 {view.flat_feature}，请重新选择。")
+                raise GeometryError(view.id, f"模型修订中没有展开特征 {view.flat_feature}，请重新选择。")
             visible, hidden, bounds = _developed(profile)
         else:
             visible, hidden = projected[view.id]
@@ -313,6 +313,8 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
             holes = _visible_holes(shape, view, visible, threads)
         else:
             holes = dict.fromkeys((hole["x"], hole["y"], hole["diameter"] / 2) for hole in profile["holes"])
+            for start, end in profile.get("rulings", ()):
+                lines.append(_line("RULINGS", [paper(*start), paper(*end)]))
             for bend in profile["bends"]:
                 layer = "BEND_" + bend["direction"].upper()
                 endpoints = bend.get("points") or ((bend["x"], bend.get("start_y", 0)), (bend["x"], bend.get("end_y", profile["width"])))
@@ -375,7 +377,7 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
                 for entity in (*lines[line_index:], *texts[text_index:]):
                     entity["annotation"] = mark.id
         summaries.append(summary)
-        title = VIEW_TITLES[view.kind]
+        title = "可展板展开" if profile and profile.get("rulings") else VIEW_TITLES[view.kind]
         if custom:
             title += " · " + view.id
             if view.kind == "breakout":
@@ -576,7 +578,10 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
             frames = {((), name): frame for name, frame in part.publications.items()} if has_frames else {}
         drilled = {hole.id: work.drilling[root.instances[0].id + "/" + hole.id]
                    for hole in getattr(definitions[drawing.source][1], "drilling", ())}
-        flats = exported[0][drawing.source].flat_profiles if has_flat else None
+        flats = None
+        if has_flat:
+            part = exported[0][drawing.source]
+            flats = spec.flat_profiles(part.flat_profiles, part.engineering.get("coupled_blends", {}))
         manufacturing = {info["id"]: info for _, info in exported[0][drawing.source].manufacturing} if has_pmi else None
         frame_reports = {}
         if has_schedule:

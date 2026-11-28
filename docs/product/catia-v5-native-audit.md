@@ -4,7 +4,7 @@
 
 ## 基线与口径
 
-下列表格记录 `ea4e4e3` 的复核结果。E68–E76 的首个工程样件均已通过浏览器验收，包括倾斜草图、螺纹和变半径圆角、中性文件特征识别、同源夹具工作位、装配孔、生产图纸、自由曲面、512 实例大装配及跨文档对话。E71 已验证按数值设置工作位，也验证了外部止挡面驱动内部夹爪。[各版实测记录](../quality/implementation-status.md)
+九组机械设计缺口表保存 `ea4e4e3` 的首轮结果；专项工作台表按后续已验收工件更新。E68–E76 的首个工程样件均已通过浏览器验收，包括倾斜草图、螺纹和变半径圆角、中性文件特征识别、同源夹具工作位、装配孔、生产图纸、自由曲面、512 实例大装配及跨文档对话。E71 已验证按数值设置工作位，也验证了外部止挡面驱动内部夹爪。[各版实测记录](../quality/implementation-status.md)
 
 E77 后续已完成平面折线驱动的矩形空心型材、斜切、指定焊长的内角焊缝、切割清单及图纸更新。空间分支节点、其他型材截面和其他焊接工艺需各自样件验收。 [焊接机架实测](../quality/implementation-status.md#矩形型材焊接机架)
 
@@ -90,17 +90,17 @@ E70 已通过无历史板件的孔与矩形盲腔识别。双浏览器完成分�
 
 ## 专项工作台与其余差距
 
-“部分”表示仓库有相邻工作流，右栏写出仍需验收的交付能力。“未见入口”表示在此基线的文档类型、UI 与用例中没有找到可执行的对应流程。各项优先次序可按首批客户的实际工件调整。
+中栏列出已用工程件验证的操作，右栏列出仍需实现或须扩大验收范围的任务。
 
-| 验收组与领域 | 本地现状 | 对标遗漏 |
+| 验收组与领域 | 已验证的工件与能力 | 仍待覆盖的工件与能力 |
 | --- | --- | --- |
-| E77 结构型材与焊接 | 未见入口。当前可用实体和装配画出机架外形 | 按骨架生成型材、端切、统计切长，建立焊道、焊缝符号及材料用量。 [机械产品目录][mechanical] · [Weld Design][weld] |
-| E78 钣金生产 | 部分。原生板件能折展、开孔、处理避让并运行成形样件 | 输入等厚 STEP 折弯件后识别壁和折弯、选定折弯局部展开，卷壁、料斗及曲边法兰/错台。 [钣金实现](../../server/vibecatia/sheet_metal.py) · [Sheetmetal Production][sh1] · [航空钣金][asl] |
-| E79 扫描逆向 | 未见点云或扫描网格重建入口。当前三种输入为 STEP、IGES、DXF | 扫描配准、滤点、网格修补、分片拟合并按扫描偏差生成曲面。 [导入格式](../../server/vibecatia/source_import.py) · [达索扫描与曲面重建][scan] |
-| E80 细分造型 | 部分。可编辑有理样条控制网 | 缺细分笼的挤出、折痕、局部加密及向工程曲面转换。 [曲面模型](../../server/vibecatia/model.py) · [造型目录][style] |
-| E81 数字样机与机构 | 部分。有闭环、连续间隙和开模行程验证 | 可复用的拆装轨迹与扫掠体，以及显式齿轮、齿条和螺旋副的定义。 [运动副契约](../../server/vibecatia/inspection_model.py) · [Fitting Simulator][fitting] · [Kinematics][kin] |
-| E82 知识工程 | 部分。有单位公式、检查、配置和可复用模板 | 跨对象的专家规则集、设计试验和按目标优化，需保存可复查的输入、可行域与结果。 [知识工程实现](../../server/vibecatia/knowledge.py) · [Knowledge Expert][kwe] · [Product Engineering Optimizer][peo] |
-| E83 三维制造标注 | 部分。支持多种 PMI、总装复合位置度及 AP242 | 未见圆跳动、全跳动、圆柱度的语义类型，也缺对应的三维到二维提取与交换回读验收。 [零件标注](../../server/vibecatia/model.py) · [总装标注](../../server/vibecatia/assembly_model.py) · [达索 FTA][fta] |
+| E77 结构型材与焊接 | 平面骨架驱动矩形空心型材、斜切、指定焊长的内角焊缝和出图切长表。 [焊接机架](../quality/implementation-status.md#矩形型材焊接机架) | 空间分支接头、更多截面族和焊接工艺。 [机械产品目录][mechanical] · [Weld Design][weld] |
+| E78 钣金生产 | 中性 STEP 等厚三壁件识别折弯，局部展平打孔、折回及交付展开图。 [折弯板](../quality/implementation-status.md#从中性-step-识别折弯并局部展开加工) | 有厚度的卷壁、料斗、曲边法兰与错台的制造参数及展折。 [钣金实现](../../server/vibecatia/sheet_metal.py) · [Sheetmetal Production][sh1] · [航空钣金][asl] |
+| E79 扫描逆向 | 多站 XYZ 配准、去飞点、圆柱与双曲率面拟合、独立测站偏差定位和 STEP 交付。 [外板](../quality/implementation-status.md#双曲率扫描外板与第三测站) | 扫描三角网格修补、自动分片及带悬垂的多面重建。 [导入格式](../../server/vibecatia/source_import.py) · [达索扫描与曲面重建][scan] |
+| E80 细分造型 | 规则笼可局部加密与截面挤出。三叉手柄可编折痕、移动顶点和挤出第四分支，STEP 为封闭实体。 [分支笼](../quality/implementation-status.md#三叉手柄的局部折痕和第四分支) | 开口控制笼、混合面拓扑和非常规顶点处的曲率连续性。 [曲面模型](../../server/vibecatia/model.py) · [造型目录][style] |
+| E81 数字样机与机构 | 传动、多个组件协同拆装、干涉与净距、偏心阀芯的扫掠体回读。 [维修轨迹](../quality/implementation-status.md#偏心锥阀芯的拆装轨迹) | 锥面的斜轴旋转包络、任意曲面旋转件和齿面物理接触。 [运动副契约](../../server/vibecatia/inspection_model.py) · [Fitting Simulator][fitting] · [Kinematics][kin] |
+| E82 知识工程 | 参数规则、配置、离散支架试验和最低质量可行项选取。 [支架试验](../quality/implementation-status.md#支架截面的六组设计试验) | 跨零部件规则集、连续变量优化及有限元驱动的目标。 [知识工程实现](../../server/vibecatia/knowledge.py) · [Knowledge Expert][kwe] · [Product Engineering Optimizer][peo] |
+| E83 三维制造标注 | 轴上的圆跳动、全跳动、圆柱度、AP242 语义与工程图关联提取，含修复失效引用。 [阶梯轴](../quality/implementation-status.md#阶梯轴的三维和二维制造标注) | 组合基准轴、锥面跳动及斜向视图提取。 [零件标注](../../server/vibecatia/model.py) · [总装标注](../../server/vibecatia/assembly_model.py) · [达索 FTA][fta] |
 | E84 成型件和模具 | 首件通过。壳体与功能筋、公制双板模架、平头顶针、冷却孔、浇道与版本明细已验证 | 供应商标准件库、导套/回程机构、多级顶出、热流道和叠层模具仍需专门样件。 [模架的可用范围](../reference/model-api.md#双板模架顶出与冷却) · [机械产品目录][mechanical] · [Mold Tooling Design][mold] |
 | E85 复材制造 | 首件通过。已生成与修订关联的贴合轮廓、铺贴手册和工装坐标，能检查旧车间文件 | 多台投影仪拼接、设备专有格式和实机光学误差仍需独立验收。 [中性交付契约](../reference/model-api.md#铺贴手册与工装坐标下的三维轮廓) · [Composites Laser Projection][laser] |
 | E86 设备与系统 | 已验收树状空间线束的等长制造展平、钉板图、端子接线表、重叠修复和修订交付 | 多芯共路、闭环线束、风管、线槽、PCB 布置及工厂空间预留仍需行业样件。 [钉板验收](../quality/implementation-status.md#空间线束的等长钉板) · [设备目录][systems] · [Harness Flattening][harness] |
@@ -127,7 +127,7 @@ E70 已通过无历史板件的孔与矩形盲腔识别。双浏览器完成分�
 
 ## 本轮验证证据
 
-E74H/I 验证了开放单边之间的脊线配对，可使用第一边、第二边或另一条曲线为脊线。E74J/K 已在闭合脊线上追踪一圈交点，覆盖偏心圆环和起伏的空间样条。直脊线、弯曲脊线、轴向与径向截线、退化诊断、支撑连续性和连续对话回改均有工件。E74L/M/N 已验证四段独立支撑、错开和对齐接头、开放复合边链及逐段 G2。E74O/P 已验证两个闭合复合边链之间的偏心接管，支撑段内可拾取或移动起缝，整圈分片共享截面边。E74Q/R/S 已验证两条开放单边之间的可展直纹面，包括端部释放、整面绝对高斯曲率上界、替换边界和 STEP 交付。复合边链的脊线配对、自交边界的奇异分支和可展板的制造展开仍需独立工件。 [可展板实测](../quality/implementation-status.md#分别释放两端的可展板) · [分瓣接管](../quality/implementation-status.md#两圈五瓣的偏心接管) · [开放直纹桥接](../quality/implementation-status.md#脊线法平面驱动的直纹桥接) · [闭合脊线](../quality/implementation-status.md#闭合脊线上的偏心接管)
+E74H/I 验证了开放单边之间的脊线配对，可使用第一边、第二边或另一条曲线为脊线。E74J/K 已在闭合脊线上追踪一圈交点，覆盖偏心圆环和起伏的空间样条。直脊线、弯曲脊线、轴向与径向截线、退化诊断、支撑连续性和连续对话回改均有工件。E74L/M/N 已验证四段独立支撑、错开和对齐接头、开放复合边链及逐段 G2。E74O/P 已验证两个闭合复合边链之间的偏心接管，支撑段内可拾取或移动起缝，整圈分片共享截面边。E74Q/R/S 已验证两条开放单边之间的可展直纹面，包括端部释放、整面绝对高斯曲率上界、替换边界和 STEP 交付。E74T/U 已验证开放可展板的二维轮廓、分层下料 DXF 和关联工程图。对话可拾取三维板面并直接说“这个面”，换边后新旧修订的 DXF 可分别回读。复合边链的脊线配对、自交边界的奇异分支、有内孔的裁剪板和闭合板指定切缝展开仍需独立工件。 [下料实测](../quality/implementation-status.md#可展锥面板的二维下料) [可展板实测](../quality/implementation-status.md#分别释放两端的可展板) · [分瓣接管](../quality/implementation-status.md#两圈五瓣的偏心接管) · [开放直纹桥接](../quality/implementation-status.md#脊线法平面驱动的直纹桥接) · [闭合脊线](../quality/implementation-status.md#闭合脊线上的偏心接管)
 
 - 在基线 `ea4e4e3` 查询服务的公开 OpenAPI，并在当时的 Linux 镜像内运行验证器。六组有效输入均获接受。带孔螺距、阶梯剖视、柔性实例、螺旋曲线、同轮双文档选区、65 个直接实例的六组对照输入当时均被拒绝。后续版本的支持范围按 E68–E76 的工件和交付物核对。 [后续验收](../quality/implementation-status.md)
 - Windows 开发环境实跑 40 条既有回归，覆盖约束曲线草图、实体特征、曲面构造/修复、装配定位及图纸回读。隔离 Linux Compose 上，Chromium 与 Firefox 分别通过 E29、E40、E62A/B，共 6 条。E29 查找 120 个叶实例中的重复件并检验超限反馈，E40 修复接缝并量测连续性，E62 验证工程包复原、改型与重出图。 [装配用例](../../web/e2e/assembly-occurrences.spec.ts) · [缝合用例](../../web/e2e/surfaces.spec.ts) · [工程包用例](../../web/e2e/cad-depth.spec.ts)

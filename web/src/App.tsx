@@ -523,6 +523,8 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const canUndo = draftHistory.previous.length > 0 || (!branchMode && !dirty && !!committed?.undo_revision);
   const canRedo = draftHistory.next.length > 0 || (!branchMode && !dirty && !!committed?.redo_revision);
   const flat = measurements?.sheet_metal?.[selected];
+  const developed = measurements?.coupled_blends?.[selected]?.flat_pattern;
+  const displayedFlat = flat ?? developed;
   const laminate = measurements?.laminates?.[selected];
   const layupMethod = laminate?.drape?.method === "orthotropic_energy" ? "能量铺放" : "球面铺放";
   const panelRetention = measurements?.panel_retention?.[selected];
@@ -974,7 +976,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           setSurfaceEditing(null);
           setSurfaceCapture(null);
         }} cancel={() => { setSurfaceEditing(null); setSurfaceCapture(null); }} /> : project ? <div className="view-layout">
-        {flat && showFlat ? <FlatPatternView profile={flat} /> :
+        {displayedFlat && showFlat ? <FlatPatternView profile={displayedFlat} /> :
           <Viewport key={project.id} mesh={mesh} pick={picking && !isLoading ?
             { face: selectFace, edge: selectEdge, machining: pickMachiningSurface }[picking] : undefined}
             pickLines={picking === "edge"}
@@ -1168,6 +1170,21 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
               <dt>{name}</dt><dd>{number.format(port.area_mm2)} mm²</dd></div>)}</dl>
           </section>}
           {measurements?.scan_patches?.[selected] && <ScanPatchInspection report={measurements.scan_patches[selected]} locate={markFeature}/>}
+          {developed && <section className="measurements" aria-label="可展板下料">
+            <h2>可展板下料</h2>
+            <dl><div><dt>下料面积</dt><dd>{number.format(developed.cut_area_mm2)} mm²</dd></div>
+              <div><dt>边界长度最大误差</dt><dd>{number.format(developed.max_rail_error_mm)} mm</dd></div>
+              <div><dt>弦偏差上界</dt><dd>{number.format(developed.max_chord_bound_mm)} mm</dd></div>
+              <div><dt>轮廓公差</dt><dd>{number.format(developed.tolerance_mm)} mm</dd></div></dl>
+            <div className="history-actions">
+              <button disabled={isLoading} aria-pressed={showFlat} onClick={() => { setShowFlat(!showFlat); setPicking(null); }}>
+                {showFlat ? "返回三维板面" : "查看可展板展开图"}</button>
+              {!branchMode && !dirty && !isPreview && revision > 0 && committedMeasurements?.coupled_blends?.[selected]?.flat_pattern &&
+                <button disabled={isLoading} onClick={() => void run(() =>
+                  api.download(basePath() + `/revisions/${revision}/developable/${selected}/flat.dxf`, `${selected}-r${revision}.dxf`))}>
+                  下载可展板展开 DXF</button>}
+            </div>
+          </section>}
           {flat && <section className="measurements" aria-label="钣金展开">
             <h2>钣金展开</h2>
             {measurements?.recognized_sheets?.[selected] && <p>识别板段 {measurements.recognized_sheets[selected].panels.length} ·

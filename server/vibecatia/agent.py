@@ -425,6 +425,12 @@ class ModelService:
                 first, second = ({"kind": p["kind"], "reference": p["reference"]} for p in picks)
                 check = inspection_model.GeometryMeasurement(kind=intent.action, first=first, second=second)
                 return Plan(action="inspect", message=intent.message, inspections=[check])
+        if context.get("focused_part") and len(context.get("references", [])) <= 1 and any(word in group_request for word in
+                ("展开", "下料", "板坯", "flat pattern", "cutting pattern", "unfold", "blank dxf")):
+            from .developable_intent import pattern_plan
+            cut_plan = pattern_plan(self, draft, request, selection, context, feedback)
+            if cut_plan is not None:
+                return cut_plan
         cage_features = [f for f in draft.features if isinstance(f, model.BranchedCage)]
         cage_words = ("三叉", "三岔", "分叉", "分支手柄", "分支控制", "分支细分", "半锐", "控制棱", "branched", "three-port", "three-ended", "semi-sharp")
         contextual_words = ("刚才", "刚刚", "这条", "折痕", "挤出", "笼面", "顶点", "crease", "that edge", "extrude", "vertex")
@@ -524,6 +530,8 @@ class ModelService:
         return self.complete(INSTRUCTIONS, Plan, user_input)
 
     def complete(self, instructions, schema, user_input):
+        if "json" not in instructions.casefold():
+            instructions += "\nReturn exactly one JSON object matching the requested schema."
         payload = {
             "model": self.model,
             "messages": [
@@ -1012,7 +1020,9 @@ segments and supports when moving a seam; use a constant or cosine_cycle law aro
 For a ruled developable sheet between two open single edges use surface_blend with developable.
 Its start and end can independently be both, free_first or free_second; a released endpoint trims
 that rail to a common tangent plane with the retained endpoint. max_gaussian_per_mm2 bounds the
-absolute Gaussian curvature across the sheet. Preserve unaffected endpoints, rails, continuity and
+absolute Gaussian curvature across the sheet. For a planar cutting pattern or blank DXF set
+developable.flat_tolerance_mm (0.001..1 mm, default to 0.01 mm when requested without a tolerance).
+Keep the pattern enabled when editing its rails in later turns. Preserve unaffected endpoints, rails, continuity and
 outputs in later turns. Use unit tension and omit spine, closing points and explicit coupling points.
 For separate near-linear edges with an explicit maximum shape movement,
 surface_heal uses fixed, moving and maximum_displacement; fixed preserves the original reference.
@@ -1121,6 +1131,8 @@ For a rectangular tray with independent flanges, sheet_tray lists each side, tan
 and end setbacks. The K factor or bend allowance table is shared with sheet_metal.
 In conversation only, use delivery_formats with a design change to offer downloads after confirmation. Use action
 deliver with no commands to prepare a saved model for download. Include only requested supported formats.
+A cutting DXF from the boundary of an unfolded developable part is delivered directly by the part feature.
+Use a part change with developable.flat_tolerance_mm or inspect its existing pattern, omitting delivery_formats.
 If a single delegated drawing needs a file after it is saved, use delivery_formats with pdf and/or dxf, and keep
 the requested format in the target instruction. For a delegated part or assembly use the requested CAD format.
 For example, a request to create a two-page drawing of a saved assembly and deliver a PDF edits one drawing:

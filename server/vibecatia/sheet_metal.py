@@ -375,6 +375,10 @@ def export_flat(profile: dict, path):
     length, width = profile["length"], profile["width"]
     outline = profile.get("outline", [(0, 0), (length, 0), (length, width), (0, width)])
     perimeter = canvas.add_lwpolyline(outline, close=True, dxfattribs={"layer": "CUT"})
+    if rulings := profile.get("rulings"):
+        drawing.layers.new("RULINGS", dxfattribs={"linetype": "DASHED"})
+        for start, end in rulings:
+            canvas.add_line(start, end, dxfattribs={"layer": "RULINGS"})
     if material := profile.get("forming_material"):
         drawing.layers.new("GRAIN", dxfattribs={"linetype": "Continuous"})
         drawing.appids.new("VIBECATIA")

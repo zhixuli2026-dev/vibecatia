@@ -1560,6 +1560,7 @@ class DevelopableBlend(Record):
     start: Literal["both", "free_first", "free_second"] = "both"
     end: Literal["both", "free_first", "free_second"] = "both"
     max_gaussian_per_mm2: Annotated[FiniteFloat, Field(ge=1e-12, le=0.01)] = 1e-7
+    flat_tolerance_mm: Annotated[FiniteFloat, Field(ge=0.001, le=1)] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SurfaceBlend(Record):

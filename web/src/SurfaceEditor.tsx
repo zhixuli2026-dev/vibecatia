@@ -389,7 +389,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         const pairs = (feature.coupling_points ?? []) as {first:number;second:number}[];
         const closing = feature.closing_points as {first:Point3;second:Point3} | undefined;
         const spine = feature.spine as {use:"first"|"second"|"curve";source?:string} | undefined;
-        const developable = feature.developable as {start?:string;end?:string;max_gaussian_per_mm2?:number} | undefined;
+        const developable = feature.developable as {start?:string;end?:string;max_gaussian_per_mm2?:number;flat_tolerance_mm?:number} | undefined;
         const hasChain = ["first_chain","second_chain"].some(key=>(feature[key] as Boundary[] | undefined)?.length);
         function extraEdges(side:"first"|"second",title:string) {
           const key=side+"_chain";
@@ -444,6 +444,11 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
             </select></label>)}
           {numericInput("允许的绝对高斯曲率 1/mm²",developable.max_gaussian_per_mm2 ?? 1e-7,
             v=>change("developable",{...developable,max_gaussian_per_mm2:v}),1e-12,.01)}
+          <label><input type="checkbox" checked={developable.flat_tolerance_mm !== undefined}
+            onChange={e=>change("developable",{...developable,flat_tolerance_mm:e.target.checked ? .01 : undefined})} />
+            生成可展板展开图</label>
+          {developable.flat_tolerance_mm !== undefined && numericInput("展开轮廓公差 mm",developable.flat_tolerance_mm,
+            v=>change("developable",{...developable,flat_tolerance_mm:v}),.001,1)}
         </fieldset>}
         {spine && <fieldset><legend>脊线</legend>
           <label>脊线取自<select aria-label="脊线取自" value={spine.use}
