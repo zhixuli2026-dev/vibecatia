@@ -123,22 +123,27 @@ def select_face(shapes: Iterable[tuple[str, bd.Shape]], point, normal, contextua
     }
 
 
+def concentric_rims(support, center):
+    normal = support.normal_at()
+    circular = []
+    for edge in support.edges():
+        if edge.geom_type == bd.GeomType.CIRCLE and edge.is_closed:
+            delta = edge.arc_center - center
+            if (delta - normal * delta.dot(normal)).length <= PLANE_TOLERANCE:
+                circular.append(edge)
+    return sorted(circular, key=lambda e: e.radius)
+
+
 def resolve_edge(body, reference: model.EdgeReference):
     if reference.adjacent:
         first, second = (resolve_face(body, face) for face in reference.adjacent)
         candidates = [edge for edge in first.edges() if any(edge.is_same(other) for other in second.edges())]
     elif reference.rim:
         support = resolve_face(body, reference.rim.plane)
-        normal = support.normal_at()
-        center = bd.Vector(reference.rim.center)
-
-        def matches(edge):
-            if edge.geom_type != bd.GeomType.CIRCLE or not edge.is_closed:
-                return False
-            delta = edge.arc_center - center
-            return (delta - normal * delta.dot(normal)).length <= PLANE_TOLERANCE
-
-        candidates = [edge for edge in support.edges() if matches(edge)]
+        candidates = concentric_rims(support, bd.Vector(reference.rim.center))
+        if reference.rim.concentric:
+            ordinal, count = reference.rim.concentric
+            candidates = [candidates[ordinal-1]] if len(candidates) == count else []
     else:
         points = [bd.Vector(point) for point in reference.samples]
         candidates = [edge for edge in body.edges()
@@ -163,7 +168,9 @@ def _reference_for_edge(identifier, body, edge):
     if len(neighbors) == 1 and edge.geom_type == bd.GeomType.CIRCLE and edge.is_closed:
         try:
             face = _reference_for_face(identifier, body, neighbors[0])
-            reference = model.EdgeReference(source=identifier, rim=model.CircularRim(plane=face, center=tuple(edge.arc_center)))
+            rings = concentric_rims(neighbors[0], edge.arc_center)
+            group = next(((i, len(rings)) for i, ring in enumerate(rings, 1) if ring.is_same(edge)), None) if len(rings) > 1 else None
+            reference = model.EdgeReference(source=identifier, rim=model.CircularRim(plane=face, center=tuple(edge.arc_center), concentric=group))
             if edge.is_same(resolve_edge(body, reference)):
                 return reference
         except ValueError:

@@ -175,6 +175,7 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
                 if isinstance(draft.source, assembly.PartSource):
                     source_row = repository().revision(owner, draft.source.project_id, draft.source.revision)
                     context["available_flat_patterns"] = list(source_row["measurements"].get("sheet_metal", {}))
+                    context["manufacturing_marks"] = source_row["measurements"].get("manufacturing_marks", [])
                 include_bom = draft.source.kind == "assembly"
                 additional_pages = [page.model_copy(update={"annotations": [], "notes": [], "include_bom": include_bom})
                                     for page in draft.additional_pages]

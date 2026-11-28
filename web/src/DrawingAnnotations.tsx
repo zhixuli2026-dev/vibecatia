@@ -1,8 +1,11 @@
 import { useState } from "react";
+import type { MeasuredMark } from "./api";
+import { formatMark } from "./ManufacturingMarks";
 import { formatNumber, viewNames } from "./drawingDocument";
 import type { Annotation, Document, GeometricTolerance, Point, Sheet } from "./drawingDocument";
 
-const names = { dimension: "模型尺寸", datum: "基准", geometric_tolerance: "形位公差", roughness: "粗糙度", balloon: "件号气泡" };
+const names = { dimension: "模型尺寸", datum: "基准", geometric_tolerance: "形位公差", roughness: "粗糙度", balloon: "件号气泡",
+  manufacturing_projection:"引用三维制造标注" };
 const measures = { width: "视图宽度", height: "视图高度", hole_diameter: "孔径", hole_x: "孔中心距左界", hole_y: "孔中心距下界",
   edge_length: "投影边长", edge_angle: "投影边夹角" };
 const sides = { top: "上边", right: "右边", bottom: "下边", left: "左边" };
@@ -17,7 +20,8 @@ export function DrawingNumber({ label, value, disabled, change, min, max }: {
   }} /></label>;
 }
 
-function newMark(id: string, view: string, kind: Annotation["kind"], letters: string[], occurrence: string[]): Annotation {
+function newMark(id: string, view: string, kind: Annotation["kind"], letters: string[], occurrence: string[],
+                 sourceMark: string, index: number): Annotation {
   const position: Point = [20, 140];
   const edge = { id, view, position, side: "top" as const, fraction: 0.5 };
   switch (kind) {
@@ -26,10 +30,12 @@ function newMark(id: string, view: string, kind: Annotation["kind"], letters: st
     case "geometric_tolerance": return { ...edge, kind, characteristic: "flatness", value_mm: 0.1, datums: [], diametral: false };
     case "roughness": return { ...edge, kind, ra_um: 3.2 };
     case "balloon": return { id, view, position, kind, occurrence };
+    case "manufacturing_projection": return {id,view,kind,source_mark:sourceMark,position:[20+42*Math.floor(index/12),140-7*(index%12)]};
   }
 }
 
 function supported(view: Document["views"][number], kind: Annotation["kind"]) {
+  if (kind==="manufacturing_projection") return ["front","right","top"].includes(view.kind);
   return kind === "dimension" ? !["isometric", "detail"].includes(view.kind) :
     kind === "balloon" ? ["front", "top", "right", "isometric"].includes(view.kind) : true;
 }
@@ -38,15 +44,15 @@ function samePoint(left: Point, right?: Point | null) {
   return !!right && Math.hypot(left[0] - right[0], left[1] - right[1]) <= 1e-5;
 }
 
-function MarkEditor({ mark, views, references, result, letters, locked, protectedDatum, change, remove }: {
+function MarkEditor({ mark, views, references, result, letters, manufacturing, locked, protectedDatum, change, remove }: {
   mark: Annotation; views: Document["views"]; references: Sheet["views"]; result?: string;
-  letters: string[]; locked: boolean; protectedDatum: boolean; change: (next: Annotation) => void; remove: () => void;
+  letters: string[]; manufacturing: MeasuredMark[]; locked: boolean; protectedDatum: boolean; change: (next: Annotation) => void; remove: () => void;
 }) {
   const data = references.find(view => view.id === mark.view);
   const holes = data?.hole_anchors ?? [];
   const edges = data?.edge_anchors ?? [];
   const occurrences = data?.occurrences ?? [];
-  const hole = mark.kind === "balloon" ? null : mark.hole;
+  const hole = "hole" in mark ? mark.hole : null;
   const selectedHole = holes.findIndex(item => samePoint(item.center_mm, hole));
   const holeSelect = (choose: (point: Point) => void) => <label>关联孔中心<select disabled={locked || !holes.length}
     value={selectedHole < 0 ? "" : String(selectedHole)} onChange={event => {
@@ -102,7 +108,11 @@ function MarkEditor({ mark, views, references, result, letters, locked, protecte
           change={value => change({ ...mark, tolerance: [mark.tolerance![0], value] })} />
       </>}
     </> : <>
-      {mark.kind === "balloon" ? <label>零件实例<select disabled={locked || !occurrences.length}
+      {mark.kind==="manufacturing_projection" ? <label>来源三维标注<select aria-label="来源三维标注" disabled={locked} value={mark.source_mark}
+        onChange={e=>change({...mark,source_mark:e.target.value})}>
+        {!manufacturing.some(m=>m.id===mark.source_mark) && <option disabled value={mark.source_mark}>{mark.source_mark} · 来源已失效</option>}
+        {manufacturing.map(m=><option key={m.id} value={m.id}>{m.id} · {formatMark(m)}</option>)}
+      </select></label> : mark.kind === "balloon" ? <label>零件实例<select disabled={locked || !occurrences.length}
         value={occurrences.some(item => JSON.stringify(item.path) === JSON.stringify(mark.occurrence)) ? JSON.stringify(mark.occurrence) : ""}
         onChange={event => {
           const selected = occurrences.find(item => JSON.stringify(item.path) === event.target.value);
@@ -164,9 +174,9 @@ function MarkEditor({ mark, views, references, result, letters, locked, protecte
   </fieldset>;
 }
 
-export function DrawingAnnotations({ disabled, editable, draft, references, results, loadReferences, change }: {
+export function DrawingAnnotations({ disabled, editable, draft, references, results, manufacturing, loadReferences, change }: {
   disabled: boolean; editable: boolean; draft: Document; references: Sheet["views"]; results?: Sheet["annotations"];
-  loadReferences: () => void; change: (annotations: Annotation[]) => void;
+  manufacturing: MeasuredMark[]; loadReferences: () => void; change: (annotations: Annotation[]) => void;
 }) {
   const [kind, setKind] = useState<Annotation["kind"]>("dimension");
   const marks = draft.annotations ?? [];
@@ -188,16 +198,18 @@ export function DrawingAnnotations({ disabled, editable, draft, references, resu
       <button disabled={disabled || !draft.source || !draft.views.length} onClick={loadReferences}>读取孔位和装配实例</button>
       <label>标注类型<select disabled={disabled} value={kind} onChange={event => setKind(event.target.value as Annotation["kind"])}>
         {Object.entries(names).map(([key, label]) => <option key={key} value={key}
-          disabled={key === "balloon" && !draft.include_bom}>{label}</option>)}
+          disabled={key === "balloon" && !draft.include_bom || key==="manufacturing_projection" && !manufacturing.length}>{label}</option>)}
       </select></label>
       <button disabled={disabled || !view || marks.length >= 40 || (kind === "balloon" && !occurrence) ||
-        (kind === "datum" && letters.length >= 26)} onClick={() => {
+        (kind === "datum" && letters.length >= 26) || (kind==="manufacturing_projection" && !manufacturing.length)} onClick={() => {
         let index = 1;
         while (marks.some(mark => mark.id === `mark${index}`)) index += 1;
-        if (view) change([...marks, newMark(`mark${index}`, view.id, kind, letters, occurrence ?? [])]);
+        const unused = manufacturing.find(m=>!marks.some(a=>a.kind==="manufacturing_projection" && a.view===view?.id && a.source_mark===m.id));
+        if (view) change([...marks, newMark(`mark${index}`, view.id, kind, letters, occurrence ?? [],
+          (unused ?? manufacturing[0])?.id ?? "", marks.length)]);
       }}>添加标注</button>
     </>}
-    {marks.map(mark => <MarkEditor key={mark.id} mark={mark} views={draft.views} references={references}
+    {marks.map(mark => <MarkEditor key={mark.id} mark={mark} views={draft.views} references={references} manufacturing={manufacturing}
       result={results?.find(item => item.id === mark.id)?.text} letters={letters} locked={disabled || !editable}
       protectedDatum={mark.kind === "datum" && marks.some(item => item.kind === "geometric_tolerance" && item.datums.includes(mark.letter))}
       change={next => update(mark, next)}

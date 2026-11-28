@@ -183,6 +183,9 @@ detail_size in source mm, and magnification relative to the sheet scale. For a f
 existing flat_feature from available_flat_patterns. These views count toward the page's view limit.
 Use set_annotations or remove_annotations for individual dimensions, datum symbols, basic geometric tolerances,
 roughness and balloons. Use exact view identifiers and use available_anchors when selecting a hole or occurrence.
+To extract an existing part manufacturing mark, use kind manufacturing_projection, source_mark copied from the
+fixed source revision's manufacturing_marks, an orthographic front/top/right view id, and the paper position.
+Its measured tolerance, datums and 3D leader target stay linked to the named mark.
 Never guess a hole center or instance path. Width and height are measured automatically. Tolerance pairs are
 non-negative magnitudes [minus, plus] in mm. Datum labels are unique and tolerance frames refer to defined labels.
 Use paper coordinates in mm measured from the lower left for placed symbols. Roughness ra_um is in micrometers.

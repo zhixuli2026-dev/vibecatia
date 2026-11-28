@@ -1030,6 +1030,133 @@ test("E82B real conversation sets a bracket experiment then independently adopts
   expect(saved.measurements.experiments[id]).toEqual(report);
 });
 
+function shaftBlank() {
+  return {features:[{kind:"sketch",id:"base",profiles:[{kind:"circle",diameter:12}]},
+    {kind:"extrude",id:"large",sketch:"base",distance:14},{kind:"sketch",id:"tip",profiles:[{kind:"circle",diameter:8}]},
+    {kind:"extrude",id:"long",sketch:"tip",distance:26},{kind:"boolean",id:"shaft",base:"large",tool:"long",operation:"union"}],
+    outputs:["shaft"]};
+}
+
+async function pickShaftRim(page:Page, radius:4|6) {
+  const viewport=label(page,"CAD 三维视口");
+  await expect(viewport).toHaveAttribute("aria-busy","false");
+  await button(page,"俯视").click();
+  await button(page,"拾取边").click();
+  const {width,height}=(await viewport.boundingBox())!;
+  const tan=Math.tan(19*Math.PI/180);
+  const camera=Math.hypot(12,12,26)/2 / Math.sin(Math.atan(tan*Math.min(1,width/height)))*1.15;
+  const distance=camera-(radius===4?13:1);
+  const pixels=radius*.99*height/(2*tan*distance*Math.SQRT2);
+  const picked=page.waitForResponse(r=>r.url().endsWith("/selection/edge"),{timeout:12_000});
+  await viewport.click({position:{x:width/2+pixels,y:height/2+pixels}});
+  const response=await picked;
+  expect(response.ok(),await response.text()).toBe(true);
+  return (await response.json()).reference;
+}
+
+test("E83 extracts shaft runout and cylindricity into associative drawing frames, rebinds a lost datum and exports AP242",async({page,request})=>{
+  test.setTimeout(200_000);
+  const {project,root}=await seed(request,"E83 阶梯轴",shaftBlank());
+  await open(page,project.id,"零件");
+  const marks=page.getByText("三维制造标注",{exact:true});
+  const showMarks=async()=>{if(!await label(page,"制造标注类型").isVisible()) await marks.click();};
+  async function datum(letter:string) {
+    await label(page,"制造标注类型").selectOption("datum");
+    await label(page,"基准几何").selectOption("axis");
+    await label(page,"基准字母").selectOption(letter);
+    const ref=await pickShaftRim(page,6);
+    expect(ref.rim.concentric).toEqual([2,2]);
+    await button(page,"添加三维标注").click();
+  }
+  await showMarks();
+  await datum("A");
+  for(const [type,value] of [["circular_runout",".016"],["total_runout",".025"],["cylindricity",".009"]]) {
+    await label(page,"制造标注类型").selectOption(type);
+    if(type!=="cylindricity") await label(page,"第一基准").selectOption("pmi1");
+    await label(page,"制造公差 mm").fill(value);
+    await pickShaftRim(page,4);
+    await button(page,"添加三维标注").click();
+  }
+  const first=await save(page,project.id,2);
+  expect(first.measurements.manufacturing_marks.map((m:{radius_mm:number})=>m.radius_mm)).toEqual([6,4,4,4]);
+  await button(page,"工程图").click();
+  await label(page,"新图纸名称").fill("阶梯轴检验图");
+  await button(page,"新建图纸").click();
+  await label(page,"图纸源模型").selectOption("part:"+project.id);
+  const docId=await label(page,"打开图纸").inputValue();
+  const target=root+"/drawings/"+docId;
+  const annotations=page.getByRole("region",{name:"关联标注"});
+  await annotations.getByRole("combobox",{name:"标注类型",exact:true}).selectOption("manufacturing_projection");
+  for(let i=1;i<=4;i++) {
+    await button(page,"添加标注").click();
+    await expect(annotations.getByLabel("来源三维标注",{exact:true}).nth(i-1)).toHaveValue("pmi"+i);
+  }
+  async function saveDrawing(n:number) {
+    await button(page,"保存图纸修订").click();
+    await expect(page.getByText("已保存 · 图纸修订 "+n,{exact:true})).toBeVisible();
+    return data(request,target+"/revisions/"+n+"/sheet");
+  }
+  const a=await saveDrawing(1);
+  expect(a.annotations.map((m:{text:string})=>m.text)).toEqual(["A","0.016 · A","0.025 · A","0.009"]);
+  await button(page,"零件").click();
+  await showMarks();
+  await page.locator("summary").filter({hasText:"被 pmi2、pmi3 引用"}).click();
+  await button(page,"移除 pmi1 并保留待重绑公差").click();
+  await button(page,"保存修订").click();
+  await expect(page.getByText(/pmi2.*missing datum/).first()).toBeVisible();
+  expect((await data(request,root)).current_revision).toBe(2);
+  await datum("B");
+  for(const item of ["pmi2","pmi3"]) await label(page,"修复 "+item+" 的基准 pmi1").selectOption("pmi5");
+  await label(page,"pmi2 公差 mm").fill(".021");
+  const rebound=await save(page,project.id,3);
+  expect(rebound.document.manufacturing_marks.find((m:{id:string})=>m.id==="pmi5").reference)
+    .toEqual(first.document.manufacturing_marks[0].reference);
+  await label(page,"导出格式").selectOption("step");
+  await button(page,"导出当前修订 STEP").click();
+  const stepDownload=page.waitForEvent("download");
+  await page.getByRole("region",{name:"导出任务"}).getByRole("listitem").filter({hasText:"修订 3 · STEP"})
+    .getByRole("button",{name:"下载",exact:true}).click();
+  const step=(await readFile((await (await stepDownload).path())!)).toString();
+  for(const entity of ["AP242","CYLINDRICITY_TOLERANCE","CIRCULAR_RUNOUT_TOLERANCE","TOTAL_RUNOUT_TOLERANCE","DATUM_SYSTEM"])
+    expect(step).toContain(entity);
+  await button(page,"工程图").click();
+  await label(page,"打开图纸").selectOption(docId);
+  await button(page,"采用图纸来源新修订").click();
+  await button(page,"保存图纸修订").click();
+  await expect(page.getByText(/找不到三维标注 pmi1/).first()).toBeVisible();
+  await annotations.getByLabel("来源三维标注",{exact:true}).first().selectOption("pmi5");
+  const b=await saveDrawing(2);
+  expect(b.annotations.map((m:{text:string})=>m.text)).toEqual(["B","0.021 · B","0.025 · B","0.009"]);
+  expect(b.annotations[1].anchor_mm).toEqual(a.annotations[1].anchor_mm);
+  expect((await data(request,target+"/revisions/1/sheet")).annotations).toEqual(a.annotations);
+  const download=page.waitForEvent("download");
+  await button(page,"下载图纸").click();
+  expect((await readFile((await (await download).path())!)).subarray(0,5).toString()).toBe("%PDF-");
+});
+
+test("E83B real conversation applies and edits a tolerance on a viewport-selected shaft cylinder",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const {project,root}=await seed(request,"E83 标注对话",{...shaftBlank(),manufacturing_marks:[
+    {kind:"datum",id:"bearing",letter:"A",reference:{source:"shaft",rim:{plane:{source:"shaft",side:"-Z"},center:[0,0,0]}}}]});
+  await open(page,project.id,"零件");
+  const ref=await pickShaftRim(page,4);
+  await button(page,"设计对话").click();
+  async function message(text:string,revision:number) {
+    await label(page,"校验通过后直接保存").check();
+    await label(page,"设计要求").fill(text);
+    await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+revision,{timeout:120_000});
+    return data(request,root+"/revisions/"+revision);
+  }
+  const first=await message("在刚选的圆边所属的圆柱面上新增圆跳动公差 0.016 mm，相对于已有的基准轴 A，保存到当前零件。",2);
+  const tolerance=first.document.manufacturing_marks.find((m:{kind:string})=>m.kind==="circular_runout");
+  expect(tolerance).toMatchObject({reference:ref,value_mm:.016,datums:["bearing"]});
+  const revised=await message("把刚才那项圆跳动改为 0.021 mm，保留原来的圆柱面和基准关系，保存。",3);
+  expect(revised.document.manufacturing_marks.find((m:{id:string})=>m.id===tolerance.id)).toEqual({...tolerance,value_mm:.021});
+  expect(revised.measurements.manufacturing_marks.find((m:{id:string})=>m.id===tolerance.id).radius_mm).toBeCloseTo(4);
+});
+
 test("E73A updates an offset section when a named hole moves and publishes its auxiliary view on page two", async ({ page, request }) => {
   const stock = plate(80, 26, 10);
   const { project, root } = await seed(request, "E73 剖视板", { ...stock, features: [...stock.features,

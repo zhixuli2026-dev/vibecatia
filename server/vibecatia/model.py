@@ -217,6 +217,13 @@ DATUM_FEATURES = (DatumPoint, DatumAxis, DatumPlane, CoordinateSystem)
 class CircularRim(Record):
     plane: PlanarFaceReference
     center: tuple[FiniteFloat, FiniteFloat, FiniteFloat]
+    concentric: tuple[Annotated[int, Field(ge=1)], Annotated[int, Field(ge=2)]] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def valid_ordinal(self):
+        if self.concentric and self.concentric[0] > self.concentric[1]:
+            raise ValueError("圆边的半径序号超出同心圆数量。")
+        return self
 
 
 class EdgeReference(Record):
@@ -1883,7 +1890,7 @@ class DiameterMark(Record):
 class DatumMark(Record):
     kind: Literal["datum"]
     id: Identifier
-    reference: PlanarFaceReference
+    reference: PlanarFaceReference | EdgeReference
     letter: Annotated[str, StringConstraints(pattern=r"^[A-Z]$")]
 
 
@@ -1910,8 +1917,24 @@ class PositionMark(Record):
         return self
 
 
+class CylindricityMark(Record):
+    kind: Literal["cylindricity"]
+    id: Identifier
+    reference: EdgeReference
+    value_mm: Annotated[FiniteFloat, Field(gt=0, le=100)]
+
+
+class RunoutMark(Record):
+    kind: Literal["circular_runout", "total_runout"]
+    id: Identifier
+    reference: EdgeReference
+    value_mm: Annotated[FiniteFloat, Field(gt=0, le=100)]
+    datums: Annotated[list[Identifier], Field(min_length=1, max_length=1)]
+
+
 ManufacturingMark = Annotated[
-    SurfaceToleranceMark | DiameterMark | DatumMark | OrientationMark | PositionMark, Field(discriminator="kind"),
+    SurfaceToleranceMark | DiameterMark | DatumMark | OrientationMark | PositionMark | CylindricityMark | RunoutMark,
+    Field(discriminator="kind"),
 ]
 
 
@@ -2149,8 +2172,12 @@ class PartSettings(Record):
         if len(datums) != len(set(datums.values())):
             raise ValueError("Each datum letter must be unique in the part")
         for item in self.manufacturing_marks:
-            if isinstance(item, (OrientationMark, PositionMark)) and not set(item.datums) <= datums.keys():
+            if isinstance(item, (OrientationMark, PositionMark, RunoutMark)) and not set(item.datums) <= datums.keys():
                 raise ValueError(f"Manufacturing mark {item.id} references a missing datum")
+            if isinstance(item, RunoutMark):
+                datum = next(mark for mark in self.manufacturing_marks if mark.id == item.datums[0])
+                if not isinstance(datum.reference, EdgeReference):
+                    raise ValueError(f"跳动标注 {item.id} 需要通过圆柱面建立的基准轴 {datum.id}。")
         if len({plan.id for plan in self.machining_plans}) != len(self.machining_plans):
             raise ValueError("Machining plan identifiers must be unique")
         return self

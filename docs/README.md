@@ -20,6 +20,8 @@
 
 支架设计试验的重建、选优及版本记录见 [0012 固定修订的设计试验](decisions/0012-reproducible-design-experiments.md)。
 
+圆柱制造标注的中性交付、工程图更新与重新绑定见 [0013 关联制造标注](decisions/0013-associative-manufacturing-annotations.md)。
+
 ## 变更如何入档
 
 1. 在实现差异中找到影响读者的行为。改了产品范围、UI 操作、命令、文件格式或部署条件，就在同一 PR 更新对应正文、示例和验收用例。

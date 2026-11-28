@@ -1,6 +1,6 @@
 """Resolve drafting annotations against each regenerated vector view."""
 
-from math import acos, degrees, dist, hypot
+from math import acos, cos, degrees, dist, hypot, pi, sin
 
 from . import drawing_model as spec
 from .geometry import GeometryError
@@ -163,26 +163,62 @@ SYMBOLS = {
     "parallelism": [[(0, -1.2), (2.7, 1.2)], [(2, -1.2), (4.7, 1.2)]],
     "perpendicularity": [[(0, -1), (4.5, -1)], [(2.25, -1), (2.25, 1.5)]],
     "position": [[(0.1, 0), (4.6, 0)], [(2.35, -1.8), (2.35, 1.8)]],
+    "cylindricity": [[(0.2,-1.4), (1.6,1.4)], [(3.2,-1.4), (4.6,1.4)]],
+    "circular_runout": [[(1,-1.4), (3.6,1.3), (2.3,1.0)], [(3.6,1.3), (3.35,0.0)]],
+    "total_runout": [[(0,-1.4), (2.5,1.3), (1.3,1.0)], [(2.5,1.3),(2.25,0)],
+                     [(1.9,-1.4), (4.4,1.3), (3.2,1.0)], [(4.4,1.3),(4.15,0)], [(0,-1.4),(1.9,-1.4)]],
+    "surface_profile": [[(2.3+2*cos(pi*i/24), -.8+2*sin(pi*i/24)) for i in range(25)] + [(4.3,-.8)]],
 }
 
 
-def _tolerance(mark, anchor, lines, texts):
+def _tolerance(characteristic, value_mm, datums, position, anchor, lines, texts, diametral=False, material=None):
     layer = "TOLERANCE"
-    x, y = mark.position
-    label = ("Ø" if mark.diametral else "") + _number(mark.value_mm)
+    x, y = position
+    label = ("Ø" if diametral else "") + _number(value_mm)
     _leader(anchor, (x, y), layer, lines)
-    value_width = max(10, 1.65 * len(label) + 2)
-    _box(x, y - 2.5, 8 + value_width + 6 * len(mark.datums), 5, layer, lines)
-    for border in [x + 8, *(x + 8 + value_width + 6 * index for index in range(len(mark.datums)))]:
+    value_width = max(10, 1.65 * len(label) + 2) + (5 if material else 0)
+    _box(x, y - 2.5, 8 + value_width + 6 * len(datums), 5, layer, lines)
+    for border in [x + 8, *(x + 8 + value_width + 6 * index for index in range(len(datums)))]:
         lines.append(line(layer, [(border, y - 2.5), (border, y + 2.5)]))
-    for symbol in SYMBOLS[mark.characteristic]:
+    for symbol in SYMBOLS[characteristic]:
         lines.append(line(layer, [(x + 1.5 + dx, y + dy) for dx, dy in symbol]))
-    if mark.characteristic == "position":
+    if characteristic in ("position", "cylindricity"):
         lines.append(_circle(layer, (x + 3.85, y), 1.25))
     texts.append(text(label, (x + 9, y - 1), 2.5, layer))
+    if material:
+        center = (x + 5.5 + value_width, y)
+        lines.append(_circle(layer, center, 1.7))
+        texts.append(text(material[0], (center[0] - .8, y - .85), 2.2, layer))
     texts.extend(text(letter, (x + 10 + value_width + 6 * index, y - 1), 2.5, layer)
-                 for index, letter in enumerate(mark.datums))
-    return {"text": " · ".join([label, *mark.datums]), "value_mm": mark.value_mm}
+                 for index, letter in enumerate(datums))
+    return {"text": " · ".join([label, *([material] if material else []), *datums]), "value_mm": value_mm}
+
+
+def _datum(letter, position, anchor, lines, texts):
+    x, y = position
+    _leader(anchor, position, "DATUM", lines)
+    _box(x, y - 2.4, 5, 4.8, "DATUM", lines)
+    texts.append(text(letter, (x + 1.5, y - 1), 2.6, "DATUM"))
+    return {"text": letter}
+
+
+def project_manufacturing(mark, source, revision, anchor, lines, texts):
+    kind = source["kind"]
+    if kind == "datum":
+        result = _datum(source["letter"], mark.position, anchor, lines, texts)
+    elif kind == "diameter":
+        x, y = mark.position
+        label = "Ø" + _number(source["value_mm"])
+        _leader(anchor, mark.position, "DIMENSION", lines)
+        texts.append(text(label, (x+1,y+1), 2.5, "DIMENSION"))
+        result = {"text": label, "value_mm": source["value_mm"]}
+    else:
+        datums = [item["letter"] for item in source.get("datums", [])]
+        result = _tolerance(kind, source["value_mm"], datums, mark.position, anchor, lines, texts,
+                            diametral=kind == "position", material=source.get("material"))
+    return {"id": mark.id, "kind": mark.kind, "view": mark.view, "source_mark": mark.source_mark,
+            "characteristic": kind, "source_revision": revision, "anchor_mm": anchor,
+            "model_point_mm": source["position_mm"], **result}
 
 
 def render(mark, bounds, paper, holes, outlines, occurrences, lines, texts, edge_anchors=()):
@@ -208,13 +244,9 @@ def render(mark, bounds, paper, holes, outlines, occurrences, lines, texts, edge
                   _edge_point(mark, outlines, (*paper(*bounds[:2]), *paper(*bounds[2:]))))
         x, y = mark.position
         if isinstance(mark, spec.GeometricTolerance):
-            result = _tolerance(mark, anchor, lines, texts)
+            result = _tolerance(mark.characteristic, mark.value_mm, mark.datums, mark.position, anchor, lines, texts, mark.diametral)
         elif isinstance(mark, spec.Datum):
-            layer = "DATUM"
-            _leader(anchor, (x, y), layer, lines)
-            _box(x, y - 2.4, 5, 4.8, layer, lines)
-            texts.append(text(mark.letter, (x + 1.5, y - 1.0), 2.6, layer))
-            result = {"text": mark.letter}
+            result = _datum(mark.letter, mark.position, anchor, lines, texts)
         else:
             layer = "ROUGHNESS"
             label = "Ra " + _number(mark.ra_um)

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Api } from "./api";
-import type { Project } from "./api";
+import type { MeasuredMark, Project } from "./api";
 import { DrawingAgent } from "./DrawingAgent";
 import type { Proposal } from "./DrawingAgent";
 import { DrawingAnnotations, DrawingNumber as Numeric } from "./DrawingAnnotations";
@@ -80,7 +80,7 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
   const [committed, setCommitted] = useState<Sheet | null>(null);
   const [agentSheet, setAgentSheet] = useState<Sheet | null>(null);
   const [anchors, setAnchors] = useState<{ key: string; views: Sheet["views"] } | null>(null);
-  const [flatFeatures, setFlatFeatures] = useState<{ source: string; ids: string[] } | null>(null);
+  const [partDetails, setPartDetails] = useState<{ source: string; flats: string[]; marks: MeasuredMark[] } | null>(null);
   const [draftCommit, setDraftCommit] = useState(0);
   const [previewed, setPreviewed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -111,8 +111,9 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
     if (!pinnedPart) return;
     const abort = new AbortController();
     void new Api(token).request("/projects/" + pinnedPart, { signal: abort.signal }).then(response => response.json())
-      .then((row: { measurements?: { sheet_metal?: Record<string, unknown> } }) => {
-        if (!abort.signal.aborted) setFlatFeatures({ source: pinnedPart, ids: Object.keys(row.measurements?.sheet_metal ?? {}) });
+      .then((row: { measurements?: { sheet_metal?: Record<string, unknown>; manufacturing_marks?: MeasuredMark[] } }) => {
+        if (!abort.signal.aborted) setPartDetails({source:pinnedPart, flats:Object.keys(row.measurements?.sheet_metal ?? {}),
+          marks:row.measurements?.manufacturing_marks ?? []});
       }).catch(failure => { if (!abort.signal.aborted) setError(String(failure)); });
     return () => abort.abort();
   }, [token, pinnedPart]);
@@ -129,7 +130,8 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
   const displayed = currentPage ? fullSheet?.additional_pages?.[currentPage - 1] : fullSheet;
   const references = anchors?.key === referenceKey(draft) ? anchors.views : [];
   const orthographic = draft.views.filter(view => ["front", "top", "right"].includes(view.kind));
-  const availableFlats = pinnedPart && flatFeatures?.source === pinnedPart ? flatFeatures.ids : [];
+  const pinnedDetails = pinnedPart && partDetails?.source === pinnedPart ? partDetails : null;
+  const availableFlats = pinnedDetails?.flats ?? [];
 
   async function run(work: () => Promise<void>) {
     setBusy(true); setError("");
@@ -482,7 +484,7 @@ export function DrawingWorkbench({ token, projectId, initialDrawing, editable = 
               source={draft.source} views={draft.views} annotations={draft.annotations ?? []} locked={locked} capacity={viewCapacity}
               change={views => change({ views })} />}
             <DrawingAnnotations disabled={busy} editable={editable} draft={draft}
-              references={references}
+              references={references} manufacturing={pinnedDetails?.marks ?? []}
               results={previewed || !dirty ? displayed?.annotations : undefined}
               loadReferences={() => void run(async () => {
                 const next = await api.json<Sheet>(destination + "/preview", { base_revision: revision,

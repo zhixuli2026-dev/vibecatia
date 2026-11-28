@@ -37,7 +37,7 @@ export type PlaneSupport = PlanarFaceReference | LinkedPlane | FixedPlane | Datu
 export type FaceSelection = { reference: PlanarFaceReference; vertices: Point3[]; triangles: Point3[] };
 export type EdgeReference = { source: string } & (
   { adjacent: [PlanarFaceReference, PlanarFaceReference] } | { samples: Point3[] } |
-  { rim: { plane: PlanarFaceReference; center: Point3 } }
+  { rim: { plane: PlanarFaceReference; center: Point3; concentric?: [number,number] } }
 );
 export type EdgeSelection = { reference: EdgeReference; vertices: Point3[] };
 export type PortConnector = { kind: "pipe"; standard: string; nominal_mm: number } |
@@ -120,7 +120,9 @@ export type TemplateInstance = { template_project_id: string; template_revision:
   planes: Record<string, PlaneSupport> };
 
 export type ManufacturingMark = { id: string } & ({ kind: "diameter"; reference: EdgeReference } |
-  { kind: "datum"; reference: PlanarFaceReference; letter: string } |
+  { kind: "datum"; reference: PlanarFaceReference | EdgeReference; letter: string } |
+  { kind: "cylindricity"; reference: EdgeReference; value_mm: number } |
+  { kind: "circular_runout" | "total_runout"; reference: EdgeReference; value_mm: number; datums: string[] } |
   { kind: "flatness" | "surface_profile"; reference: PlanarFaceReference; value_mm: number } |
   { kind: "parallelism" | "perpendicularity"; reference: PlanarFaceReference; value_mm: number; datums: string[] } |
   { kind: "position"; reference: EdgeReference; value_mm: number; datums: string[]; material?: "MMC" | "LMC" });

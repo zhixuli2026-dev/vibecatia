@@ -173,7 +173,14 @@ class Balloon(Annotation):
     position: Point
 
 
-Mark = Annotated[Dimension | Datum | GeometricTolerance | Roughness | Balloon, Field(discriminator="kind")]
+class ManufacturingProjection(Annotation):
+    kind: Literal["manufacturing_projection"]
+    source_mark: Identifier
+    position: Point
+
+
+Mark = Annotated[Dimension | Datum | GeometricTolerance | Roughness | Balloon | ManufacturingProjection,
+                 Field(discriminator="kind")]
 
 
 class Page(Record):
@@ -241,6 +248,8 @@ class Drawing(Draft):
             if mark.view not in views:
                 raise ValueError(f"Annotation {mark.id} refers to a missing view")
             kind = views[mark.view].kind
+            if isinstance(mark, ManufacturingProjection) and (self.source.kind != "part" or kind not in ("front", "top", "right")):
+                raise ValueError(f"投影标注 {mark.id} 需要零件源和主视、俯视或右视图。")
             if isinstance(mark, Dimension) and kind in ("isometric", "detail"):
                 raise ValueError(f"Annotation {mark.id} requires an appropriate orthographic view")
             if isinstance(mark, (Dimension, EdgeAnnotation)) and mark.hole is not None and kind not in ("front", "top", "right", "flat_pattern"):

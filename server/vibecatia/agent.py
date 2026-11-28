@@ -787,6 +787,8 @@ data is missing. Preserve the measured setup when changing a single process valu
 Preserve existing machining plans unless explicitly asked to change them.
 Use surface_extrude with one profile curve, axis and distance when the requested operation is a surface extrusion.
 For a manufacturing annotation use set_manufacturing_mark only on the exact selected output geometry.
+For cylindricity, circular_runout and total_runout, bind the picked complete circular edge of the finished cylinder.
+A datum using that edge establishes the cylinder axis. Runout uses one cylindrical datum id. Cylindricity has no datum.
 Flatness and surface-profile marks need the picked planar face reference and the specified value_mm.
 Use datum for a selected plane and a unique uppercase letter. Parallelism and perpendicularity take
 the selected target plane, value_mm, and one existing datum ID. Position takes the selected complete

@@ -283,6 +283,10 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 
 `datum` 引用成品平面，`letter` 为零件内唯一的 A–Z，引用字母对应的内部标识为 `id`。`parallelism` 和 `perpendicularity` 引用成品平面及一个基准 ID。`position` 引用可唯一解析到圆柱面的完整圆边，`value_mm` 是公差带直径，`datums` 按优先级指定一至三个基准 ID，`material` 可为 `MMC` 或 `LMC`。基准特征和目标圆柱面都与输出的精确几何绑定。删除仍有引用的基准会返回文档校验错误，失效几何返回标注 ID 以便重绑。AP242 包含基准特征、基准顺序、材料条件及圆柱公差带。 [达索 FTA](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-3d-functional-tolerancing-and-annotations-2-fta_g6WGTlSlT1ii20jkZdd6sQ) · [OCCT AP242 接口](https://github.com/Open-Cascade-SAS/OCCT/wiki/step)
 
+圆柱轴线基准同样使用 `datum`，其 `reference` 为可唯一定位圆柱面的完整圆边。两条以上同心边位于同一支撑面时，`rim.concentric` 保存从小半径到大半径的序号（从 1 开始）和同心边数量。半径可以修改；同心边数量变化时需要重新拾取。普通单圆边继续按原定义重建。
+
+`circular_runout`、`total_runout` 和 `cylindricity` 引用目标圆边所邻接的实际圆柱面。`value_mm` 保存公差值，前两者通过 `datums` 指定单个圆柱轴线基准，圆柱度独立定义。结果保留圆柱半径、轴原点和单位方向。AP242 交付中公差类型、公差值、目标圆柱面和基准要素可由接收端分别读取。 [OCCT STEP 交换](https://occt3d.com/dev/doc/overview/html/occt_user_guides__step.html) · [工程图提取](project-documents.md#引用零件的三维制造标注)
+
 ### 复材铺层、直开模组与钻孔工序
 
 在矩形球面支撑上启用 `spherical_drape`。输入铺放起点的归一化 `seed`、每方向的 `samples`、`maximum_shear_deg` 与 `maximum_strain_percent`。每层采用真球壳扇段实体，并按中面半径计算 Lambert 方位等面积裁片。通过逆映射的 Jacobian 求经纬纱的夹角变化和轴向应变，以起点方向经球面平行输运后的切向计算纤维偏转。报告保留每层最大实测值及其空间位置。支撑须避开参数极点，且各裁片位于起点所在半球。超限修订仍可检查模型，该修订的裁片接口返回 409。DXF 保留区域、层号、投影方式、起点和样点峰值。 [铺放剪切量定义](https://ansyshelp.ansys.com/public/Views/Secured/corp/v252/en/acp_ug/acp_compmod_drapeshear.html)

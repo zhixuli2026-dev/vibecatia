@@ -168,7 +168,7 @@ def _projected_occurrences(occurrences, view, origin, paper):
 
 
 def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), flat_profiles=None, source_revision=None,
-          threads=(), frames=None, drilled=None, frame_reports=None) -> dict:
+          threads=(), frames=None, drilled=None, frame_reports=None, manufacturing=None) -> dict:
     width, height = spec.PAPER_SIZES[drawing.paper]
     if drawing.include_bom and len(bom) > (12 if drawing.paper == "A4" else 20):
         raise GeometryError("bom", "明细表超出当前图幅容量，请增大图幅或调整装配分组。")
@@ -353,10 +353,17 @@ def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), f
         for mark in drawing.annotations:
             if mark.view == view.id:
                 line_index, text_index = len(lines), len(texts)
-                annotations.append(drawing_annotations.render(
-                    mark, (bounds.min.X, bounds.min.Y, bounds.max.X, bounds.max.Y), paper,
-                    anchors, outlines, view_occurrences, lines, texts, edge_anchors,
-                ))
+                if isinstance(mark, spec.ManufacturingProjection):
+                    source = (manufacturing or {}).get(mark.source_mark)
+                    if source is None:
+                        raise GeometryError(mark.id, f"图纸标注 {mark.id} 在零件修订 {source_revision} 找不到三维标注 {mark.source_mark}，请重新关联。")
+                    local = bd.Vector(source["position_mm"]) - model_origin
+                    anchor = paper(*_projected_origin(view, local))
+                    annotation = drawing_annotations.project_manufacturing(mark, source, source_revision, anchor, lines, texts)
+                else:
+                    annotation = drawing_annotations.render(mark, (bounds.min.X, bounds.min.Y, bounds.max.X, bounds.max.Y), paper,
+                                                            anchors, outlines, view_occurrences, lines, texts, edge_anchors)
+                annotations.append(annotation)
                 for entity in (*lines[line_index:], *texts[text_index:]):
                     entity["annotation"] = mark.id
         summaries.append(summary)
@@ -516,7 +523,8 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         has_schedule = any(page.include_frame_schedule for page in layouts)
         hole_callouts = any(view.hole_callouts for page in layouts for view in page.views)
         has_frames = any(view.kind in ("auxiliary", "stepped_section") for page in layouts for view in page.views)
-        exported = ({}, {}) if has_bom or has_flat or hole_callouts or has_frames or has_schedule else None
+        has_pmi = any(isinstance(mark, spec.ManufacturingProjection) for page in layouts for mark in page.annotations)
+        exported = ({}, {}) if has_bom or has_flat or hole_callouts or has_frames or has_schedule or has_pmi else None
         shape, _, _, _, quantities = assemble(root, definitions, assets, exported=exported)
         quantities = work.quantities(quantities)
         bom = [{"item": number, "name": definitions[source][0], "revision": source.revision, "quantity": count}
@@ -544,6 +552,7 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         drilled = {hole.id: work.drilling[root.instances[0].id + "/" + hole.id]
                    for hole in getattr(definitions[drawing.source][1], "drilling", ())}
         flats = exported[0][drawing.source].flat_profiles if has_flat else None
+        manufacturing = {info["id"]: info for _, info in exported[0][drawing.source].manufacturing} if has_pmi else None
         frame_reports = {}
         if has_schedule:
             frame_reports = {key: report for key, report in exported[0][drawing.source].engineering.get("structural_frames", {}).items()
@@ -552,7 +561,7 @@ def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, form
         for index, layout in enumerate(layouts, 1):
             try:
                 pages.append(sheet(shape, layout, definitions[drawing.source][0], bom, occurrences, flats, drawing.source.revision,
-                                   threads, frames, drilled, frame_reports))
+                                   threads, frames, drilled, frame_reports, manufacturing))
             except (GeometryError, RuntimeError, ValueError) as error:
                 if len(layouts) == 1:
                     raise

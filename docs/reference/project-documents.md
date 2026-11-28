@@ -211,6 +211,12 @@
 
 ## 工程图
 
+### 引用零件的三维制造标注
+
+零件工程图的 `annotations` 可保存 `{"kind":"manufacturing_projection","id":"frame1","source_mark":"runout","view":"front","position":[20,140]}`。主视、俯视及右视图支持此定义。图纸按自己固定的零件修订重建三维标注，投影其绑定点，生成引线、符号、数值和基准顺序；PDF 和 DXF 使用同一套矢量几何。`position` 为用户布置标注框的纸面坐标。输出中的 `anchor_mm` 为引线指向的纸面位置，`model_point_mm` 为被引用零件上的实际点。
+
+主动切换源修订后，如果零件上公差的数值或字母已变，预览和保存会读取新值。源标注被删除时，返回失效图纸标注及原三维标注 ID。可在原位置重选来源后保存。旧图纸仍可按原值导出。 [三维制造标注定义](model-api.md#三维制造标注)
+
 图纸设置包括标题、源修订、A4 或 A3 图幅、第一角或第三角投影、自动或固定比例、隐藏线和外形尺寸。视图可选主视、俯视、右视、等轴测、给定 Z 值的水平剖切截面、局部详图及钣金展开。每页的视图限制取决于图幅。`notes` 保存带 ID 和纸面毫米坐标的说明。
 
 局部详图的 `detail_from` 指向已有正投影视图。`detail_center` 和 `detail_size` 使用模型投影坐标及毫米范围，`magnification` 为图纸比例的 1.25 至 10 倍。母视图标注矩形范围与详图 ID，详图截取该范围内的原生边并显示实际比例。钣金展开使用已固定零件修订的 `flat_feature`，保留切割轮廓、孔和带方向的折弯线。 [CATIA Generative Drafting 视图](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-generative-drafting-2-gdr_zMnLy9wbSG6u6Euasa7Phg)

@@ -1,6 +1,7 @@
 """Resolve revision-bound manufacturing marks and export STEP AP242 semantics."""
 
 import build123d as bd
+from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.Interface import Interface_Static
 from OCP.STEPCAFControl import STEPCAFControl_Writer
@@ -17,6 +18,8 @@ from OCP.XCAFDimTolObjects import (
     XCAFDimTolObjects_DatumObject, XCAFDimTolObjects_DimensionObject, XCAFDimTolObjects_DimensionType_Size_Diameter,
     XCAFDimTolObjects_GeomToleranceMatReqModif_L, XCAFDimTolObjects_GeomToleranceMatReqModif_M,
     XCAFDimTolObjects_GeomToleranceObject, XCAFDimTolObjects_GeomToleranceType_Flatness,
+    XCAFDimTolObjects_GeomToleranceType_CircularRunout, XCAFDimTolObjects_GeomToleranceType_Cylindricity,
+    XCAFDimTolObjects_GeomToleranceType_TotalRunout,
     XCAFDimTolObjects_GeomToleranceType_Parallelism, XCAFDimTolObjects_GeomToleranceType_Perpendicularity,
     XCAFDimTolObjects_GeomToleranceType_Position, XCAFDimTolObjects_GeomToleranceType_ProfileOfSurface,
 )
@@ -24,6 +27,7 @@ from OCP.XCAFDoc import XCAFDoc_Datum, XCAFDoc_Dimension, XCAFDoc_DocumentTool, 
 from OCP.collections import HArray1_StepDimTol_ToleranceZoneTarget, Sequence_TDF_Label
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
+from .model import EdgeReference
 from .topology import resolve_edge, resolve_face
 
 
@@ -31,6 +35,9 @@ TOLERANCES = {"flatness": XCAFDimTolObjects_GeomToleranceType_Flatness,
               "surface_profile": XCAFDimTolObjects_GeomToleranceType_ProfileOfSurface,
               "parallelism": XCAFDimTolObjects_GeomToleranceType_Parallelism,
               "perpendicularity": XCAFDimTolObjects_GeomToleranceType_Perpendicularity,
+              "cylindricity": XCAFDimTolObjects_GeomToleranceType_Cylindricity,
+              "circular_runout": XCAFDimTolObjects_GeomToleranceType_CircularRunout,
+              "total_runout": XCAFDimTolObjects_GeomToleranceType_TotalRunout,
               "position": XCAFDimTolObjects_GeomToleranceType_Position}
 MATERIAL = {"MMC": XCAFDimTolObjects_GeomToleranceMatReqModif_M, "LMC": XCAFDimTolObjects_GeomToleranceMatReqModif_L}
 
@@ -47,16 +54,22 @@ def cylindrical_face(shape, edge):
 
 def resolve_target(mark, reference, shape):
     details = {}
-    if mark.kind in ("diameter", "position"):
+    if isinstance(reference, EdgeReference):
         selected = resolve_edge(shape, reference)
         if selected.geom_type != bd.GeomType.CIRCLE or not selected.is_closed:
-            raise ValueError("直径与位置度需要一条完整圆边。")
+            raise ValueError("请为圆柱标注选择一条完整圆边。")
         value = selected.radius * 2
         location = selected.position_at(0.25)
-        if mark.kind == "position":
+        if mark.kind != "diameter":
             selected = cylindrical_face(shape, selected)
-            value = mark.value_mm
-            details["material"] = mark.material
+            cylinder = BRepAdaptor_Surface(selected.wrapped).Cylinder()
+            details.update(radius_mm=cylinder.Radius(), axis_origin_mm=cylinder.Location().Coord(),
+                           axis_direction=cylinder.Axis().Direction().Coord())
+            value = None if mark.kind == "datum" else mark.value_mm
+            if mark.kind == "datum":
+                details.update(letter=mark.letter, datum_geometry="cylinder")
+            if mark.kind == "position":
+                details["material"] = mark.material
     else:
         selected = resolve_face(shape, reference)
         _, location, _ = selected.distance_to_with_closest_points(bd.Vertex(*selected.center()))
@@ -79,7 +92,7 @@ def resolve(items, shapes):
                 if any(face.is_same(selected) for face in datum_faces.values()):
                     raise ValueError("每个基准字母需要不同的面。")
                 datum_faces[mark.id] = selected
-            if mark.kind in ("parallelism", "perpendicularity", "position"):
+            if mark.kind in ("parallelism", "perpendicularity", "position", "circular_runout", "total_runout"):
                 details["datums"] = [{"id": item, "letter": letters[item]} for item in mark.datums]
         except (KeyError, ValueError) as error:
             reason = error.args[0] if isinstance(error, ValueError) else "成品几何已变更。"
@@ -135,7 +148,11 @@ def attach(shape, marks, root, shapes, tables):
             item.SetName(TCollection_HAsciiString(mark["letter"]))
             item.SetSemanticName(TCollection_HAsciiString(identifier))
             point = gp_Pnt(*mark["position_mm"])
-            item.SetPlane(gp_Ax2(point, gp_Dir(*entity.normal_at())))
+            if mark.get("datum_geometry") == "cylinder":
+                cylinder = BRepAdaptor_Surface(entity.wrapped).Cylinder()
+                item.SetPlane(gp_Ax2(cylinder.Location(), cylinder.Axis().Direction()))
+            else:
+                item.SetPlane(gp_Ax2(point, gp_Dir(*entity.normal_at())))
             item.SetPoint(point)
             item.SetPosition(position)
             label = tables.AddDatum()
