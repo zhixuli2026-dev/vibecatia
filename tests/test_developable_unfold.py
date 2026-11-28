@@ -180,20 +180,31 @@ def test_cut_pattern_planner_preserves_unrequested_inputs_and_reads_saved_patter
         ],
     )
 
-    def ask(action, **fields):
+    def ask(action, prompt="展开", **fields):
         answer = PatternRequest(action=action, sheet="sheet", message="展开", **fields)
         return pattern_plan(
             SimpleNamespace(
-                complete=lambda instructions, schema, payload: calls.append(payload)
-                or answer
+                complete=lambda instructions, schema, payload: (
+                    calls.append(payload) or answer
+                )
             ),
             draft,
-            "展开",
+            prompt,
             "sheet",
             ctx,
             None,
         )
 
+    assert (
+        ask(
+            "download",
+            prompt="给我选中的这个面生成二维下料展开图，导出 DXF。轮廓公差 5 微米。",
+        )
+        .commands[0]
+        .feature.developable.flat_tolerance_mm
+        == 0.005
+    )
+    assert ask("download", prompt="只下载原来的，不要生成下料图。").action == "clarify"
     assert ask("download").action == "clarify"
     assert calls[-1]["picked_geometry"] == [
         {

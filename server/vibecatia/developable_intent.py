@@ -1,6 +1,7 @@
 """Resolve a request for an existing part's developed cutting pattern."""
 
 import json
+import re
 from typing import Annotated, Literal
 
 from pydantic import Field, FiniteFloat
@@ -24,6 +25,23 @@ class PatternRequest(ExistingPatternRequest):
 class SeamPatternRequest(PatternRequest):
     seam_point_mm: tuple[FiniteFloat, FiniteFloat, FiniteFloat] | None = None
     seam_at_pick: bool = False
+
+
+def _explicit_pattern_creation(request):
+    text = re.sub(r'「[^」]*」|“[^”]*”|"[^"]*"', "", request).casefold()
+    if re.search(
+        r"不要|无需|不用|不必|仅下载|只下载|工程图|图框|图签|是否|能否|[?？]|"
+        r"\b(?:don't|do not|without|only download|drawing sheet|title block)\b",
+        text,
+    ):
+        return False
+    return bool(
+        re.search(
+            r"(?:生成|制作|创建|做)(?:一[张个份])?[^。！？；;\n]{0,24}(?:下料|展开图|展开轮廓)|"
+            r"\b(?:create|generate|make|produce)\b[^.!?;\n]{0,50}\b(?:flat pattern|cutting pattern|cutting blank)\b",
+            text,
+        )
+    )
 
 
 def pattern_plan(service, draft, request, selection, context, feedback):
@@ -174,6 +192,46 @@ def pattern_plan(service, draft, request, selection, context, feedback):
             "previous_error": feedback,
         },
     )
+    creation = _explicit_pattern_creation(request)
+    quantity = re.findall(
+        r"(?:轮廓公差|弦偏差公差|outline tolerance|chord tolerance|tolerance)\s*"
+        r"(?:为|设为|设置为|收紧到|to|of|=)?\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)"
+        r"\s*(mm|毫米|µm|μm|微米|cm|厘米|inch(?:es)?|英寸)(?![a-z])",
+        request,
+        re.IGNORECASE,
+    )
+    if (
+        len(quantity) == 1
+        and choice.action in ("edit", "picked_face", "download")
+        and creation
+    ):
+        number, unit = quantity[0]
+        factor = {
+            "mm": 1,
+            "毫米": 1,
+            "µm": 0.001,
+            "μm": 0.001,
+            "微米": 0.001,
+            "cm": 10,
+            "厘米": 10,
+            "inch": 25.4,
+            "inches": 25.4,
+            "英寸": 25.4,
+        }[unit.lower()]
+        tolerance = float(number) * factor
+        if not 0.001 <= tolerance <= 1:
+            return Plan(
+                action="clarify", message="展开轮廓公差需要在 0.001 至 1 mm 之间。"
+            )
+        choice = choice.model_copy(update={"flat_tolerance_mm": tolerance})
+    if choice.action == "download" and creation:
+        owner = sheets.get(choice.sheet)
+        if owner is None and len(eligible) == 1:
+            owner = sheets.get(eligible[0]["source"])
+        if owner is not None:
+            choice = choice.model_copy(update={"action": "edit", "sheet": owner.id})
+        elif len(eligible) == 1:
+            choice = choice.model_copy(update={"action": "picked_face"})
     if choice.action == "other":
         return None
     if choice.action == "clarify":
