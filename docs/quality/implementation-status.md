@@ -6,6 +6,12 @@
 
 倾斜并平移另一个套筒，让一个孔跨过原 STEP 参数缝，再把切缝移远。二维工件校核这个孔重新成为一个完整内环。圆锥另用扇环面积、弧长和两条母线验证。切缝点落在孔内时，内核提示选择材料上的点。 [曲面与下料轮廓校核](../../tests/test_trimmed_development.py) · [展开算法与边界](../decisions/0023-developed-cutting-patterns.md)
 
+本地 Linux 版使用镜像 `3c0eda9f9ccd`。首页、脚本、切缝设置和按修订下载 DXF 的路由均已实测，API 与导出进程使用同一镜像。Chromium 和 Firefox 分别使用真实模型，完成既有可展板换导边、从零件视口跨轮引用同一面、带孔开放板调整公差、闭合筒移动切缝，共八次通过。单独运行的 17 条内核与规划回归全部通过，其中包含保护成品 STEP 输出，以及将原生可展板的下料图关联到原导边的回归。 [对话与浏览器工件](../../web/e2e/surfaces.spec.ts) · [原生板关联回归](../../tests/test_developable_unfold.py)
+
+同一发布镜像上，用固定的模型回复驱动可重复的装配验收。导轨工装分别在 Chromium 和 Firefox 中从澄清尺寸开始，建立嵌套装配、验行程、出总装图，下载 STEP、DXF、PDF 与 ZIP，再导入交付的装配 STEP 核对九个实例。两个早期并发回归分别在视口等待和最终 STEP 重导入时超时，本次单独运行均通过。手工展开 E74V/X、导出进程中断恢复 E19 与 Linux HTTPS 恢复 E27 已在同一版几何内核的上一候选通过双浏览器验证。 [导轨工装整程](../../web/e2e/conversation.spec.ts)
+
+发布前后 Docker 镜像共占 43.53 GB，构建缓存 12.39 GB。宿主 C 盘可用空间从 31.210 GiB 变为 31.163 GiB。沿用现有主机清理任务，最近一次于 03:00 成功运行，共用 PostgreSQL、Redis 与对象存储的数据卷继续保留。 [部署与清理](../operations/infrastructure-reuse.md)
+
 ## 已有面上的双孔卷板下料
 
 工件是半径 20 mm、高 30 mm 的开放圆柱板，包角 2.75 rad。两把沿 Y 方向的圆柱刀在 Z=11 和 22 mm 分别横钻半径 3 mm 和 2 mm 的孔。把 STEP 导入后，以实际三维修剪边生成宽 55 mm、高 30 mm 的展开。独立积分给出的净面积是 1609.06333 mm²。按 0.005 mm 轮廓公差生成的文件包含一条逆时针外环及两条顺时针孔环。逐点校核孔边满足横钻圆柱方程，确认工程图 DXF 在去掉图框位移及比例后包含全部切边，PDF 也能回读。 [STEP 样件](../guides/examples/cross-drilled-panel.step) · [解析与文件回读](../../tests/test_trimmed_development.py)
