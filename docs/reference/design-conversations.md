@@ -48,3 +48,5 @@
 交付使用现有后台队列和 S3 工件。每条消息的格式与保存修订固定。状态接口下的 `/file` 读取已经生成的工件，`POST …/cancel` 取消排队或运行中的任务。重复下载读取同一工件。
 
 手工曲面连续检查使用已保存零件修订的 `POST /api/projects/{project_id}/revisions/{revision}/surface-continuity`。同路径的 GET 返回该身份在该修订中最近测量及输入，或空值。`POST …/surface-continuity/mesh` 用同一输入生成定位网格。 [曲线与曲面命令](model-api.md#线框与曲面)
+
+对话可用 `set_design_experiment` 定义参数水平、配置、规则和载荷。返回的试验表列出每个组合的实际重建结果。用户在下一轮说「采用刚才质量最低的可行组合」时，`adopt_experiment_winner` 以当前模型及规则重新核验，生成一个可保存的活动配置。 [试验及适用条件](model-api.md#悬臂支架设计试验)

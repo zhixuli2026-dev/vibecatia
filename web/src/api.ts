@@ -8,6 +8,14 @@ export type SketchPoint = [number, number];
 export type Point3 = [number, number, number];
 export type ParameterUnit = "mm" | "cm" | "m" | "inch" | "deg" | "rad" | "scalar";
 export type ParameterValue = number | { value: number; unit: ParameterUnit } | { expression: string };
+export type BeamAxis = "X" | "Y" | "Z";
+export type DesignExperiment = {id: string; name: string; rule_version: string;
+  factors: {parameter: string; levels: ParameterValue[]}[]; configurations: string[];
+  cantilever: {span_axis: BeamAxis; load_axis: BeamAxis; end_force_n: number; allowable_mpa: number; deflection_limit_mm?: number | null}};
+export type ExperimentReport = {rule_version: string; rule_sha256: string; winner: number | null; trials: {
+  trial: number; configuration: string | null; levels: Record<string, ParameterValue>;
+  mass_kg?: number; bending_stress_mpa?: number; tip_deflection_mm?: number;
+  status: "feasible" | "infeasible" | "invalid"; reasons: string[]}[]};
 export type FacePick = { point: Point3; normal: Point3; tolerance: number; source?: string };
 export type FaceSide = "+X" | "-X" | "+Y" | "-Y" | "+Z" | "-Z";
 export type PlanarFaceReference = { source: string } & (
@@ -190,12 +198,14 @@ export type Document = {
   templates?: Record<string, FeatureTemplate>;
   manufacturing_marks?: ManufacturingMark[];
   machining_plans?: MachiningPlan[];
+  experiments?: DesignExperiment[];
 };
 
 export type Project = { id: string; name: string; current_revision: number; is_template?: boolean;
   parent_project_id?: string | null; role?: "owner" | "editor" | "viewer" };
 
 export type Measurements = {
+  experiments?: Record<string, ExperimentReport>;
   geometric_checks?: GeometryMeasurement[];
   unit: string;
   size: [number, number, number];

@@ -172,6 +172,16 @@
 
 ## 配置族、设计检查与材料
 
+### 悬臂支架设计试验
+
+零件的 `experiments[]` 保存试验 ID、名称、规则版次、一个或多个参数的离散水平、参与试验的配置及悬臂校核条件。未列出配置时从基础参数起算。每个组合先应用配置，再覆盖因素，重解公式并独立重建几何。水平可带工程单位或公式。一个零件修订最多计算 32 个组合。配置、材料或阈值改变后，保存新修订会产生新的试验表。 [全因子设计的组合定义](https://itl.nist.gov/div898/handbook/pri/section3/pri333.htm)
+
+示例为 `cantilever: {"span_axis":"Z","load_axis":"Y","end_force_n":30,"allowable_mpa":40}`，可另指定 `deflection_limit_mm`。需单个连通等截面实体，沿全局坐标轴布置，一端固支，另一端受横向集中力，载荷沿截面主轴。最大应力采用 `F L c / I`，挠度采用 `F L³ / (3 E I)`。截面面积、惯性矩、材料密度和几何体积来自每个组合重建的模型。服务端将中截面拉回全长，按双向体积差识别局部变截面，孔洞会反映在截面惯性矩中。应力集中、接触载荷和屈曲需另作分析。 [悬臂挠度关系](https://ocw.mit.edu/courses/2-002-mechanics-and-materials-ii-spring-2004/bc25a56b5a91ad29ca5c7419616686f7_lec2.pdf)
+
+`measurements.experiments[id]` 随修订保存每次的配置、各因素取值、质量、应力、可用时的挠度、结果及原因。规则指纹涵盖公式方法对应的版次标识、用户阈值、零件检查和材料。同质量取试验顺序中的首个可行项。如果全部失败，`winner` 为空。几何重建失败或超出梁假设的组合保留诊断，便于区别于应力或挠度超限。读取 `POST /api/projects/{project_id}/revisions/{revision}/experiments/{id}/winner` 可取得已测最优组合的配置草稿。以原修订为基础保存后生效，已有同名配置、各试验配置和历史数据保持可读取。
+
+### 参数配置与规则
+
 `parameters` 保存基础参数。`configurations` 将配置标识映射到待覆盖的参数和值，值格式与基础参数一致。通过 `active_configuration` 选择配置，省略时使用基础值。覆盖后重新求解公式并驱动全部特征及发布几何。每个配置使用已有参数，表达式依赖必须可解，解析后的量纲需与基础一致。
 
 `design_checks` 的每一项包括 `id`、`left`、`relation`、`right` 和 `severity`。两侧使用参数公式语法，比较关系支持 `lt`、`le`、`eq`、`ge` 和 `gt`。失败的 `warning` 随实测值返回，`error` 会中止几何候选并返回规则 ID。`material` 保存材料名称和 `density_kg_m3`，可同时指定 `young_modulus_mpa` 和 `poisson_ratio`。实体体积中心与均匀材料质量由精确几何计算，多实体按各自的实体体积累计。线弹性静力工作台可采用指定修订的材料输入。

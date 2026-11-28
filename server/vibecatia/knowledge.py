@@ -15,6 +15,28 @@ class KnowledgeError(ValueError):
         self.item = item
 
 
+def adopt_winner(document, study_id, reports):
+    from .model import Document
+
+    report = reports.get(study_id)
+    if not report or report["winner"] is None:
+        raise KnowledgeError(study_id, "此试验没有可采用的可行组合。")
+    winner = next(row for row in report["trials"] if row["trial"] == report["winner"])
+    data = document.model_dump(mode="json")
+    configurations = data.setdefault("configurations", {})
+    overrides = {**configurations.get(winner["configuration"], {}), **winner["levels"]}
+    stem = study_id[:44] + "-best"
+    name = stem
+    # Existing user configurations and source configurations remain individually addressable.
+    sources = {config for experiment in document.experiments for config in experiment.configurations}
+    number = 1
+    while name in sources or (name in configurations and configurations[name] != overrides):
+        number += 1
+        name = f"{stem}-{number}"
+    configurations[name] = overrides
+    return Document.model_validate({**data, "active_configuration": name})
+
+
 def parameter_sets(document):
     try:
         base = resolve(document.parameters)

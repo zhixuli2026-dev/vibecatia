@@ -165,7 +165,11 @@ def evaluate_measurement(document, query, assets=None):
 def evaluate_inspections(document, queries, assets=None):
     try:
         model = rebuild(document, assets)
-        return {**model.measurements(), "geometric_checks": [measure(model.features, query) for query in queries]}
+        measurements = model.measurements()
+        if document.experiments:
+            from .design_experiment import reports
+            measurements.update(reports(document, assets))
+        return {**measurements, "geometric_checks": [measure(model.features, query) for query in queries]}
     except (GeometryError, ValueError, RuntimeError, TypeError, AttributeError) as error:
         return {"error": {"feature": getattr(error, "feature", "measurement"), "message": str(error)}}
 

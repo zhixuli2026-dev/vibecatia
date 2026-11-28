@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { TrialTable } from "./DesignExperiments";
 import type { FormEvent } from "react";
 import type { ExportJob, FacePick, Measurements, Point3, Project, Revision } from "./api";
 import { Api } from "./api";
@@ -168,6 +169,7 @@ function Quantities({ value, locateMotion, locateMechanism }: {
   </dl></details>}
   {value.proximity && <p>{proximity(value.proximity)}</p>}
   {Object.entries(value.service_paths ?? {}).map(([id,report])=><ServicePathReport key={id} report={report}/>)}
+  {Object.entries(value.experiments ?? {}).map(([id,report])=><TrialTable key={id} report={report}/>)}
   {value.motion && <section className="conversation-measurements" aria-label="装配行程测量">
     <h2>{value.motion.moving_path.join(" / ")} 与 {value.motion.obstacle_path.join(" / ")}</h2>
     <dl>{value.motion.samples.map((sample, index) => <div key={sample.position}>

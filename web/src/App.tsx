@@ -10,6 +10,7 @@ import { DatumEditor } from "./DatumEditor";
 import { DesignConversation } from "./DesignConversation";
 import type { AssemblyHandoff, DesignDestination, PartHandoff } from "./DesignConversation";
 import { Configurations, DesignChecks, MaterialSettings } from "./DesignSettings";
+import { DesignExperiments } from "./DesignExperiments";
 import { DrawingWorkbench } from "./DrawingWorkbench";
 import { DraftRecovery } from "./DraftRecovery";
 import { buildPreview, PreviewJobs } from "./PreviewJobs";
@@ -973,6 +974,13 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           <DesignChecks key={"checks-" + project.id} values={draft.design_checks ?? []} disabled={isLoading}
             results={dirty && !isPreview ? undefined : measurements?.design_checks}
             change={design_checks => updateDraft({ ...draft, design_checks })} />
+          <DesignExperiments key={"studies-" + project.id} document={draft} disabled={isLoading}
+            reports={dirty && !isPreview ? undefined : measurements?.experiments}
+            canAdopt={!dirty && !!revision && !branchMode} change={experiments => updateDraft({...draft, experiments})}
+            adopt={id=>void run(async ()=>{
+              const candidate=await api.json<{document: Document}>(basePath()+`/revisions/${revision}/experiments/${id}/winner`,{});
+              updateDraft(candidate.document);
+            })}/>
           <MaterialSettings key={"material-" + project.id} value={draft.material} mass={dirty && !isPreview ? undefined : measurements?.mass_properties}
             disabled={isLoading} change={material => updateDraft({ ...draft, material })} />
           <ManufacturingMarks key={project.id} marks={draft.manufacturing_marks ?? []}

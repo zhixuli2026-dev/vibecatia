@@ -948,6 +948,88 @@ test("E81B real conversation inspects a removal collision and updates that path 
   await expect(designTurns(page)).toHaveCount(2);
 });
 
+function experimentBracket() {
+  const mm = (value:number)=>({value,unit:"mm"});
+  return {parameters:{breadth:mm(12),wall:mm(2)},configurations:{narrow:{},wide:{breadth:mm(24)}},
+    features:[{kind:"sketch",id:"section",profiles:[{kind:"rectangle",width:{parameter:"breadth"},height:{parameter:"wall"}}]},
+      {kind:"extrude",id:"bracket",sketch:"section",distance:60}],outputs:["bracket"],
+    material:{name:"钢",density_kg_m3:7850,young_modulus_mpa:210000,poisson_ratio:.3}};
+}
+
+test("E82 compares six bracket designs, adopts the lightest feasible section and reruns a stricter rule",async({page,request})=>{
+  const {project,root}=await seed(request,"E82 支架",experimentBracket());
+  await open(page,project.id,"零件");
+  const panel=page.locator("details").filter({has:page.locator("summary").filter({hasText:/^设计试验与质量优化$/})}).last();
+  const showPanel=async()=>{if(await panel.getAttribute("open")===null) await panel.locator("summary").first().click();};
+  await showPanel();
+  await page.getByRole("combobox",{name:"因素 1 参数",exact:true}).selectOption("wall");
+  await label(page,"因素 1 水平").fill("2, 4, 6");
+  const configs=page.getByRole("group",{name:"参与试验的配置（留空使用基础配置）"});
+  await configs.getByLabel("narrow").check();
+  await configs.getByLabel("wide").check();
+  await button(page,"将试验写入零件草稿").click();
+  const first=await save(page,project.id,2);
+  const key=first.document.experiments[0].id;
+  const result=first.measurements.experiments[key];
+  expect(result.winner).toBe(3);
+  for(const [index,trial] of result.trials.entries()) {
+    const width=index<3?12:24, height=[2,4,6][index%3];
+    expect(trial.mass_kg).toBeCloseTo(width*height*60*7850e-9,9);
+    const stress=6*30*60/(width*height*height);
+    expect(trial.bending_stress_mpa).toBeCloseTo(stress,6);
+    expect(trial.status).toBe(stress<=40?"feasible":"infeasible");
+  }
+  await showPanel();
+  const table=label(page,"设计试验结果");
+  await expect(table.getByRole("row")).toHaveCount(7);
+  await expect(table).toContainText("最低质量可行组合 #3");
+  await button(page,"将最优组合设为活动配置").click();
+  const adopted=await save(page,project.id,3);
+  expect(adopted.document.active_configuration).toBe(key+"-best");
+  expect(adopted.measurements.size).toEqual([12,6,60]);
+  expect(adopted.measurements.mass_properties.mass_kg).toBeCloseTo(result.trials[2].mass_kg,9);
+  await showPanel();
+  await label(page,"规则版次").fill("R2");
+  await label(page,"许用应力 MPa").fill("20");
+  await button(page,"将试验写入零件草稿").click();
+  const later=(await save(page,project.id,4)).measurements.experiments[key];
+  expect(later.trials.filter((row:{status:string})=>row.status==="feasible")).toHaveLength(1);
+  expect(later.winner).toBe(6);
+  expect(later.rule_sha256).not.toBe(result.rule_sha256);
+  await showPanel();
+  await button(page,"将最优组合设为活动配置").click();
+  const second=await save(page,project.id,5);
+  expect(second.measurements.size).toEqual([24,6,60]);
+  expect(second.document.configurations[key+"-best"]).toEqual(adopted.document.configurations[key+"-best"]);
+  expect((await data(request,root+"/revisions/2")).measurements.experiments[key]).toEqual(result);
+});
+
+test("E82B real conversation sets a bracket experiment then independently adopts its measured winner",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const {project,root}=await seed(request,"E82 受力选型",experimentBracket());
+  await open(page,project.id,"零件");
+  await page.locator(".feature-list").getByText("bracket",{exact:true}).click();
+  await button(page,"设计对话").click();
+  await label(page,"校验通过后直接保存").check();
+  await label(page,"设计要求").fill("给当前支架建立并保存名为支架试验的设计试验。规则 R1。对 narrow 和 wide 两个截面配置，各试 wall 厚 2、4、6 mm。Z 方向等截面悬臂，末端沿 Y 加 30 N，许用弯曲应力 40 MPa，在可行组合中找质量最低的，列出六组结果。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 2",{timeout:125_000});
+  await expect(designTurns(page).last().getByRole("region",{name:"设计试验结果"})).toContainText("6 组");
+  const first=await data(request,root+"/revisions/2");
+  const id=first.document.experiments[0].id, report=first.measurements.experiments[id];
+  expect(report.trials[report.winner-1].mass_kg).toBeCloseTo(12*6*60*7850e-9,9);
+  await label(page,"校验通过后直接保存").check();
+  await label(page,"设计要求").fill("采用刚才这项试验实测的最低质量可行组合，设为独立的活动配置并保存，保留原有截面配置和六组试验。");
+  await button(page,"发送").click();
+  await expect(designTurns(page).last()).toContainText("已保存 · 修订 3",{timeout:125_000});
+  const saved=await data(request,root+"/revisions/3");
+  expect(saved.document.active_configuration).toMatch(/-best$/);
+  expect(saved.measurements.size).toEqual([12,6,60]);
+  expect(saved.document.configurations.wide).toEqual(first.document.configurations.wide);
+  expect(saved.measurements.experiments[id]).toEqual(report);
+});
+
 test("E73A updates an offset section when a named hole moves and publishes its auxiliary view on page two", async ({ page, request }) => {
   const stock = plate(80, 26, 10);
   const { project, root } = await seed(request, "E73 剖视板", { ...stock, features: [...stock.features,

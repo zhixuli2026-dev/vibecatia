@@ -1,6 +1,6 @@
 """Persisted input for deterministic CAD rebuilds."""
 
-from math import hypot
+from math import hypot, prod
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -2061,6 +2061,51 @@ class MachiningPlan(Record):
         return self
 
 
+class ExperimentFactor(Record):
+    parameter: Identifier
+    levels: Annotated[list[ParameterValue], Field(min_length=2, max_length=12)]
+
+    @model_validator(mode="after")
+    def different_levels(self):
+        if any(level in self.levels[:i] for i, level in enumerate(self.levels)):
+            raise ValueError("同一试验因素应使用不同的水平。")
+        return self
+
+
+class CantileverRule(Record):
+    span_axis: AxisName
+    load_axis: AxisName
+    end_force_n: Annotated[FiniteFloat, Field(gt=0, le=1e9)]
+    allowable_mpa: Annotated[FiniteFloat, Field(gt=0, le=1e6)]
+    deflection_limit_mm: Annotated[FiniteFloat, Field(gt=0)] | None = None
+
+    @model_validator(mode="after")
+    def transverse_load(self):
+        if self.span_axis == self.load_axis:
+            raise ValueError("梁轴和横向载荷方向必须垂直。")
+        return self
+
+
+class DesignExperiment(Record):
+    id: Identifier
+    name: PublicationName
+    rule_version: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+    factors: Annotated[list[ExperimentFactor], Field(min_length=1, max_length=4)]
+    configurations: Annotated[list[Identifier], Field(max_length=12)] = Field(default_factory=list)
+    cantilever: CantileverRule
+
+    def trial_count(self):
+        return max(1, len(self.configurations)) * prod(len(factor.levels) for factor in self.factors)
+
+    @model_validator(mode="after")
+    def independent_factors(self):
+        if len(set(self.configurations)) != len(self.configurations):
+            raise ValueError("试验中的配置不可重复。")
+        if len({factor.parameter for factor in self.factors}) != len(self.factors):
+            raise ValueError("试验因素的参数不可重复。")
+        return self
+
+
 class PartSettings(Record):
     parameters: dict[Identifier, ParameterValue] = Field(default_factory=dict)
     configurations: Annotated[dict[Identifier, dict[Identifier, ParameterValue]], Field(max_length=64)] = Field(
@@ -2078,9 +2123,19 @@ class PartSettings(Record):
         default_factory=list, exclude_if=lambda value: not value,
     )
     machining_plans: Annotated[list[MachiningPlan], Field(max_length=8)] = Field(default_factory=list, exclude_if=lambda value: not value)
+    experiments: Annotated[list[DesignExperiment], Field(max_length=4)] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_parameter_sets(self):
+        if len({study.id for study in self.experiments}) != len(self.experiments):
+            raise ValueError("试验 ID 必须唯一。")
+        if sum(study.trial_count() for study in self.experiments) > 32:
+            raise ValueError("一个零件修订最多运行 32 个试验组合。")
+        for study in self.experiments:
+            if not set(study.configurations) <= self.configurations.keys():
+                raise ValueError("试验引用了不存在的零件配置。")
+            if any(factor.parameter not in self.parameters for factor in study.factors):
+                raise ValueError("试验因素引用了不存在的零件参数。")
         if self.active_configuration is not None and self.active_configuration not in self.configurations:
             raise ValueError("Choose an existing configuration")
         for name, overrides in self.configurations.items():

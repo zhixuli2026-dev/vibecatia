@@ -54,6 +54,22 @@ class SetMaterial(model.Record):
     material: model.PartMaterial | None
 
 
+class SetDesignExperiment(model.Record):
+    kind: Literal["set_design_experiment"]
+    experiment: model.DesignExperiment
+
+
+class AdoptExperimentWinner(model.Record):
+    kind: Literal["adopt_experiment_winner"]
+    experiment: model.Identifier
+
+
+class ExperimentChoice(model.Record):
+    intent: Literal["adopt", "clarify", "other"]
+    study: model.Identifier | None = None
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
 class SetManufacturingMark(model.Record):
     kind: Literal["set_manufacturing_mark"]
     id: model.Identifier
@@ -126,7 +142,8 @@ class SetPublication(model.Record):
 
 Action = Annotated[
     SetParameter | SetConfiguration | SetDesignCheck | SetMaterial | AddFeature | ReplaceFeature | RemoveFeature
-    | SetOutputs | SetSuppression | SetPublication | SetManufacturingMark | SetMachiningPlan | RecognizeStepCuts,
+    | SetOutputs | SetSuppression | SetPublication | SetManufacturingMark | SetMachiningPlan | RecognizeStepCuts
+    | SetDesignExperiment | AdoptExperimentWinner,
     Field(discriminator="kind"),
 ]
 
@@ -309,6 +326,24 @@ class ModelService:
             user_input["previous_plan_error"] = feedback
         if conversation is not None:
             user_input["conversation"] = conversation
+        if draft.experiments and any(word in request.casefold() for word in
+                                     ("采用", "选用", "最优", "最低", "最轻", "adopt", "lightest", "winner", "optimum")):
+            available = {study.id: study.name for study in draft.experiments}
+            intent = self.complete(
+                "Interpret a request about existing CAD design experiments. Use adopt only for an affirmative request "
+                "to apply the measured lowest-mass feasible trial of a single identified study to the current part. "
+                "Selecting an independent active configuration, retaining inputs and saving are part of adoption. "
+                "If the referenced study is ambiguous ask a clarification. For a new study, a changed rule or geometry, "
+                "a negation, a question about results, an explicit alternative trial or additional operations use other. "
+                "Reply in the user's language. Copy the study id. Return JSON matching this schema: "
+                + json.dumps(ExperimentChoice.model_json_schema(), ensure_ascii=False),
+                ExperimentChoice, {"request": request, "studies": available,
+                                   "history": (conversation or {}).get("history", [])[-3:]})
+            if intent.intent == "adopt" and intent.study in available:
+                return Plan(action="change", message=intent.message,
+                            commands=[AdoptExperimentWinner(kind="adopt_experiment_winner", experiment=intent.study)])
+            if intent.intent == "clarify":
+                return Plan(action="clarify", message=intent.message)
         if part_only:
             return self.complete(PART_INSTRUCTIONS, PartPlan, user_input)
         return self.complete(INSTRUCTIONS, Plan, user_input)
@@ -494,7 +529,7 @@ def edit_recognized_cuts(proposal, edits):
     return model.Document.model_validate({**proposal["document"], "features": list(features.values())})
 
 
-def apply_plan(draft: Draft, plan: Plan) -> model.Document | None:
+def apply_plan(draft: Draft, plan: Plan, experiment_reports=None) -> model.Document | None:
     if plan.action != "change":
         if plan.commands:
             raise InvalidPlan("Read-only and clarification plans must omit commands.")
@@ -518,6 +553,7 @@ def apply_plan(draft: Draft, plan: Plan) -> model.Document | None:
     material = draft.material
     marks = {item.id: item for item in draft.manufacturing_marks}
     machining = {item.id: item for item in draft.machining_plans}
+    experiments = {item.id: item for item in draft.experiments}
     for command in plan.commands:
         if isinstance(command, RecognizeStepCuts):
             raise InvalidPlan("识别已有切除需要读取上传的 STEP 几何。")
@@ -537,6 +573,15 @@ def apply_plan(draft: Draft, plan: Plan) -> model.Document | None:
                 del checks[command.id]
             else:
                 checks[command.id] = command.check
+        elif isinstance(command, SetDesignExperiment):
+            experiments[command.experiment.id] = command.experiment
+        elif isinstance(command, AdoptExperimentWinner):
+            if len(plan.commands) != 1:
+                raise InvalidPlan("采用已测最优组合需单独提交，以确保规则和零件仍对应此结果。")
+            try:
+                return knowledge.adopt_winner(draft, command.experiment, experiment_reports or {})
+            except ValueError as error:
+                raise InvalidPlan(str(error)) from error
         elif isinstance(command, SetMaterial):
             material = command.material
         elif isinstance(command, SetManufacturingMark):
@@ -594,7 +639,8 @@ def apply_plan(draft: Draft, plan: Plan) -> model.Document | None:
                                  suppressed=[identifier for identifier in features if identifier in suppressed],
                                  configurations=configurations, active_configuration=configuration,
                                  design_checks=list(checks.values()), material=material, templates=draft.templates,
-                                 manufacturing_marks=list(marks.values()), machining_plans=list(machining.values()))
+                                 manufacturing_marks=list(marks.values()), machining_plans=list(machining.values()),
+                                 experiments=list(experiments.values()))
     except ValidationError as error:
         raise InvalidPlan(_validation_message(error)) from error
     if updated.model_dump() == draft.model_dump():
@@ -786,6 +832,10 @@ Add and subtract quantities of the same dimension.
 For a hole dimension referencing a parameter, update the parameter. For a literal value, replace only
 the affected feature, keeping its id, kind and remaining properties. When the user refers to the selected
 feature, use the stated selection. Feature coordinates are millimeters and angles in degrees.
+For full-factorial minimum-mass design under a prismatic cantilever bending limit, use
+set_design_experiment with named factors, typed levels, section configurations, rule version and loads.
+Base trials use the base parameters. Use the measured table to answer comparisons. When the user asks to adopt
+the best trial of an existing study, emit only adopt_experiment_winner with its id. The kernel resolves the winner.
 If the user selected a configuration, a parameter edit applies to that configuration unless they specify
 the base values. Use set_configuration to select an existing configuration or restore the base values with null.
 Use set_design_check for a comparison between same-dimension formulas and set_material for explicitly supplied material properties.

@@ -26,7 +26,7 @@ from pydantic import Field, FiniteFloat, StringConstraints, ValidationError
 from redis.exceptions import RedisError
 
 from . import (agent, analysis_api, assembly_agent, assembly_api, change_branches, conversation, document_exports, drafts,
-               drawing_agent, drawing_api, engineering_releases, feature_templates, inspection_model, model,
+               drawing_agent, drawing_api, engineering_releases, feature_templates, inspection_model, knowledge, model,
                package_api, preview_api, publication_links, release_groups, standard_parts)
 from .artifacts import ArtifactStore, MEDIA_TYPES
 from .conversation_store import ConversationStore
@@ -336,6 +336,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}/revisions/{revision}")
     def get_revision(project_id: UUID, revision: RevisionNumber, owner: str = Depends(authenticate)):
         return repository().revision(owner, project_id, revision)
+
+    @app.post("/api/projects/{project_id}/revisions/{revision}/experiments/{identifier}/winner")
+    def experiment_winner(project_id: UUID, revision: RevisionNumber, identifier: model.Identifier,
+                          owner: str = Depends(authenticate)):
+        saved = repository().revision(owner, project_id, revision)
+        document = model.Document.model_validate(saved["document"])
+        try:
+            candidate = knowledge.adopt_winner(document, identifier, saved["measurements"].get("experiments", {}))
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        return {"base_revision": revision, "document": candidate.model_dump(mode="json")}
 
     @app.get("/api/projects/{project_id}/links/impact")
     def link_impact(project_id: UUID, owner: str = Depends(authenticate)):
@@ -730,7 +741,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             candidate = agent.edit_recognized_cuts(recognized, recovery.edits)
             recognition = {key: recognized[key] for key in ("candidates", "intersections", "difference_mm3")}
         else:
-            candidate = agent.apply_plan(draft, plan)
+            reports = None
+            if any(isinstance(command, agent.AdoptExperimentWinner) for command in plan.commands):
+                reports = calculate(project_id, model.Document.model_validate(draft.model_dump())).get("experiments", {})
+            candidate = agent.apply_plan(draft, plan, reports)
         if candidate is not None:
             if request is not None:
                 agent.check_selected_hole_constraints(draft, candidate, request.selected_feature, request.prompt)
@@ -1066,6 +1080,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 document = repository().revision(owner, focused["id"], revision)
                 draft = agent.Draft.model_validate(document["document"])
                 measured = document["measurements"] or {}
+                if studies := measured.get("experiments"):
+                    context["focused_part"]["experiments"] = studies
                 if clouds := measured.get("point_clouds"):
                     context["focused_part"]["point_clouds"] = clouds
                 if surfaces := measured.get("scan_surfaces"):

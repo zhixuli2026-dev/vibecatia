@@ -15,7 +15,11 @@ def evaluate(document: model.Document, path: Path | None = None, format: model.F
         geometry = rebuild(document, assets)
         if path is not None:
             geometry.export(path, format)
-        return {"measurements": geometry.measurements()}
+        measurements = geometry.measurements()
+        if path is None and document.experiments:
+            from .design_experiment import reports
+            measurements.update(reports(document, assets))
+        return {"measurements": measurements}
     except GeometryError as error:
         return {"error": error.as_detail()}
 
