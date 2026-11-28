@@ -14,7 +14,7 @@
 | `docs/guides/` | 将来记录可重复执行的开发流程和用户任务 | [开发环境运行](guides/development.md) |
 | `docs/quality/` | 回归样件、功能矩阵、产品端到端测试和发布验收 | [产品级 E2E 测试需求](quality/product-e2e-requirements.md) · [首发验收矩阵](quality/acceptance-matrix.md) · [实现与验收记录](quality/implementation-status.md) |
 
-扫描点云的测站追溯、配准和独立核验见 [0009 扫描核验决策](decisions/0009-scan-validation.md)。
+测站追溯、配准和独立核验见 [0009 扫描核验决策](decisions/0009-scan-validation.md)。镜像控制笼、局部加密和工程曲面转换见 [0010 细分控制笼](decisions/0010-subdivision-cage.md)。
 
 ## 变更如何入档
 

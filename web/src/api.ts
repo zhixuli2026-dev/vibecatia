@@ -207,6 +207,9 @@ export type Measurements = {
   sheet_metal?: Record<string, FlatPattern>;
   recognized_sheets?: Record<string, RecognizedSheetReport>;
   point_clouds?: Record<string, { count: number }>;
+  subdivision_cages?: Record<string, {cage_vertices:number; cage_quads:number; refined_quads:number;
+    surface_patches:number; crease_edges:number; symmetry_gap_mm:number; smooth_angle_deg:number;
+    crease_angle_range_deg:[number,number] | null; cage_lines:Point3[][]}>;
   scan_surfaces?: Record<string, ScanSurfaceReport>;
   surface_area?: number;
   panel_retention?: Record<string, { maximum_deviation_mm: number; maximum_at: Point3; rms_deviation_mm: number; sample_count: number }>;

@@ -219,6 +219,14 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 
 从浏览器创建、驱动重建、处理无效输入和交换回读的用例见 [曲线和曲面验收](../quality/product-e2e-requirements.md#曲线和曲面验收覆盖)。
 
+### 对称细分控制笼
+
+`subdivision_cage` 从规则四边形环形笼生成可直接交付 STEP 的闭合实体。沿 X 从小到大给出 2 至 16 个 `stations[{x,half_profile}]`。每个半截面按相同顺序提供 3 至 13 个 `[y,z]` 点，从 Y=0 的顶点经正 Y 侧回到底点。对称面为 Y=0。端面保留给定的截面位置。
+
+`crease_columns` 按从零起的半截面列号，在该列及其镜像生成纵向硬折痕。`refinements[{span,column,displacement}]` 指定相邻截面之间的一个半笼格和工程坐标系中的中心位移，单位为 mm。原格及镜像格各分成四片。位移为零时加密前后表面重合。移动新中心时，其相邻切向控制点一同移动，格子外边保持原边界和切平面。规则光滑区用均匀三次 B 样条的 Bézier 分片表示。缝合侧面及两端后，检查流形、闭壳与正体积。 [Pixar 规则细分片说明](https://github.com/PixarAnimationStudios/OpenSubdiv/blob/dev/documentation/bfr_overview.rst)
+
+`measurements.subdivision_cages[id]` 给出控制点数、基础格数、实际加密格数、侧面片数、折痕边数、镜像位置间距、光滑接缝法向角、折痕两侧法向角范围及三维笼线。`symmetry_gap_mm` 和角度报告均来自实际曲面上的采样。当前输入拓扑为连续环形规则笼，支持整列硬折痕和一层成对局部加密。带分支的任意网格、独立短折痕和多级半锐度需要另外实现。
+
 ### 桥接、修复和造型
 
 | 特征 | 输入和输出 |

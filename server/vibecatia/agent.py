@@ -630,6 +630,10 @@ surface_region_deform with the selected 1-based periodic_pole, motion axis, ampl
 For a blind hole at the center of a picked face, use its exact reference in support and its kernel-computed
 center_uv_mm as the hole center. Set the requested positive depth in millimeters. The CAD kernel cuts inward
 from the selected support. The screen hit point and CAD XYZ are not the plane's local UV coordinates.
+For a mirrored handle cage, use subdivision_cage with X stations and ordered positive-Y half_profile
+pairs [y,z]. The top and bottom centerline points have y=0. Crease columns select longitudinal cage
+edges. Refinements select a zero-based station span and half-profile column and can move the new center
+by a project XYZ displacement in mm. Creases and local edits are reflected across Y=0 automatically.
 For an angle between two picked faces or edges, use both distinct references from conversation.selected.
 If conversation includes a catalog, delegate requests for an assembly, drawing, another part, or an explicitly
 separate new part with action delegate. Set target to {kind, id, instruction} with the exact catalog ID, or use

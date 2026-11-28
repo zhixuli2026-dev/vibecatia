@@ -1111,6 +1111,44 @@ class ScanCylinder(Record):
         return self
 
 
+class CageStation(Record):
+    x: FiniteFloat
+    half_profile: Annotated[list[tuple[FiniteFloat, FiniteFloat]], Field(min_length=3, max_length=13)]
+
+
+class CageRefinement(Record):
+    span: Annotated[int, Field(ge=0)]
+    column: Annotated[int, Field(ge=0)]
+    displacement: Vector = (0, 0, 0)
+
+
+class SubdivisionCage(Record):
+    kind: Literal["subdivision_cage"]
+    id: Identifier
+    stations: Annotated[list[CageStation], Field(min_length=2, max_length=16)]
+    crease_columns: Annotated[list[int], Field(max_length=13)] = Field(default_factory=list)
+    refinements: Annotated[list[CageRefinement], Field(max_length=48)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def valid_topology(self):
+        width = len(self.stations[0].half_profile)
+        for station in self.stations:
+            section = station.half_profile
+            if (len(section) != width or section[0][0] != 0 or section[-1][0] != 0
+                    or section[0][1] <= section[-1][1] or any(y <= 0 for y, _ in section[1:-1])):
+                raise ValueError("每个半截面需要相同点数，两端在 Y=0 对称面上并从上向下排列，内部点在正 Y 侧。")
+        if any(right.x <= left.x for left, right in zip(self.stations, self.stations[1:])):
+            raise ValueError("细分笼截面的 X 坐标需要严格递增。")
+        if len(set(self.crease_columns)) != len(self.crease_columns) or any(
+                column < 0 or column >= width for column in self.crease_columns):
+            raise ValueError("折痕需要指向不同的有效纵棱。")
+        cells = {(item.span, item.column) for item in self.refinements}
+        if len(cells) != len(self.refinements) or any(
+                span >= len(self.stations)-1 or column >= width-1 for span, column in cells):
+            raise ValueError("局部加密格须为不同的有效半笼网格。")
+        return self
+
+
 class HelixDefinition(Record):
     radius: Dimension
     pitch: Dimension
@@ -1676,7 +1714,7 @@ SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, S
 Feature = Annotated[
     Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
     | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray
-    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | AssetImport
+    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | SubdivisionCage | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
     | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
     | SurfaceBlend | SurfaceHeal | SurfaceBoundaryCurve | SurfaceExtract | SurfaceUntrim | SurfaceSimplify | SurfaceFillet

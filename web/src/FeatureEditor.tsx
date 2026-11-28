@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { RecognizedSheetReport } from "./api";
 import type { ScanSurfaceReport } from "./api";
 import { ScanCylinderEditor } from "./ScanCylinderEditor";
+import { gripStations, SubdivisionEditor } from "./SubdivisionEditor";
 import type { FormEvent, ReactNode } from "react";
 import type { DatumAxisReference, DatumPlaneReference, Dimension, Document, EdgeReference, Feature, HoleCenter, PlanarFaceReference, PlaneSupport } from "./api";
 import { DatumAxisSelect, DatumPlaneSelect, datumPlanes } from "./DatumSelection";
@@ -17,7 +18,7 @@ const planes = ["XY", "XZ", "YZ"];
 const sides = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
 const types = ["extrude", "revolve", "loft", "sweep", "holes", "boolean", "transform", "mirror",
   "fillet", "chamfer", "shell", "pocket", "groove", "rib", "draft", "rectangular_pattern", "circular_pattern", "sheet_metal", "sheet_tray",
-  "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet", "scan_cylinder"] as const;
+  "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet", "scan_cylinder", "subdivision_cage"] as const;
 type Kind = typeof types[number];
 type Vector = [Dimension, Dimension, Dimension];
 type FrameWeld = { id: string; vertex: number; leg: Dimension; length: Dimension };
@@ -91,6 +92,7 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
       k_factor: 0.4, open_bends: [], holes: [] };
     case "scan_cylinder": return { ...common, tolerance_mm: .1,
       scans: document.features.filter(item => item.kind === "xyz_import").map(item => ({source:item.id})) };
+    case "subdivision_cage": return {...common, stations:gripStations(), crease_columns:[], refinements:[]};
     case "rectangular_pattern": return { ...common, source: body, directions: [{ axis: "X", count: 2, spacing: 100 }], merge: false };
     case "circular_pattern": return { ...common, source: body, axis: "Z", origin: [0, 0, 0], count: 4, angle: 360, merge: false };
     case "sheet_metal": return { ...common, width: 40, thickness: 2, k_factor: 0.4,
@@ -161,7 +163,7 @@ export function FeatureEditor({ document, selection, recognized, scanReport, fac
     if (type === "structural_frame") return skeletons(prior).length > 0;
     if (type === "recognized_sheet") return prior.some(item => item.kind === "step_import");
     if (type === "scan_cylinder") return prior.some(item => item.kind === "xyz_import");
-    if (type === "sheet_metal" || type === "sheet_tray") return true;
+    if (type === "sheet_metal" || type === "sheet_tray" || type === "subdivision_cage") return true;
     if (type === "sheet_emboss") return trayBodies.length > 0;
     if (type === "loft") return sketches.length >= 2;
     if (type === "pocket" || type === "groove") return sketches.length > 0 && operands.length > 0;
@@ -636,6 +638,7 @@ export function FeatureEditor({ document, selection, recognized, scanReport, fac
           </fieldset>}
         </>;
       }
+      case "subdivision_cage": return <SubdivisionEditor feature={feature} change={change}/>;
       case "scan_cylinder": return <ScanCylinderEditor feature={feature} report={scanReport}
         sources={prior.filter(item=>item.kind === "xyz_import")} change={change}/>;
       case "recognized_sheet": {

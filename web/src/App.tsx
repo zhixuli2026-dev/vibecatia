@@ -137,6 +137,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const [isLoading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [diagnosticEdges, setDiagnosticEdges] = useState<Point3[][]>([]);
+  const [showCage, setShowCage] = useState(false);
   const [featureMarker, setFeatureMarker] = useState<{ project: string; feature: string; revision: number; point: Point3; text: string } | null>(null);
   const [definition, setDefinition] = useState("");
   const [listRequested, setListRequested] = useState(false);
@@ -521,6 +522,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const regionDeformation = measurements?.region_deformations?.[selected];
   const mold = measurements?.molds?.[selected];
   const frame = measurements?.structural_frames?.[selected];
+  const cage = measurements?.subdivision_cages?.[selected];
   const marks = measurements?.manufacturing_marks?.filter(mark => !sceneSelection.hidden.includes(mark.source))
     .map(mark => ({ id: mark.id, position: mark.position_mm, text: formatMark(mark) })) ?? [];
   if (featureMarker?.project === project?.id && featureMarker?.feature === selected && featureMarker.revision === revision && !isPreview) {
@@ -950,7 +952,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
             { face: selectFace, edge: selectEdge, machining: pickMachiningSurface }[picking] : undefined}
             pickLines={picking === "edge"}
             items={isLoading || previewedProposal ? undefined : viewportItems}
-            guideLines={diagnosticEdges}
+            guideLines={diagnosticEdges.length ? diagnosticEdges : (showCage ? cage?.cage_lines : undefined)}
             selection={faceSelection ?? edgeSelection} pickHint={picking === "edge" ? "在目标几何边的中段点击。" :
               picking === "machining" ? "在曲面型腔底部点击。" : undefined}
             twoSided={(measurements?.surface_area ?? 0) > 0} datum={activeDatum}
@@ -1085,6 +1087,13 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
                   {check.derivative_gaps.map((gap, i) => <span key={i}> · {i + 1} 阶导数差 {number.format(gap)}</span>)}</dd></div>)}</dl>
           </section>}
           {measurements?.point_clouds?.[selected] && <p>扫描测点 {measurements.point_clouds[selected].count} 个</p>}
+          {cage && <section className="measurements" aria-label="细分控制笼检查"><h2>细分控制笼</h2>
+            <label><input type="checkbox" checked={showCage} onChange={e=>setShowCage(e.target.checked)}/>显示三维控制笼</label>
+            <p>控制点 {cage.cage_vertices} · 笼格 {cage.cage_quads} · 已加密 {cage.refined_quads} 格</p>
+            <p>工程曲面 {cage.surface_patches} 片 · 对称点最大间距 {number.format(cage.symmetry_gap_mm)} mm</p>
+            <p>光滑接缝最大法向角 {number.format(cage.smooth_angle_deg)}°</p>
+            {cage.crease_angle_range_deg && <p>折痕 {cage.crease_edges} 条边 · 两侧法向夹角 {cage.crease_angle_range_deg.map(n=>number.format(n)).join(" 至 ")}°</p>}
+          </section>}
           {measurements?.scan_surfaces?.[selected] && <ScanInspection report={measurements.scan_surfaces[selected]} locate={markFeature}/>}
           {flat && <section className="measurements" aria-label="钣金展开">
             <h2>钣金展开</h2>

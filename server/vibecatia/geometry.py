@@ -494,6 +494,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
     panel_retention = {}
     frame_reports = {}
     recognized_sheets = {}
+    subdivision_cages = {}
     clouds, scan_surfaces = {}, {}
     thread_history = {}
     region_deformations = {}
@@ -548,6 +549,9 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
             elif isinstance(feature, model.ScanCylinder):
                 from . import scan_fitting
                 shape, scan_surfaces[feature.id] = scan_fitting.rebuild(feature, clouds)
+            elif isinstance(feature, model.SubdivisionCage):
+                from . import subdivision
+                shape, subdivision_cages[feature.id] = subdivision.rebuild(feature)
             elif isinstance(feature, model.SheetMetal):
                 shape, flat_profiles[feature.id] = sheet_metal.rebuild(feature, dim)
             elif isinstance(feature, model.RecognizedSheet):
@@ -623,6 +627,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
         engineering["point_clouds"] = {key: {"count": len(points)} for key, points in clouds.items()}
     if scan_surfaces:
         engineering["scan_surfaces"] = scan_surfaces
+    if subdivision_cages:
+        engineering["subdivision_cages"] = subdivision_cages
     if panel_retention:
         engineering["panel_retention"] = panel_retention
     if region_deformations:

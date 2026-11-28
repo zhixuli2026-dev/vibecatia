@@ -1,6 +1,6 @@
 # CATIA V5 原生设计能力复核
 
-2026-11-28。对照基线为 VibeCATIA 的 `ea4e4e3` 和 Linux 镜像 `37ceb76bed9d`。**上一轮的验收范围是 E01–E67 所定义的工程样件。日常机械设计仍有缺项，专项工作台也有整类遗漏。** 例如，安装板能打沉孔、装配能算配合、工程图能出剖视，但目前做不完“三块板合装钻孔，底板攻丝，阶梯剖视出图”这一项常规设计任务。 [既有验收](../quality/implementation-status.md) · [新场景与判据](../quality/product-e2e-requirements.md#v5-原生能力复核的待建场景)
+2026-11-28。对照基线为 VibeCATIA 的 `ea4e4e3` 和 Linux 镜像 `37ceb76bed9d`，验收范围是 E01–E67 的工程样件。在该版本中，安装板可打沉孔、装配可算配合、工程图可出剖视，“三块板合装钻孔，底板攻丝，阶梯剖视出图”的完整任务仍有缺口。首轮复核据此新增了 27 组待验收任务。下文按版本列出后续已交付部分。 [验收记录](../quality/implementation-status.md) · [场景与判据](../quality/product-e2e-requirements.md#v5-原生能力复核的待建场景)
 
 ## 基线与口径
 
@@ -10,7 +10,9 @@ E77 后续已完成平面折线驱动的矩形空心型材、斜切、指定焊�
 
 E78 已验证中性 STEP 等厚直壁件的壁与折弯识别、局部展开打孔、折回、展开图交付及局部变厚诊断。卷壁、料斗和曲边法兰仍需单独实测。 [折弯板实测](../quality/implementation-status.md#从中性-step-识别折弯并局部展开加工)
 
-E79 已验证两片 XYZ 扫描配准、清理、定位坏区、重拟合圆柱面、STEP 交付和项目包恢复。扫描网格修补、自动分片、任意自由曲面的重建仍是缺口。E68–E79 累计 12 组首件通过，E80–E94 共 15 组待验收。 [扫描实测](../quality/implementation-status.md#两片扫描的配准拟合与交付)
+E79 已验证两片 XYZ 扫描配准、清理、定位坏区、重拟合圆柱面、STEP 交付和项目包恢复。扫描网格修补、自动分片、任意自由曲面的重建仍是缺口。 [扫描实测](../quality/implementation-status.md#两片扫描的配准拟合与交付)
+
+E80 已验证规则四边形控制笼的镜像造型、纵向硬折痕、局部成对加密和中心位移、截面挤出、STEP 闭壳交付及旧笼恢复。分支控制笼、单段折痕和多级半锐度仍需独立实现与验证。E68–E80 累计 13 组首件通过，E81–E94 共 14 组待验收。 [手柄实测](../quality/implementation-status.md#对称细分控制笼手柄)
 
 本轮从达索公开的 V5 产品目录反查七个领域，核对本地文档模型、内核操作、浏览器入口、对话选区、测试源码及运行中服务的 OpenAPI。P1/P2/P3 在官方目录里是产品层级，本文的“优先”只表示对 VibeCATIA 用户主流程的影响。各版本、配置和选件的命令集合不同，本轮按工程任务对标，未计算整个品牌的功能覆盖率。产品继续独立部署在 Linux 上，全部验收使用自建样件、自有项目包及中性文件。 [V5 产品范围](https://www.3ds.com/products/catia/catia-v5) · [独立产品边界](../decisions/0007-standalone-cad-exchange.md)
 
@@ -77,7 +79,7 @@ E70 已通过无历史板件的孔与矩形盲腔识别。双浏览器完成分�
 
 - 查询运行中服务的公开 OpenAPI，并在同一 Linux API 镜像内直接运行文档验证器。六组有效输入均被接受；添加孔螺距、阶梯剖视类型、柔性实例字段、螺旋曲线类型、同轮双文档选区、65 个直接实例这六个对照输入均被拒绝。通过源码确认剖切方向、展开组件总数和周期曲面限制。此处的拒绝是当前功能边界。
 - Windows 开发环境实跑 40 条既有回归，覆盖约束曲线草图、实体特征、曲面构造/修复、装配定位及图纸回读。隔离 Linux Compose 上，Chromium 与 Firefox 分别通过 E29、E40、E62A/B，共 6 条。E29 查找 120 个叶实例中的重复件并检验超限反馈，E40 修复接缝并量测连续性，E62 验证工程包复原、改型与重出图。 [装配用例](../../web/e2e/assembly-occurrences.spec.ts) · [缝合用例](../../web/e2e/surfaces.spec.ts) · [工程包用例](../../web/e2e/cad-depth.spec.ts)
-- 本轮 Playwright 收集 16 个文件、226 个浏览器测试项，含同场景的两个浏览器版本。E68–E94 目前均为待建测试设计。本轮复验采用既有镜像与独立 QA 数据库/桶，结束后应用健康正常。QA 启停前后 Docker 镜像 36.49 GB、构建缓存 11.83 GB，C 盘可用空间约 37.021 GB 和 37.019 GB。 [此前整套 Linux 运行记录](../quality/implementation-status.md)
+- 基线版本的 Playwright 收集 16 个文件、226 个浏览器测试项，含同场景的两个浏览器版本。该次复核时 E68–E94 尚在测试设计阶段。复验采用既有镜像与独立 QA 数据库和桶，结束后应用健康正常。QA 启停前后 Docker 镜像 36.49 GB、构建缓存 11.83 GB，C 盘可用空间约 37.021 GB 和 37.019 GB。 [后续各版 Linux 运行记录](../quality/implementation-status.md)
 
 [mechanical]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/mechanical-design-solutions__WVQK5C9Rw-Yaii1sggq7A
 [style]: https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/shape-design-styling-solutions_6L3TYOZdS4Sw9kPtvq5JWg

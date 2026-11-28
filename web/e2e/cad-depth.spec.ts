@@ -777,6 +777,59 @@ test("E79B real conversation fits the two scans and refits around the measured w
   await expect(designTurns(page)).toHaveCount(2);
 });
 
+test("E80 edits a symmetric handle cage, refines its grip, creases an edge and restores the editable source", async ({ page, request }) => {
+  await enter(page);
+  const id = await newPart(page, "E80 对称手柄 " + randomUUID().slice(0,8));
+  await button(page,"零件").click();
+  await button(page,"更多特征").click();
+  await label(page,"特征类型").selectOption("subdivision_cage");
+  await expect(page.getByRole("img",{name:"对称控制笼截面"})).toBeVisible();
+  await button(page,"应用特征").click();
+  const initial = await save(page,id,1);
+  const key = initial.document.outputs[0];
+  expect(initial.measurements.subdivision_cages[key].cage_quads).toBe(50);
+  await label(page,"显示三维控制笼").check();
+  await button(page,"编辑特征").click();
+  await page.getByRole("combobox",{name:"截面控制点",exact:true}).selectOption("1");
+  await label(page,"沿此纵棱设置折痕").check();
+  await page.getByRole("combobox",{name:"加密区段",exact:true}).selectOption("2");
+  await page.getByRole("combobox",{name:"加密格列",exact:true}).selectOption("2");
+  await button(page,"细分此格及镜像格").click();
+  await button(page,"应用特征").click();
+  const sharpened = await save(page,id,2);
+  expect(sharpened.measurements.subdivision_cages[key].surface_patches).toBe(56);
+  await button(page,"编辑特征").click();
+  await page.getByRole("combobox",{name:"加密区段",exact:true}).selectOption("2");
+  await page.getByRole("combobox",{name:"加密格列",exact:true}).selectOption("2");
+  await label(page,"加密中心位移 Y mm").fill("1.5");
+  await label(page,"加密中心位移 Z mm").fill("1");
+  await button(page,"应用特征").click();
+  const adjusted = await save(page,id,3);
+  expect(adjusted.measurements.volume-sharpened.measurements.volume).toBeGreaterThan(20);
+  const quality = adjusted.measurements.subdivision_cages[key];
+  expect(quality.symmetry_gap_mm).toBeLessThan(.000001);
+  expect(quality.smooth_angle_deg).toBeLessThan(.000001);
+  expect(quality.crease_angle_range_deg[0]).toBeGreaterThan(50);
+  await expect(label(page,"细分控制笼检查")).toContainText("已加密 2 格");
+  const step = await request.get("/api/projects/" + id + "/revisions/3/export/step",
+    {headers:{Authorization:"Bearer " + requireTestDeployment()}});
+  expect(step.ok()).toBe(true);
+  expect(await step.text()).toContain("CLOSED_SHELL");
+  const restoring = page.waitForResponse(r=>r.url().endsWith("/revisions/1/restore"));
+  await page.locator(".revision-list li").filter({hasText:"修订 1"}).getByRole("button",{name:"恢复"}).click();
+  const restored = await (await restoring).json();
+  expect(restored.document.features).toEqual(initial.document.features);
+  await page.locator(".feature-list").getByText(key,{exact:true}).click();
+  await button(page,"编辑特征").click();
+  await button(page,"挤出末端截面").click();
+  await label(page,"截面 X mm").fill("110");
+  await button(page,"应用特征").click();
+  const extended = await save(page,id,5);
+  expect(extended.measurements.size[0]).toBeCloseTo(110,4);
+  expect(extended.measurements.subdivision_cages[key].cage_quads).toBe(60);
+  expect(extended.document.features.at(-1).crease_columns).toEqual([]);
+});
+
 test("E73A updates an offset section when a named hole moves and publishes its auxiliary view on page two", async ({ page, request }) => {
   const stock = plate(80, 26, 10);
   const { project, root } = await seed(request, "E73 剖视板", { ...stock, features: [...stock.features,
