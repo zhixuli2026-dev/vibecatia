@@ -1,0 +1,50 @@
+import type { ExportJob, FaceSide, PlanarFaceReference, Point3 } from "./api";
+
+export type Side = FaceSide;
+export type AnalysisFace = Side | PlanarFaceReference;
+export type Load = { kind: "force"; side: AnalysisFace; newtons: Point3 } | { kind: "pressure"; side: AnalysisFace; mpa: number };
+export type Restraint = { face: AnalysisFace; displacement_mm: [number | null, number | null, number | null] };
+export type StaticInput = {
+  part_revision: number;
+  body: string;
+  mesh_size_mm: number;
+  material: { young_modulus_mpa: number; poisson_ratio: number; density_kg_m3: number | null };
+  fixed: AnalysisFace[];
+  loads: Load[];
+  restraints?: Restraint[];
+};
+export type AnalysisMeasurements = {
+  nodes: number;
+  elements: number;
+  fixed_nodes: number;
+  constrained_dofs?: number;
+  mesh_size_mm: number;
+  applied_force_n: Point3;
+  volume_mm3: number;
+  center_mm: Point3;
+  mass_kg: number | null;
+  max_displacement_mm: number;
+  peak_displacement_vector_mm: Point3;
+  peak_displacement_position_mm: Point3;
+  max_von_mises_mpa: number;
+};
+export type AnalysisRun = {
+  id: string;
+  name: string;
+  analysis: StaticInput;
+  status: ExportJob["status"];
+  error: string | null;
+  measurements: AnalysisMeasurements | null;
+};
+export type SurfaceField = {
+  positions: Point3[];
+  displacements: Point3[];
+  stress_mpa: number[];
+  triangles: [number, number, number][];
+};
+export type FieldDisplay = {
+  data: SurfaceField;
+  quantity: "displacement" | "stress";
+  scale: number;
+  maximum: number;
+};

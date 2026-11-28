@@ -1,0 +1,2931 @@
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { unzipSync } from "three/addons/libs/fflate.module.js";
+import { button, designTurns, enter, newPart, requireTestDeployment, save } from "./support";
+
+const label = (page: Page, title: string) => page.getByLabel(title, { exact: true });
+
+async function data(request: APIRequestContext, path: string, payload?: unknown) {
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  const response = payload === undefined ? await request.get(path, { headers, maxRetries: 2 }) : await request.post(path, { headers, data: payload });
+  expect(response.ok(), await response.text()).toBe(true);
+  return response.json();
+}
+
+function plate(width = 40, height = 20, distance = 6) {
+  return { features: [{ id: "profile", kind: "sketch", profiles: [{ kind: "rectangle", width, height }] },
+    { id: "solid", kind: "extrude", sketch: "profile", distance }], outputs: ["solid"] };
+}
+
+function moldPartingNet(id: string, extent: number) {
+  return { id, kind: "surface_control_net", degrees: [2, 1],
+    poles: [[-25, 4.25], [0, 1.75], [25, 4.25]].map(([x, z]) => [-extent, extent].map(y => [x, y, z])) };
+}
+
+async function seed(request: APIRequestContext, name: string, document: unknown) {
+  const project = await data(request, "/api/projects", { name: name + " " + randomUUID().slice(0, 8) });
+  const root = "/api/projects/" + project.id;
+  await data(request, root + "/revisions", { base_revision: 0, command_id: randomUUID(), document });
+  return { project, root };
+}
+
+async function open(page: Page, id: string, workspace: string) {
+  await enter(page);
+  await button(page, "打开列表").click();
+  await label(page, "打开项目").selectOption(id);
+  if (workspace !== "零件") await button(page, workspace).click();
+}
+
+test("E46 publishes multiple pages with independent sections and a fixed common source", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E46 模型", plate());
+  const drawing = await data(request, root + "/drawings", { name: "多页加工图" });
+  const path = root + "/drawings/" + drawing.id;
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: {
+    title: "总览", source: { kind: "part", project_id: project.id, revision: 1 }, views: [{ id: "front", kind: "front" }],
+  } });
+  await open(page, project.id, "工程图");
+  await label(page, "打开图纸").selectOption(drawing.id);
+  await expect(page.getByText("已保存 · 图纸修订 1", { exact: true })).toBeVisible();
+  await button(page, "添加图纸页").click();
+  await label(page, "图纸标题").fill("两个高度的剖面");
+  await label(page, "图幅").selectOption("A3");
+  await page.getByRole("checkbox", { name: "剖切截面", exact: true }).check();
+  await label(page, "剖切 Z mm").fill("2");
+  await button(page, "添加剖切视图").click();
+  await label(page, "剖切 2 Z mm").fill("4");
+  await button(page, "预览图纸").click();
+  await expect(page.getByRole("img", { name: "工程图纸预览" })).toContainText("两个高度的剖面", { timeout: 75_000 });
+  await button(page, "保存图纸修订").click();
+  await expect(page.getByText("已保存 · 图纸修订 2", { exact: true })).toBeVisible();
+  const installed = await data(request, path + "/revisions/2");
+  expect(installed.document.source.revision).toBe(1);
+  expect(installed.document.additional_pages[0]).toMatchObject({ paper: "A3", views: [
+    { kind: "front" }, { kind: "section", section_height: 2 }, { kind: "section", section_height: 4 },
+  ] });
+  const preview = page.getByRole("img", { name: "工程图纸预览" });
+  await label(page, "图纸页").selectOption("0");
+  await expect(preview).toContainText("总览");
+  await label(page, "图纸页").selectOption("1");
+  await expect(preview).toContainText("Z=4 mm");
+  const pending = page.waitForEvent("download");
+  await button(page, "下载图纸").click();
+  const bytes = await readFile((await (await pending).path())!);
+  expect(bytes.toString("ascii")).toMatch(/\/Count\s+2\b/);
+});
+
+test("E47 detects an inter-sample collision in a child drive and opens its native GLB pose", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E47 两级运动机构", plate(2, 2, 2));
+  const assembly = await data(request, root + "/assemblies", { name: "滑台和随动刀具" });
+  const path = root + "/assemblies/" + assembly.id;
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    { id: "carriage", name: "滑台", source, translation: [0, 0, 10] },
+    { id: "tool", name: "刀具", source },
+    { id: "stop", name: "挡块", source, fixed: true, translation: [14, 3.5, 0] },
+  ] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await label(page, "检查组件 1").selectOption("tool");
+  await label(page, "检查组件 2").selectOption("stop");
+  await page.getByText("多关节行程与连续干涉", { exact: true }).click();
+  await label(page, "驱动 2 父组件").selectOption("carriage");
+  await label(page, "驱动 1 终值 mm").fill("40");
+  await label(page, "驱动 2 轴向").selectOption("Y");
+  const response = page.waitForResponse(item => item.url().endsWith("/mechanism") && item.request().method() === "POST");
+  await button(page, "检查多关节行程").click();
+  const report = await (await response).json();
+  expect(report.status).toBe("interference");
+  expect(report.collision.time).toBeGreaterThan(0.3);
+  expect(report.collision.time).toBeLessThan(0.31);
+  expect(report.collision.overlap_mm3).toBeGreaterThan(0);
+  const mesh = page.waitForResponse(item => item.url().endsWith("/mechanism/mesh"));
+  await button(page, "定位机构位姿").click();
+  expect((await (await mesh).body()).subarray(0, 4).toString()).toBe("glTF");
+  await expect(page.locator(".viewport-marks")).toContainText("干涉位置");
+  expect((await data(request, path + "/revisions/1")).document.instances[1].translation).toEqual([0, 0, 0]);
+});
+
+test("E48 folds two adjacent tray flanges and exports horizontal and vertical bend lines", async ({ page }) => {
+  await enter(page);
+  const id = await newPart(page, "E48 邻边钣金 " + randomUUID().slice(0, 8));
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("sheet_tray");
+  await button(page, "应用特征").click();
+  const result = await save(page, id, 1);
+  expect(result.measurements.solid_count).toBe(1);
+  const key = result.document.outputs[0];
+  const flat = result.measurements.sheet_metal[key];
+  expect(flat.length).toBeCloseTo(90.969026, 5);
+  expect(flat.width).toBeCloseTo(70.969026, 5);
+  expect(flat.outline).toHaveLength(12);
+  expect(flat.bends).toHaveLength(2);
+  const file = page.waitForEvent("download");
+  await button(page, "下载展开 DXF").click();
+  const bytes = await readFile((await (await file).path())!);
+  expect(bytes.toString()).toContain("BEND_UP");
+});
+
+test("E49 has browser-selected manufacturing marks and exports STEP AP242 semantic tolerances", async ({ page, request }) => {
+  const { project } = await seed(request, "E49 制造标注板", plate());
+  await open(page, project.id, "零件");
+  await button(page, "俯视").click();
+  await button(page, "拾取平面").click();
+  const view = label(page, "CAD 三维视口");
+  const { width, height } = (await view.boundingBox())!;
+  await view.click({ position: { x: width / 2, y: height / 2 } });
+  await page.getByText("三维制造标注", { exact: true }).click();
+  await label(page, "制造公差 mm").fill("0.025");
+  await button(page, "添加三维标注").click();
+  const applied = await save(page, project.id, 2);
+  expect(applied.measurements.manufacturing_marks).toMatchObject([{ kind: "flatness", source: "solid", value_mm: 0.025 }]);
+  await expect(page.locator(".viewport-marks")).toContainText("平面度 0.025 mm");
+  await label(page, "导出格式").selectOption("step");
+  await button(page, "导出当前修订 STEP").click();
+  const pending = page.waitForEvent("download");
+  await page.getByRole("region", { name: "导出任务" }).getByRole("listitem").filter({ hasText: "修订 2 · STEP" })
+    .getByRole("button", { name: "下载", exact: true }).click();
+  const step = (await readFile((await (await pending).path())!)).toString();
+  expect(step).toContain("AP242");
+  expect(step).toContain("FLATNESS_TOLERANCE");
+});
+
+test("E60A selects datum faces and a hole, saves MMC position and publishes semantic AP242", async ({ page, request }) => {
+  const document = plate();
+  const { project } = await seed(request, "E60A 孔位与基准", { ...document, outputs: ["ring"],
+    features: [...document.features, { id: "ring", kind: "holes", body: "solid", diameter: 6, centers: [[0, 0]] }] });
+  await open(page, project.id, "零件");
+  await page.getByText("三维制造标注", { exact: true }).click();
+  const view = label(page, "CAD 三维视口");
+  await expect(view).toHaveAttribute("aria-busy", "false");
+  const { width, height } = (await view.boundingBox())!;
+  const tangent = Math.tan(19 * Math.PI / 180);
+  const distance = Math.hypot(40, 20, 6) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+  const offset = 6 * height / (2 * tangent * (distance - 3));
+  await label(page, "制造标注类型").selectOption("datum");
+  for (const [orientation, letter] of [["俯视", "A"], ["前视", "B"], ["右视", "C"]]) {
+    await button(page, orientation).click();
+    await button(page, "拾取平面").click();
+    const response = page.waitForResponse(item => item.url().endsWith("/selection/face"), { timeout: 12_000 });
+    await view.click({ position: { x: width / 2 + (letter === "A" ? offset : 0), y: height / 2 } });
+    expect((await response).ok()).toBe(true);
+    await label(page, "基准字母").selectOption(letter);
+    await button(page, "添加三维标注").click();
+  }
+  await label(page, "制造标注类型").selectOption("position");
+  await label(page, "第一基准").selectOption({ label: "A" });
+  await label(page, "第二基准").selectOption({ label: "B" });
+  await label(page, "第三基准").selectOption({ label: "C" });
+  await label(page, "材料条件").selectOption("MMC");
+  await label(page, "制造公差 mm").fill("0.08");
+  await button(page, "俯视").click();
+  await button(page, "拾取边").click();
+  const response = page.waitForResponse(item => item.url().endsWith("/selection/edge"), { timeout: 12_000 });
+  const radialOffset = offset * 3.05 / (6 * Math.SQRT2);
+  await view.click({ position: { x: width / 2 + radialOffset, y: height / 2 + radialOffset } });
+  const selected = await (await response).json();
+  expect(selected).toMatchObject({ reference: { source: "ring", rim: {} } });
+  for (const [i, coordinate] of [0, 0, 6].entries()) expect(selected.reference.rim.center[i]).toBeCloseTo(coordinate, 6);
+  await button(page, "添加三维标注").click();
+  await expect(button(page, "移除 pmi1")).toBeDisabled();
+  const revision = await save(page, project.id, 2);
+  expect(revision.measurements.manufacturing_marks).toMatchObject([
+    { kind: "datum", letter: "A" }, { kind: "datum", letter: "B" }, { kind: "datum", letter: "C" },
+    { kind: "position", value_mm: 0.08, material: "MMC", datums: [{ letter: "A" }, { letter: "B" }, { letter: "C" }] },
+  ]);
+  await expect(page.locator(".viewport-marks")).toContainText("位置度 ⌀0.08 mm · MMC · A | B | C");
+  await label(page, "导出格式").selectOption("step");
+  await button(page, "导出当前修订 STEP").click();
+  const pending = page.waitForEvent("download");
+  await page.getByRole("region", { name: "导出任务" }).getByRole("listitem").filter({ hasText: "修订 2 · STEP" })
+    .getByRole("button", { name: "下载", exact: true }).click();
+  const step = (await readFile((await (await pending).path())!)).toString();
+  for (const entity of ["AP242", "DATUM_SYSTEM", "POSITION_TOLERANCE", ".MAXIMUM_MATERIAL_REQUIREMENT.", "TOLERANCE_ZONE"]) {
+    expect(step).toContain(entity);
+  }
+  expect(step).not.toContain("RUNOUT_ZONE_DEFINITION");
+});
+
+test("E50 rebuilds round sheet embossing and distinguishes forming marks from cut circles", async ({ page }) => {
+  await enter(page);
+  const id = await newPart(page, "E50 钣金压凸 " + randomUUID().slice(0, 8));
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("sheet_tray");
+  await button(page, "应用特征").click();
+  const tray = await save(page, id, 1);
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("sheet_emboss");
+  await label(page, "压凸高度 mm").fill("-2");
+  await button(page, "应用特征").click();
+  const formed = await save(page, id, 2);
+  expect(formed.measurements.minimum[2]).toBeCloseTo(-3, 5);
+  expect(formed.measurements.solid_count).toBe(1);
+  const flat = formed.measurements.sheet_metal[formed.document.outputs[0]];
+  expect(flat.length).toBeCloseTo(tray.measurements.sheet_metal[tray.document.outputs[0]].length, 5);
+  expect(flat.holes).toEqual([]);
+  expect(flat.forming_marks).toMatchObject([{ x: 30, y: 20, radius: 10, height: -2 }]);
+  const file = page.waitForEvent("download");
+  await button(page, "下载展开 DXF").click();
+  const bytes = await readFile((await (await file).path())!);
+  expect(bytes.toString()).toContain("FORM_DOWN");
+});
+
+test("E61A creates a corner relief, checks forming risk, and delivers the elliptical emboss and rolling direction", async ({ page }) => {
+  await enter(page);
+  const id = await newPart(page, "E61A 椭圆压凸与法兰角接 " + randomUUID().slice(0, 8));
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("sheet_tray");
+  await label(page, "法兰 1 直段 mm").fill("20");
+  await label(page, "法兰 2 直段 mm").fill("15");
+  await label(page, "法兰 2 折弯角 °").fill("-90");
+  await button(page, "添加角接").click();
+  await label(page, "角接 1 基板角").selectOption("x_max_y_max");
+  await label(page, "角接 1 要求最小间隙 mm").fill("4");
+  await page.getByRole("checkbox", { name: "评估折弯开裂和回弹" }).check();
+  await label(page, "板材名称").fill("Steel 250");
+  await label(page, "轧制方向").selectOption("X");
+  await button(page, "应用特征").click();
+  const source = await save(page, id, 1);
+  const original = source.measurements.sheet_metal[source.document.outputs[0]];
+  expect(original.corner_joints[0].clearance_mm).toBeCloseTo(3 * Math.SQRT2, 8);
+  expect(original.corner_joints[0].within_limit).toBe(true);
+  expect(original.bends[0].forming).toMatchObject({ crack_risk: true, outer_strain: 0.25, strain_direction: "X" });
+  expect(original.bends[1].forming).toMatchObject({ crack_risk: false, outer_strain: 0.25, strain_direction: "Y" });
+  expect(original.bends[1].forming.springback_deg).toBeCloseTo(0.64285228, 7);
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("sheet_emboss");
+  await label(page, "压凸外半径 mm").fill("12");
+  await page.getByRole("checkbox", { name: "使用椭圆压凸" }).check();
+  await label(page, "压凸 Y 向外半径 mm").fill("9");
+  await button(page, "应用特征").click();
+  const formed = await save(page, id, 2);
+  const blank = formed.measurements.sheet_metal[formed.document.outputs[0]];
+  expect(blank.outline).toEqual(original.outline);
+  expect(blank.forming_marks[0]).toMatchObject({ radius: 12, radius_y: 9, thickness_samples: { count: 48 } });
+  expect(blank.forming_marks[0].thickness_samples.minimum_mm).toBeCloseTo(1.74255, 4);
+  expect(blank.forming_marks[0].thickness_samples.maximum_mm).toBeCloseTo(2, 6);
+  expect(formed.measurements.solid_count).toBe(1);
+  await button(page, "查看展开图").click();
+  await expect(page.getByRole("img", { name: "钣金展开图" }).locator("ellipse.FORM_UP")).toHaveAttribute("ry", "9");
+  await expect(page.getByRole("status").filter({ hasText: "轧制方向 X" })).toContainText("开裂风险");
+  const file = page.waitForEvent("download");
+  await button(page, "下载展开 DXF").click();
+  const dxf = (await readFile((await (await file).path())!)).toString();
+  for (const text of ["ELLIPSE", "FORM_UP", "BEND_UP", "BEND_DOWN", "GRAIN", "VIBECATIA", "Steel 250"]) expect(dxf).toContain(text);
+});
+
+test("E61B compares released and loaded sheet geometry and preserves the grain direction in DXF", async ({ page, request }) => {
+  test.setTimeout(360_000);
+  const blank = plate(30, 4, 0.6);
+  const { project, root } = await seed(request, "E61B 拉伸成形毛坯", blank);
+  await open(page, project.id, "结构分析");
+  const title = page.getByText("板材拉伸成形", { exact: true });
+  const panel = page.locator("details").filter({ has: title });
+  const result = panel.locator('[aria-label="板材成形结果"]');
+  const reference = JSON.parse(await readFile(new URL("./fixtures/sheet-forming-reference.json", import.meta.url), "utf8"));
+  await title.click();
+
+  const dxfEntities = (file: string) => {
+    const lines = file.trimEnd().split(/\r?\n/).map(line => line.trim());
+    const pairs = Array.from({ length: Math.floor(lines.length / 2) }, (_, i) => [lines[2 * i], lines[2 * i + 1]]);
+    const start = pairs.findIndex(([code, name]) => code === "2" && name === "ENTITIES");
+    const end = pairs.findIndex(([code, name], index) => index > start && code === "0" && name === "ENDSEC");
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const output: { type: string; attrs: Record<string, string[]> }[] = [];
+    for (const [code, value] of pairs.slice(start + 1, end)) {
+      if (code === "0") output.push({ type: value, attrs: {} });
+      else (output.at(-1)!.attrs[code] ??= []).push(value);
+    }
+    return output;
+  };
+
+  async function solve(depth: number, roll: "X" | "Y") {
+    await label(page, "成形深度 mm").fill(String(depth));
+    await label(page, "成形轧制方向").selectOption(roll);
+    const submitted = page.waitForResponse(item => item.url().endsWith("/document-export-jobs") && item.request().method() === "POST");
+    await panel.getByRole("button", { name: "求解板材成形", exact: true }).click();
+    const response = await submitted;
+    expect(response.status(), await response.text()).toBe(202);
+    const job = await response.json();
+    await expect.poll(async () => (await data(request, root + "/export-jobs/" + job.id)).status,
+      { timeout: 140_000, intervals: [2200] }).toMatch(/^(succeeded|failed)$/);
+    const status = await data(request, root + "/export-jobs/" + job.id);
+    expect(status.status, status.error).toBe("succeeded");
+    await expect(result.getByRole("status")).toContainText(`修订 1 · 成形深度 ${depth} mm · 轧制 ${roll}`);
+    await expect(result.getByRole("img", { name: "落模和卸载轮廓" })).toBeVisible();
+    const packageEvent = page.waitForEvent("download");
+    await result.getByRole("button", { name: "下载成形报告与毛坯", exact: true }).click();
+    const files = unzipSync(await readFile((await (await packageEvent).path())!));
+    const [report, exactDxf] = [JSON.parse(Buffer.from(files["forming.json"]).toString()), Buffer.from(files["blank.dxf"])];
+    const fileEvent = page.waitForEvent("download");
+    await result.getByRole("button", { name: "下载毛坯 DXF", exact: true }).click();
+    const file = await fileEvent;
+    expect(file.suggestedFilename()).toBe("blank-r1.dxf");
+    expect(await readFile((await file.path())!)).toEqual(exactDxf);
+    const entities = dxfEntities(exactDxf.toString());
+    const perimeter = entities.find(item => item.type === "LWPOLYLINE" && item.attrs["8"][0] === "CUT")!;
+    expect(perimeter.attrs["90"]).toEqual(["4"]);
+    expect(Number(perimeter.attrs["70"][0]) & 1).toBe(1);
+    expect(perimeter.attrs["10"].map(Number)).toEqual([0, 30, 30, 0]);
+    expect(perimeter.attrs["20"].map(Number)).toEqual([0, 0, 4, 4]);
+    expect(perimeter.attrs["1000"]).toContain(roll);
+    expect(perimeter.attrs["1000"]).toContain("hill48_ratios");
+    const grain = entities.find(item => item.type === "LINE" && item.attrs["8"][0] === "GRAIN")!.attrs;
+    const dx = Number(grain["11"][0]) - Number(grain["10"][0]);
+    const dy = Number(grain["21"][0]) - Number(grain["20"][0]);
+    expect(roll === "X" ? dx : dy).toBeGreaterThan(0);
+    expect(roll === "X" ? dy : dx).toBe(0);
+    expect(report).toMatchObject({ project_id: project.id, revision: 1, input: { blank: "solid", tool: { stroke_mm: depth },
+      material: { rolling_direction: roll, plastic_strain_ratios: [1.7, 1.1, 2.2] } } });
+    expect(report.blank_size_mm).toEqual([30, 4, 0.6]);
+    expect(report.maximum_tool_force_n).toBeGreaterThan(0);
+    expect(report.released_tool_force_n).toBeLessThan(1e-6);
+    expect(report.loaded.centerline_thickness_mm).not.toEqual(report.released.centerline_thickness_mm);
+    expect(Math.abs(report.springback_mm)).toBeGreaterThan(0.02);
+    const independent = reference[roll];
+    expect(depth).toBe(independent.depth_mm);
+    expect(Math.abs(Math.abs(report.springback_mm) - independent.springback_mm)).toBeLessThan(0.03);
+    expect(Math.abs(report.loaded.min_thickness_mm - independent.minimum_thickness_mm)).toBeLessThan(0.008);
+    const risk = report.loaded.forming_limit_exceeded.map((sample: { position_mm: number[] }) =>
+      Math.abs(sample.position_mm[0] - report.origin_mm[0]));
+    if (independent.risk_abs_x_mm.length) {
+      expect(risk.length).toBeGreaterThan(0);
+      expect(Math.min(...risk)).toBeGreaterThan(independent.risk_abs_x_mm[0] - 1.5);
+      expect(Math.max(...risk)).toBeLessThan(independent.risk_abs_x_mm[1] + 1.5);
+      expect(risk.some((x: number) => x >= independent.risk_abs_x_mm[0] && x <= independent.risk_abs_x_mm[1])).toBe(true);
+    } else expect(risk).toEqual([]);
+    return { report, job };
+  }
+
+  const deep = await solve(3, "X");
+  expect(deep.report.loaded.maximum_thinning_fraction).toBeGreaterThan(0.025);
+  expect(deep.report.loaded.forming_limit_exceeded.length).toBeGreaterThan(0);
+  expect(deep.report.loaded.forming_limit_exceeded[0].ratio).toBeGreaterThan(1);
+  await result.getByLabel("结果曲线").selectOption("thickness");
+  await expect(result.getByRole("img", { name: "成形前后中心线厚度" })).toBeVisible();
+  await result.getByLabel("结果曲线").selectOption("shape");
+  const shallow = await solve(1.8, "Y");
+  expect(shallow.report.loaded.min_thickness_mm).toBeGreaterThan(deep.report.loaded.min_thickness_mm);
+  expect(shallow.report.maximum_tool_force_n).toBeLessThan(deep.report.maximum_tool_force_n);
+  expect(shallow.report.loaded.forming_limit_exceeded).toHaveLength(0);
+  const revised = { ...blank, features: blank.features.map(feature => feature.kind === "extrude" ? { ...feature, distance: 0.7 } : feature) };
+  await data(request, root + "/revisions", { base_revision: 1, command_id: randomUUID(), document: revised });
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  const oldFile = await request.get(root + "/export-jobs/" + deep.job.id + "/file", { headers });
+  expect(oldFile.ok()).toBe(true);
+  expect(JSON.parse(Buffer.from(unzipSync(await oldFile.body())["forming.json"]).toString()).blank_size_mm).toEqual([30, 4, 0.6]);
+});
+
+test("E51 solves a planar four-bar over its requested range and flags an unreachable motion range", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E51 四杆机构", plate(2, 2, 2));
+  const assembly = await data(request, root + "/assemblies", { name: "平面四杆机构" });
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  const positions = { crank: [2, 0, 0], coupler: [6, 1.5, 0], rocker: [10, 1.5, 0], stopper: [40, 0, 0] };
+  await data(request, root + "/assemblies/" + assembly.id + "/revisions", { base_revision: 0, command_id: randomUUID(),
+    document: { instances: Object.entries(positions).map(([id, translation]) => ({ id, name: id, source, translation, fixed: id === "stopper" })) } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await label(page, "检查组件 1").selectOption("coupler");
+  await label(page, "检查组件 2").selectOption("stopper");
+  await page.getByText("多关节行程与连续干涉", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "四杆闭环" }).check();
+  await button(page, "检查多关节行程").click();
+  await expect(page.getByText(/已核查整段行程/)).toBeVisible();
+  const pose = page.waitForResponse(item => item.url().endsWith("/mechanism/mesh"));
+  await button(page, "定位机构位姿").click();
+  expect((await (await pose).body()).subarray(0, 4).toString()).toBe("glTF");
+  await label(page, "驱动 1 终值 °").fill("180");
+  await button(page, "检查多关节行程").click();
+  await expect(page.getByRole("alert")).toContainText("跨过死点或超出闭环可达范围");
+});
+
+async function doubleSlider(request: APIRequestContext) {
+  const { project, root } = await seed(request, "E55 双闭环滑块", plate(1, 1, 1));
+  const assembly = await data(request, root + "/assemblies", { name: "双滑块机构" });
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  const components = { crank: [0, 0, 0], rodA: [5.5, 2, 0], sliderA: [8, 0, 0],
+    rodB: [0.5, 2, 0], sliderB: [-2, 0, 0], stop: [6, 0, 0] };
+  await data(request, root + "/assemblies/" + assembly.id + "/revisions", { base_revision: 0, command_id: randomUUID(),
+    document: { instances: Object.entries(components).map(([id, translation]) => ({ id, name: id, source, translation, fixed: id === "stop" })) } });
+  return { project, assembly };
+}
+
+test("E55 solves two coupled closed chains, validates slider travel and shows the saved assembly pose", async ({ page, request }) => {
+  const { project, assembly } = await doubleSlider(request);
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await label(page, "检查组件 1").selectOption("sliderA");
+  await label(page, "检查组件 2").selectOption("stop");
+  await page.getByText("多关节行程与连续干涉", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "通用多闭环" }).check();
+  await label(page, "驱动 1 组件").selectOption("crank");
+  await label(page, "驱动 1 关节").selectOption("revolute");
+  await label(page, "驱动 1 轴向").selectOption("vector");
+  await label(page, "驱动 1 方向 Z").fill("2");
+  await label(page, "驱动 1 终值 °").fill("20");
+  for (const [index, component] of ["rodA", "sliderA", "rodB", "sliderB"].entries()) {
+    const name = `从动 ${index + 1}`;
+    await button(page, "添加从动关节").click();
+    await label(page, name + " 组件").selectOption(component);
+    if (component.startsWith("rod")) {
+      await label(page, name + " 父组件").selectOption("crank");
+      await label(page, name + " 关节").selectOption("revolute");
+      await label(page, name + " 轴向").selectOption("Z");
+      await label(page, name + " 原点 X mm").fill("3");
+      await label(page, name + " 原点 Y mm").fill("4");
+    }
+  }
+  for (const [index, end] of [8, -2].entries()) {
+    const name = `闭环接头 ${index + 1}`, suffix = index === 0 ? "A" : "B";
+    await button(page, "添加闭环接头").click();
+    await label(page, name + " 第一组件").selectOption("rod" + suffix);
+    await label(page, name + " 第二组件").selectOption("slider" + suffix);
+    if (!index) await label(page, name + " 类型").selectOption("revolute");
+    await label(page, name + " 支点 X mm").fill(String(end));
+  }
+  await label(page, "行程细分阈值").fill("0.1");
+  const calculation = page.waitForResponse(item => item.url().endsWith("/mechanism"));
+  await button(page, "检查多关节行程").click();
+  const report = await (await calculation).json();
+  expect(report.status).toBe("interference");
+  expect(report.certified_intervals).toBe(0);
+  expect(report.samples).toHaveLength(11);
+  for (const sample of report.samples) {
+    const angle = Math.PI * sample.time / 9;
+    const x = 3 * Math.cos(angle) - 4 * Math.sin(angle), y = 3 * Math.sin(angle) + 4 * Math.cos(angle);
+    const distance = Math.sqrt(41 - y * y);
+    expect(sample.follower_values.sliderA).toBeCloseTo(x + distance - 8, 5);
+    expect(sample.follower_values.sliderB).toBeCloseTo(x - distance + 2, 5);
+  }
+  await expect(page.getByRole("status").filter({ hasText: "行程内发生干涉" })).toBeVisible();
+  const pose = page.waitForResponse(item => item.url().endsWith("/mechanism/mesh"));
+  await button(page, "定位机构位姿").click();
+  expect((await (await pose).body()).subarray(0, 4).toString()).toBe("glTF");
+  await label(page, "从动 2 下限 mm").fill("-0.5");
+  await button(page, "检查多关节行程").click();
+  await expect(page.getByRole("alert")).toContainText("无法闭合或从动关节超限");
+});
+
+test("E58A saves a spatial reversing mechanism and recomputes against the newer assembly revision", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E58A 正交外机构", plate(0.1, 0.1, 0.1));
+  const assembly = await data(request, root + "/assemblies", { name: "空间反向试验台" });
+  const path = root + "/assemblies/" + assembly.id;
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  const distance = 3.25 / Math.SQRT2;
+  const components = { turn: [0, 0, 0], slide: [1, 0, 0], turnFollow: [2, 0, 0], slideFollow: [3, 0, 0], stop: [3, distance, distance] };
+  const instances = Object.entries(components).map(([id, translation]) => ({ id, name: id, source, translation, fixed: id === "stop" }));
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await label(page, "检查组件 1").selectOption("slideFollow");
+  await label(page, "检查组件 2").selectOption("stop");
+  await page.getByText("多关节行程与连续干涉", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "通用多闭环" }).check();
+  await button(page, "添加驱动").click();
+  for (const title of ["驱动 1", "驱动 2", "从动 1", "从动 2"]) {
+    if (title.startsWith("从动")) await button(page, "添加从动关节").click();
+    const rotational = title.endsWith("1");
+    await label(page, title + " 组件").selectOption((rotational ? "turn" : "slide") + (title.startsWith("从动") ? "Follow" : ""));
+    await label(page, title + " 关节").selectOption(rotational ? "revolute" : "prismatic");
+    await label(page, title + " 轴向").selectOption("vector");
+    await label(page, title + " 方向 X").fill(rotational ? "1" : "0");
+    await label(page, title + " 方向 Y").fill("1");
+    await label(page, title + " 方向 Z").fill(rotational ? "0" : "1");
+  }
+  await label(page, "驱动 1 终值 °").fill("20");
+  await label(page, "驱动 2 终值 mm").fill("0");
+  await button(page, "添加驱动 2 关键点").click();
+  await label(page, "驱动 2 关键点 1 行程比例").fill("0.35");
+  await label(page, "驱动 2 关键点 1 位置 mm").fill("3.25");
+  for (const [index, component] of ["turn", "slide"].entries()) {
+    const title = "闭环接头 " + (index + 1);
+    await button(page, "添加闭环接头").click();
+    await label(page, title + " 第一组件").selectOption(component + "Follow");
+    await label(page, title + " 第二组件").selectOption(component);
+    await label(page, title + " 类型").selectOption("fixed");
+  }
+  await label(page, "行程细分阈值").fill("0.1");
+  const calculate = async (revision: number) => {
+    const response = page.waitForResponse(item => item.url().endsWith(`/revisions/${revision}/mechanism`));
+    await button(page, "检查多关节行程").click();
+    const result = await response;
+    expect(result.ok(), await result.text()).toBe(true);
+    return result.json();
+  };
+  const initial = await calculate(1);
+  expect(initial.collision.time).toBeCloseTo(0.35, 8);
+  expect(initial.samples.filter((sample: { overlap_mm3: number }) => sample.overlap_mm3 > 0)).toHaveLength(1);
+  expect(initial.unresolved.length).toBeGreaterThan(0);
+  for (const sample of initial.samples) {
+    const time: number = sample.time;
+    expect(sample.follower_values.turnFollow).toBeCloseTo(20 * time, 6);
+    expect(sample.follower_values.slideFollow).toBeCloseTo(3.25 * (time <= 0.35 ? time / 0.35 : (1 - time) / 0.65), 6);
+    expect(sample.closure_error_mm).toBeLessThan(1e-7);
+  }
+  await label(page, "机构名称").fill("35% 换向循环");
+  await button(page, "将机构添加到修订草稿").click();
+  await button(page, "保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 2", { exact: true })).toBeVisible();
+  const saved = await data(request, path + "/revisions/2");
+  expect(saved.document.mechanisms[0].motion.drives[1].knots).toEqual([{ time: 0.35, value: 3.25 }]);
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await label(page, "已保存机构").selectOption({ label: "35% 换向循环" });
+  await expect(label(page, "驱动 2 关键点 1 行程比例")).toHaveValue("0.35");
+  expect((await calculate(2)).collision.time).toBeCloseTo(0.35, 8);
+  await page.locator(".feature-list").getByRole("button", { name: /stop/ }).click();
+  await expect(button(page, "移除选中组件")).toBeDisabled();
+  await label(page, "位移 X mm").fill("10");
+  await button(page, "保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 3", { exact: true })).toBeVisible();
+  const updated = await data(request, path + "/revisions/3");
+  expect(updated.document.mechanisms).toEqual(saved.document.mechanisms);
+  await label(page, "已保存机构").selectOption({ label: "35% 换向循环" });
+  const rerun = await calculate(3);
+  expect(rerun.collision).toBeNull();
+  expect(rerun.status).toBe("indeterminate");
+});
+
+test("E58B switches a saved crank and slider mechanism to its alternate closed branch", async ({ page, request }) => {
+  const { project, assembly } = await doubleSlider(request);
+  const path = `/api/projects/${project.id}/assemblies/${assembly.id}/revisions`;
+  const original = await data(request, path + "/1");
+  const motion = { first: "sliderA", second: "stop", travel_resolution: 0.1, gap_tolerance: 0.001,
+    drives: [{ component: "crank", joint: "revolute", axis: "Z", start: 0, stop: 20, origin: [0, 0, 0] }],
+    followers: [
+      { component: "rodA", parent: "crank", joint: "revolute", axis: "Z", origin: [3, 4, 0], minimum: -150, maximum: 60 },
+      { component: "sliderA", joint: "prismatic", axis: "X", origin: [0, 0, 0], minimum: -60, maximum: 60 },
+      { component: "rodB", parent: "crank", joint: "revolute", axis: "Z", origin: [3, 4, 0], minimum: -60, maximum: 60 },
+      { component: "sliderB", joint: "prismatic", axis: "X", origin: [0, 0, 0], minimum: -60, maximum: 60 },
+    ], closures: [
+      { first: "rodA", second: "sliderA", joint: "revolute", anchor: [8, 0, 0], axis_direction: [0, 0, 1] },
+      { first: "rodB", second: "sliderB", joint: "spherical", anchor: [-2, 0, 0], axis_direction: [0, 0, 1] },
+    ] };
+  await data(request, path, { base_revision: 1, command_id: randomUUID(),
+    document: { ...original.document, mechanisms: [{ id: "crank", name: "滑块机构", motion }] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await label(page, "已保存机构").selectOption("crank");
+  async function compute(revision: number) {
+    const response = page.waitForResponse(item => item.url().endsWith(`/revisions/${revision}/mechanism`));
+    await button(page, "检查多关节行程").click();
+    const result = await response;
+    expect(result.ok(), await result.text()).toBe(true);
+    return result.json();
+  }
+  expect((await compute(2)).samples[0].follower_values.sliderA).toBeCloseTo(0, 7);
+  await label(page, "从动 1 参考分支 °").fill("-100");
+  await label(page, "从动 2 参考分支 mm").fill("-10");
+  const alternate = await compute(2);
+  expect(alternate.samples[0].follower_values.sliderA).toBeCloseTo(-10, 7);
+  for (const sample of alternate.samples) {
+    const angle = Math.PI * sample.time / 9, x = 3 * Math.cos(angle) - 4 * Math.sin(angle);
+    const y = 3 * Math.sin(angle) + 4 * Math.cos(angle);
+    expect(sample.follower_values.sliderA).toBeCloseTo(x - Math.sqrt(41 - y*y) - 8, 6);
+    expect(sample.closure_error_mm).toBeLessThan(1e-7);
+  }
+  await button(page, "在修订草稿中更新机构").click();
+  await button(page, "保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 3", { exact: true })).toBeVisible();
+  expect((await data(request, path + "/3")).document.mechanisms[0].motion.followers[0].reference).toBe(-100);
+  expect((await data(request, path + "/2")).document.mechanisms[0].motion.followers[0].reference).toBeUndefined();
+  expect((await compute(3)).samples[0].follower_values.sliderA).toBeCloseTo(-10, 7);
+});
+
+test("E58D certifies a spatial rotating branch, catches a between-pose hit, and locates a singular interval", async ({ page, request }) => {
+  test.setTimeout(165_000);
+  const { project, root } = await seed(request, "E58D 空间闭环", plate(0.015, 0.015, 0.015));
+  const assembly = await data(request, root + "/assemblies", { name: "偏航俯仰球铰闭环" });
+  const path = `${root}/assemblies/${assembly.id}/revisions`;
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  const angle = 55 * 0.327 * Math.PI / 180;
+  const stop = [2 * Math.cos(angle), 2 * Math.sin(angle), -0.0075];
+  const motion = { first: "azimuth", second: "stop", travel_resolution: 0.004, gap_tolerance: 0.0001,
+    drives: [{ component: "yaw", joint: "revolute", axis: "Z", stop: 55 },
+      { component: "pitch", joint: "revolute", axis: "Y", parent: "yaw", stop: 8, knots: [{ time: 0.4, value: 30 }] }],
+    followers: [{ component: "azimuth", joint: "revolute", axis: "Z", minimum: -25, maximum: 250 },
+      { component: "radius", joint: "prismatic", axis: "X", parent: "azimuth", minimum: -30, maximum: 3 },
+      { component: "elevation", joint: "prismatic", axis: "Z", parent: "radius", minimum: -16, maximum: 6 }],
+    closures: [{ first: "pitch", second: "elevation", joint: "spherical", anchor: [10, 0, 0] }],
+  };
+  await data(request, path, { base_revision: 0, command_id: randomUUID(), document: {
+    instances: ["yaw", "pitch", "azimuth", "radius", "elevation", "stop"].map(id => ({ id, name: id, fixed: true, source,
+      translation: id === "stop" ? stop : [id === "azimuth" ? 2 : 0, 0, -0.0075] })),
+    mechanisms: [{ id: "spherical", name: "空间球铰与换向", motion }],
+  } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await label(page, "已保存机构").selectOption("spherical");
+  async function inspect(revision: number) {
+    const pending = page.waitForResponse(response => response.url().endsWith(`/revisions/${revision}/mechanism`) && response.request().method() === "POST");
+    await button(page, "检查多关节行程").click();
+    const response = await pending;
+    expect(response.ok(), await response.text()).toBe(true);
+    return response.json();
+  }
+  const initial = await inspect(1);
+  expect(initial.method).toBe("interval_closure");
+  expect(initial.status).toBe("interference");
+  expect(initial.collision.time).toBeGreaterThan(0.31);
+  expect(initial.collision.time).toBeLessThan(0.34);
+  expect(initial.collision.overlap_mm3).toBeGreaterThan(0.000000001);
+  for (const time of [0, 0.4, 1]) {
+    const pose = initial.samples.find((sample: { time: number }) => Math.abs(sample.time - time) < 1e-9);
+    if (pose) expect(pose.overlap_mm3).toBe(0);
+    expect(Math.hypot(2 * Math.cos(55 * time * Math.PI / 180) - stop[0], 2 * Math.sin(55 * time * Math.PI / 180) - stop[1]))
+      .toBeGreaterThan(0.03);
+  }
+  const contactPose = page.waitForResponse(response => response.url().endsWith("/mechanism/mesh"));
+  await button(page, "定位机构位姿").click();
+  expect((await (await contactPose).body()).subarray(0, 4).toString()).toBe("glTF");
+  await expect(page.locator(".viewport-marks")).toContainText("干涉位置");
+  await label(page, "从动 1 参考分支 °").fill("180");
+  await label(page, "从动 2 参考分支 mm").fill("-20");
+  const alternate = await inspect(1);
+  expect(alternate.status).toBe("clearance");
+  expect(alternate.unresolved).toHaveLength(0);
+  expect(alternate.branch_evidence.length).toBe(alternate.certified_intervals);
+  const ranges = alternate.branch_evidence.map((entry: { interval: number[] }) => entry.interval).sort((a: number[], b: number[]) => a[0] - b[0]);
+  expect(ranges[0][0]).toBe(0);
+  expect(ranges.at(-1)[1]).toBe(1);
+  expect(ranges.slice(0, -1).map((item: number[]) => item[1])).toEqual(ranges.slice(1).map((item: number[]) => item[0]));
+  for (const sample of alternate.samples) {
+    const time = sample.time;
+    const pitch = (time <= 0.4 ? 75 * time : 30 - 22 * (time - 0.4) / 0.6) * Math.PI / 180;
+    expect(sample.follower_values.azimuth).toBeCloseTo(180 + 55 * time, 6);
+    expect(sample.follower_values.radius).toBeCloseTo(-10 - 10 * Math.cos(pitch), 6);
+    expect(sample.follower_values.elevation).toBeCloseTo(-10 * Math.sin(pitch), 6);
+    expect(sample.closure_error_mm).toBeLessThan(1e-7);
+  }
+  await expect(page.getByText(/旋转闭环 · 已证明 \d+ 段沿同一分支保持间隙/)).toBeVisible();
+  await button(page, "在修订草稿中更新机构").click();
+  await button(page, "保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 2", { exact: true })).toBeVisible();
+  expect((await data(request, path + "/1")).document.mechanisms[0].motion.followers[0].reference).toBeUndefined();
+  expect((await data(request, path + "/2")).document.mechanisms[0].motion.followers[0].reference).toBe(180);
+  await label(page, "已保存机构").selectOption("spherical");
+  await label(page, "驱动 2 关键点 1 位置 °").fill("90");
+  const singular = await inspect(2);
+  expect(singular.status).toBe("indeterminate");
+  expect(singular.unresolved.some(([left, right]: number[]) => left <= 0.4 && right >= 0.4)).toBe(true);
+  await page.getByText("连续闭环证据", { exact: true }).click();
+  await expect(page.getByText(/40% · .*奇异位形/)).toBeVisible();
+});
+
+test("E58C certifies two translational loops and finds a collision between coarse poses", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E58C 双平移闭环", plate(0.2, 0.2, 0.2));
+  const assembly = await data(request, root + "/assemblies", { name: "具有窄碰撞区的机构" });
+  const path = `${root}/assemblies/${assembly.id}`;
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  const offsets = { driveX: [0, 0, 0], driveY: [1, 0, 0], followerX: [2, 0, 0], followerY: [3, 0, 0], stop: [3, 13.37, 0] };
+  const instances = Object.entries(offsets).map(([id, translation]) => ({ id, name: id, source, translation, fixed: id === "stop" }));
+  const motion = {
+    first: "followerY", second: "stop", travel_resolution: 0.001, gap_tolerance: 0.001,
+    drives: [{ component: "driveX", joint: "prismatic", axis: "X", stop: 0, knots: [{ time: 0.35, value: 6 }] },
+      { component: "driveY", joint: "prismatic", axis: "Y", stop: 60 }],
+    followers: [{ component: "followerX", joint: "prismatic", axis: "X", minimum: -20, maximum: 20 },
+      { component: "followerY", joint: "prismatic", axis: "Y", minimum: -10, maximum: 70 }],
+    closures: [{ first: "followerX", second: "driveX", joint: "fixed", anchor: [0, 0, 0] },
+      { first: "followerY", second: "driveY", joint: "fixed", anchor: [1, 2, 3] }],
+  };
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(),
+    document: { instances, mechanisms: [{ id: "transverse", name: "双轴平移循环", motion }] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  const calculate = async (revision: number) => {
+    await label(page, "已保存机构").selectOption({ label: "双轴平移循环" });
+    if (!await button(page, "检查多关节行程").isVisible()) await page.getByText("多关节行程与连续干涉", { exact: true }).click();
+    const result = page.waitForResponse(item => item.url().endsWith(`/revisions/${revision}/mechanism`));
+    await button(page, "检查多关节行程").click();
+    const response = await result;
+    expect(response.ok(), await response.text()).toBe(true);
+    return response.json();
+  };
+  const collision = await calculate(1);
+  expect(collision).toMatchObject({ status: "interference", method: "affine_translation" });
+  expect(collision.collision.time).toBeGreaterThan((13.37 - 0.2) / 60);
+  expect(collision.collision.time).toBeLessThan((13.37 + 0.2) / 60);
+  expect(collision.certified_intervals).toBeGreaterThan(0);
+  expect(collision.collision.overlap_mm3).toBeGreaterThan(0);
+  for (const item of collision.samples) {
+    expect(item.follower_values.followerY).toBeCloseTo(item.time * 60, 9);
+    expect(item.closure_error_mm).toBeLessThan(1e-8);
+  }
+  const mesh = page.waitForResponse(item => item.url().endsWith("/mechanism/mesh"));
+  await button(page, "定位机构位姿").click();
+  expect((await (await mesh).body()).subarray(0, 4).toString()).toBe("glTF");
+  await page.locator(".feature-list").getByRole("button", { name: /stop/ }).click();
+  await label(page, "位移 X mm").fill("4");
+  await button(page, "保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 2", { exact: true })).toBeVisible();
+  const cleared = await calculate(2);
+  expect(cleared).toMatchObject({ status: "clearance", method: "affine_translation", unresolved: [], collision: null });
+  expect(cleared.certified_intervals).toBeGreaterThan(1);
+  await expect(page.getByText("已核查整段行程，未发现干涉", { exact: false })).toBeVisible();
+});
+
+test("E60B recomputes a worst-case stack from exact planes and repairs a lost published reference", async ({ page, request }) => {
+  const fixture = { ...plate(), publications: { seat: { kind: "plane", reference: { source: "solid", side: "+Z" } } } };
+  const { project, root } = await seed(request, "E60B 装配公差链", fixture);
+  const insert = await seed(request, "E60B 垫块", plate(40, 20, 4));
+  const assembly = await data(request, root + "/assemblies", { name: "配合间隙" });
+  const path = root + "/assemblies/" + assembly.id + "/revisions";
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  await data(request, path, { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    { id: "base", name: "base", source, fixed: true },
+    { id: "stop", name: "stop", source, fixed: true, translation: [0, 0, 12] },
+    { id: "spacer", name: "spacer", source: { ...source, project_id: insert.project.id }, translation: [100, 0, 0] },
+  ] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await page.getByText("装配尺寸与公差链", { exact: true }).click();
+  await button(page, "新建公差链").click();
+  await label(page, "公差链名称").fill("装配闭合间隙");
+  await label(page, "尺寸 1 起点引用方式").selectOption("named");
+  await label(page, "尺寸 1 起点发布平面名称").fill("seat");
+  await label(page, "尺寸 1 终点组件").selectOption("stop");
+  await label(page, "尺寸 1 终点外侧面").selectOption("-Z");
+  await label(page, "尺寸 1 下偏差 mm").fill("-0.2");
+  await label(page, "尺寸 1 上偏差 mm").fill("0.1");
+  await button(page, "添加尺寸项").click();
+  await label(page, "尺寸 2 起点组件").selectOption("spacer");
+  await label(page, "尺寸 2 终点组件").selectOption("spacer");
+  await label(page, "尺寸 2 贡献方向").selectOption("-1");
+  await label(page, "尺寸 2 下偏差 mm").fill("-0.1");
+  await label(page, "尺寸 2 上偏差 mm").fill("0.2");
+  await label(page, "验收上限 mm").fill("2.3");
+  await label(page, "验收下限 mm").fill("1.5");
+  await button(page, "应用公差链").click();
+  async function commit(revision: number) {
+    await button(page, "保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 " + revision, { exact: true })).toBeVisible();
+    return data(request, path + "/" + revision);
+  }
+  const first = await commit(2);
+  const initial = first.measurements.tolerance_stacks.stack1;
+  expect(initial.within_limits).toBe(true);
+  expect(initial.nominal_mm).toBeCloseTo(2, 8);
+  expect(initial.lower_mm).toBeCloseTo(1.6, 8);
+  expect(initial.upper_mm).toBeCloseTo(2.2, 8);
+  await expect(page.getByRole("region", { name: "装配闭合间隙" })).toContainText("符合公差要求");
+  await page.locator(".feature-list").getByRole("button", { name: /stop/ }).click();
+  await label(page, "位移 Z mm").fill("11.7");
+  const moved = await commit(3);
+  expect(moved.measurements.tolerance_stacks.stack1.lower_mm).toBeCloseTo(1.3, 8);
+  await expect(page.getByRole("region", { name: "装配闭合间隙" })).toContainText("超出公差要求");
+  await data(request, root + "/revisions", { base_revision: 1, command_id: randomUUID(), document: plate() });
+  await button(page, "刷新来源").click();
+  await page.locator(".feature-list").getByRole("button", { name: /base/ }).click();
+  await button(page, "采用新来源修订").click();
+  await button(page, "保存装配修订").click();
+  await expect(page.getByRole("alert")).toContainText("公差链 装配闭合间隙 · 尺寸 1");
+  expect((await data(request, path + "/3")).document.instances[0].source.revision).toBe(1);
+  await button(page, "编辑 装配闭合间隙").click();
+  await label(page, "尺寸 1 起点引用方式").selectOption("side");
+  await label(page, "尺寸 1 起点外侧面").selectOption("+Z");
+  await button(page, "应用公差链").click();
+  const rebound = await commit(4);
+  expect(rebound.document.instances[0].source.revision).toBe(2);
+  expect(rebound.measurements.tolerance_stacks.stack1).toEqual(moved.measurements.tolerance_stacks.stack1);
+});
+
+test("E60C propagates one shared rotation through angled datum dimensions and combines its correlated terms", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E60C 斜向公差链", plate(2, 2, 2));
+  const assembly = await data(request, root + "/assemblies", { name: "斜置盖板与止挡" });
+  const path = `${root}/assemblies/${assembly.id}/revisions`;
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  await data(request, path, { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    { id: "base", name: "基座", source, fixed: true, rotation: [0, 0, 45] },
+    { id: "stop", name: "止挡", source, fixed: true, rotation: [0, 0, 45], translation: [2 * Math.SQRT2, 2 * Math.SQRT2, 0] },
+  ] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await page.getByText("装配尺寸与公差链", { exact: true }).click();
+  await button(page, "新建公差链").click();
+  await label(page, "公差链名称").fill("止挡枢轴与斜向尺寸");
+  await label(page, "计算方向").selectOption("vector");
+  await label(page, "投影方向 Y").fill("1");
+  await label(page, "尺寸 1 起点外侧面").selectOption("+X");
+  await label(page, "尺寸 1 终点组件").selectOption("stop");
+  await label(page, "尺寸 1 终点外侧面").selectOption("-X");
+  await button(page, "添加尺寸项").click();
+  await label(page, "尺寸 2 起点组件").selectOption("stop");
+  await label(page, "尺寸 2 起点外侧面").selectOption("-X");
+  await label(page, "尺寸 2 终点组件").selectOption("stop");
+  await label(page, "尺寸 2 终点外侧面").selectOption("+X");
+  await label(page, "验收上限 mm").fill("4.6");
+  await label(page, "验收下限 mm").fill("3.4");
+  await button(page, "添加组件角度偏差").click();
+  await label(page, "角度偏差 1 组件").selectOption("stop");
+  await label(page, "角度偏差 1 局部枢轴点 Y mm").fill("-20");
+  await label(page, "角度偏差 1 下限 °").fill("-2");
+  await label(page, "角度偏差 1 上限 °").fill("2");
+  await button(page, "应用公差链").click();
+  const commit = async (revision: number) => {
+    await button(page, "保存装配修订").click();
+    await expect(page.getByText(`已保存 · 装配修订 ${revision}`, { exact: true })).toBeVisible();
+    const row = await data(request, `${path}/${revision}`);
+    return row.measurements.tolerance_stacks.stack1;
+  };
+  const initial = await commit(2);
+  const radians = Math.PI / 90;
+  const expected = (angle: number, pivot: number) => 3 + Math.cos(angle) - pivot * Math.sin(angle);
+  expect(initial.nominal_mm).toBeCloseTo(4, 8);
+  expect(initial.lower_mm).toBeCloseTo(expected(radians, 20), 8);
+  expect(initial.upper_mm).toBeCloseTo(expected(-radians, 20), 8);
+  expect(initial.angular_sources[0].coefficients_mm[0]).toBeCloseTo(1, 8);
+  expect(initial.angular_sources[0].coefficients_mm[1]).toBeCloseTo(-20, 8);
+  expect(initial.within_limits).toBe(false);
+  const report = page.getByRole("region", { name: "止挡枢轴与斜向尺寸" });
+  await expect(report).toContainText("超出公差要求");
+  await expect(report).toContainText("同一组件角度偏差 · 止挡 · 合并贡献");
+
+  await button(page, "编辑 止挡枢轴与斜向尺寸").click();
+  await label(page, "角度偏差 1 局部枢轴点 Y mm").fill("-10");
+  await button(page, "应用公差链").click();
+  const current = await commit(3);
+  expect(current.lower_mm).toBeCloseTo(expected(radians, 10), 8);
+  expect(current.upper_mm).toBeCloseTo(expected(-radians, 10), 8);
+  expect(current.within_limits).toBe(true);
+  await expect(report).toContainText("符合公差要求");
+});
+
+test("E60D delivers shared part PMI in the AP242 assembly and preserves both occurrences", async ({ page, request }) => {
+  const block = plate();
+  const top = { source: "ring", side: "+Z" };
+  const { project, root } = await seed(request, "E60D 总装语义标注", {
+    features: [...block.features, { id: "ring", kind: "holes", body: "solid", diameter: 6, centers: [[0, 0]] }], outputs: ["ring"],
+    manufacturing_marks: [
+      { id: "primary", kind: "datum", letter: "A", reference: top },
+      { id: "secondary", kind: "datum", letter: "B", reference: { source: "ring", side: "-Y" } },
+      { id: "location", kind: "position", reference: { source: "ring", rim: { plane: top, center: [0, 0, 6] } },
+        value_mm: 0.08, datums: ["primary", "secondary"], material: "MMC" },
+    ],
+  });
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  const assembly = await data(request, root + "/assemblies", { name: "PMI fixture" });
+  const path = `${root}/assemblies/${assembly.id}`;
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    { id: "left", name: "Left plate", source, fixed: true },
+    { id: "right", name: "Right plate", source, fixed: true, translation: [45, 12, 0], rotation: [0, 0, 90] },
+  ] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  const artifact = page.waitForEvent("download");
+  await button(page, "下载装配").click();
+  const output = (await readFile((await (await artifact).path())!)).toString();
+  expect(output).toMatch(/AP242/);
+  expect(output).toContain("Left plate");
+  expect(output).toContain("Right plate");
+  expect(output.match(/POSITION_TOLERANCE\(/g)).toHaveLength(1);
+  expect(output).toContain("MAXIMUM_MATERIAL_REQUIREMENT");
+  expect(output).toContain("cylindrical or circular");
+  expect(output).toContain("DATUM_REFERENCE_COMPARTMENT");
+});
+
+test("E60E uses nested occurrences for assembly position tolerancing and requires a rebind after replacement", async ({ page, request }) => {
+  test.setTimeout(250_000);
+  const block = plate(20, 16, 5);
+  const geometry = { features: [...block.features, { id: "bore", kind: "holes", body: "solid", diameter: 3, centers: [[0, 0]] }],
+    outputs: ["bore"], manufacturing_marks: [{ id: "sameDatum", kind: "datum", letter: "A", reference: { source: "bore", side: "+Z" } }] };
+  const { project, root } = await seed(request, "E60E original plate", geometry);
+  const { project: alternative } = await seed(request, "E60E replacement plate", geometry);
+  const source = (project_id: string) => ({ kind: "part", project_id, revision: 1 });
+  const sub = await data(request, root + "/assemblies", { name: "E60E carrier" });
+  const assembly = await data(request, root + "/assemblies", { name: "E60E interface" });
+  const path = `${root}/assemblies/${assembly.id}`;
+  for (const [index, projectId] of [project.id, alternative.id].entries()) {
+    await data(request, `${root}/assemblies/${sub.id}/revisions`, { base_revision: index, command_id: randomUUID(), document: {
+      instances: [{ id: "leaf", name: "Same datum seat", source: source(projectId), fixed: true, translation: [0, 5, 0] }],
+    } });
+  }
+  const nested = { kind: "assembly", assembly_id: sub.id, revision: 1 };
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    { id: "left", name: "Hole occurrence", source: nested, fixed: true },
+    { id: "right", name: "Datum occurrence", source: nested, fixed: true, translation: [40, 0, 0] },
+  ] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await page.getByText("总装三维标注", { exact: true }).click();
+  const panel = page.getByRole("region", { name: "总装三维标注", exact: true });
+  const select = panel.getByRole("combobox", { name: "总装标注实例", exact: true });
+  await select.selectOption("right/leaf");
+
+  async function pick(name: string, orientation: "俯视" | "右视", x: number) {
+    await button(page, name).click();
+    const area = panel.getByRole("region", { name: "总装标注拾取" });
+    const viewport = area.getByLabel("总装标注三维视口", { exact: true });
+    await expect(viewport).toHaveAttribute("aria-busy", "false");
+    await area.getByRole("button", { name: orientation, exact: true }).click();
+    const { width, height } = (await viewport.boundingBox())!;
+    const tangent = Math.tan(19 * Math.PI / 180);
+    const distance = Math.hypot(20, 16, 5) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+    const pixels = height / (2 * tangent * (distance - 2.5));
+    const resolved = page.waitForResponse(response => response.url().endsWith("/preview/manufacturing/pick"));
+    await viewport.click({ position: { x: width / 2 + x * pixels, y: height / 2 } });
+    const response = await resolved;
+    expect(response.status(), await response.text()).toBe(200);
+    await expect(viewport).toHaveCount(0);
+    return response.json();
+  }
+
+  const primary = await pick("拾取总装基准面", "俯视", 5);
+  const secondary = await pick("拾取总装基准面", "右视", 0);
+  expect(primary).toMatchObject({ path: ["right", "leaf"], part: source(project.id), geometry: { source: "bore" } });
+  expect(secondary.geometry).not.toEqual(primary.geometry);
+  await expect(panel.getByRole("list", { name: "总装标注列表" })).toContainText("基准 B");
+  await select.selectOption("left/leaf", { timeout: 12_000 });
+  await panel.getByRole("combobox", { name: "总装标注类型", exact: true }).selectOption("edge", { timeout: 12_000 });
+  await panel.getByLabel("圆柱公差带直径 mm", { exact: true }).fill("0.075", { timeout: 12_000 });
+  await panel.getByRole("combobox", { name: "总装位置度材料条件", exact: true }).selectOption("MMC", { timeout: 12_000 });
+  for (const [index, letter] of [..."AB"].entries()) {
+    const field = panel.getByRole("combobox", { name: "总装基准优先级 " + (index + 1), exact: true });
+    const option = field.getByRole("option", { name: letter + " · right/leaf", exact: true });
+    await expect(option).toHaveCount(1);
+    await field.selectOption((await option.getAttribute("value"))!, { timeout: 12_000 });
+  }
+  expect(await pick("拾取总装孔圆边", "俯视", -1.57)).toMatchObject({ path: ["left", "leaf"], part: source(project.id) });
+  async function saveAssembly(status: number) {
+    const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith(path + "/revisions"));
+    await button(page, "保存装配修订").click();
+    const response = await pending;
+    expect(response.status(), await response.text()).toBe(status);
+    return response.json();
+  }
+  async function downloadAssembly() {
+    const pending = page.waitForEvent("download");
+    await button(page, "下载装配").click();
+    return (await readFile((await (await pending).path())!)).toString();
+  }
+  function verifyStep(step: string, identifier: string, expectedDatumPart: string) {
+    expect(step).toMatch(/AP242/);
+    const entities = new Map([...step.matchAll(/^#(\d+)\s*=\s*([\s\S]*?);\r?$/gm)].map(row => [Number(row[1]), row[2]]));
+    const refs = (row: string) => [...row.matchAll(/#(\d+)/g)].map(ref => Number(ref[1]));
+    const read = (key: number) => {
+      const entity = entities.get(key);
+      expect(entity, `STEP #${key}`).toBeDefined();
+      return entity!;
+    };
+    const tolerance = [...entities.values()].find(row => row.includes(`GEOMETRIC_TOLERANCE('${identifier}'`))!;
+    expect(tolerance).toContain("POSITION_TOLERANCE");
+    expect(tolerance).toContain("MAXIMUM_MATERIAL_REQUIREMENT");
+    const [magnitude, targeted, datums] = refs(tolerance);
+    expect(read(magnitude)).toContain("0.075");
+    function occurrence(aspect: number, expectedName: string, expectedPart: string, surface: string) {
+      const pathAspect = read(aspect);
+      expect(pathAspect).toContain("COMPONENT_PATH_SHAPE_ASPECT");
+      const [root, chain, geometric] = refs(pathAspect);
+      const route = read(chain);
+      expect(route).toContain("MULTI_LEVEL_REFERENCE_DESIGNATOR");
+      const [branch, leaf] = refs(route);
+      expect(read(branch)).toContain(`'${expectedName}'`);
+      expect(read(leaf)).toContain("'Same datum seat'");
+      expect(refs(read(branch))[0]).toBe(refs(read(root))[0]);
+      expect(refs(read(branch))[1]).toBe(refs(read(leaf))[0]);
+      expect(refs(read(geometric)).map(value => refs(read(value))[0])).toContain(refs(read(leaf))[1]);
+      const property = read(refs(read(leaf))[1]);
+      expect(property).toContain("PRODUCT_DEFINITION");
+      const formation = read(refs(property)[0]);
+      expect(read(refs(formation)[0])).toContain(expectedPart);
+      const usage = [...entities.values()].find(row => row.startsWith("GEOMETRIC_ITEM_SPECIFIC_USAGE") && refs(row)[0] === geometric)!;
+      const face = read(refs(usage).at(-1)!);
+      expect(face).toContain("ADVANCED_FACE(");
+      expect(read(refs(face).at(-1)!)).toContain(surface);
+    }
+    occurrence(targeted, "Hole occurrence", project.name, "CYLINDRICAL_SURFACE(");
+    const compartments = refs(read(datums)).slice(1);
+    expect(compartments).toHaveLength(2);
+    for (const [index, compartment] of compartments.entries()) {
+      const datum = refs(read(compartment))[1];
+      expect(read(datum)).toContain(`,'${"AB"[index]}'`);
+      const relation = [...entities.values()].find(row => row.startsWith("SHAPE_ASPECT_RELATIONSHIP") && refs(row)[1] === datum)!;
+      const feature = refs(relation)[0];
+      expect(read(feature)).toContain("DATUM_FEATURE");
+      const link = [...entities.values()].find(row => row.startsWith("SHAPE_ASPECT_RELATIONSHIP") && refs(row)[0] === feature && refs(row)[1] !== datum)!;
+      occurrence(refs(link)[1], "Datum occurrence", expectedDatumPart, "PLANE(");
+    }
+  }
+  const saved = await saveAssembly(201);
+  expect(saved.revision).toBe(2);
+  expect(saved.measurements.manufacturing_marks.map((mark: { path: string[] }) => mark.path)).toEqual([
+    ["right", "leaf"], ["right", "leaf"], ["left", "leaf"],
+  ]);
+  const annotations = saved.document.manufacturing_marks;
+  verifyStep(await downloadAssembly(), annotations[2].id, project.name);
+  await button(page, "定位总装孔位置度").click();
+  await expect(page.getByRole("region", { name: "装配工作台", exact: true }).locator(".viewport-marks")
+    .filter({ hasText: "总装标注" })).toBeVisible();
+
+  await page.locator(".feature-list button").filter({ has: page.getByText("Datum occurrence", { exact: true }) }).click();
+  await button(page, "采用新来源修订").click();
+  const failure = await saveAssembly(422);
+  expect(failure.detail.feature).toBe(annotations[0].id);
+  await expect(panel.getByText("实例已更新，需重新绑定几何。", { exact: true })).toHaveCount(2);
+  await pick("重绑总装基准 A", "俯视", 5);
+  await pick("重绑总装基准 B", "右视", 0);
+  const corrected = await saveAssembly(201);
+  expect(corrected.revision).toBe(3);
+  expect(corrected.document.manufacturing_marks[2]).toEqual(annotations[2]);
+  expect(corrected.document.manufacturing_marks.slice(0, 2).map((mark: typeof annotations[0]) => [mark.id, mark.reference.part]))
+    .toEqual(annotations.slice(0, 2).map((mark: typeof annotations[0]) => [mark.id, source(alternative.id)]));
+  verifyStep(await downloadAssembly(), annotations[2].id, alternative.name);
+  const previous = await request.get(path + "/revisions/2/export/step", { headers: { Authorization: "Bearer " + requireTestDeployment() } });
+  expect(previous.ok()).toBe(true);
+  verifyStep(await previous.text(), annotations[2].id, project.name);
+});
+
+test("E60H authors a three-row composite position frame across two nested hole occurrences", async ({ page, request }) => {
+  test.setTimeout(165_000);
+  const block = plate(20, 16, 5);
+  const geometry = { features: [...block.features, { id: "bore", kind: "holes", body: "solid", diameter: 3, centers: [[0, 0]] }],
+    outputs: ["bore"] };
+  const { project, root } = await seed(request, "E60H 复合孔组", geometry);
+  await data(request, root + "/revisions", { base_revision: 1, command_id: randomUUID(), document: { ...geometry, parameters: { series: 2 } } });
+  const source = (revision: number) => ({ kind: "part", project_id: project.id, revision });
+  const carrier = await data(request, root + "/assemblies", { name: "孔座子装配" });
+  for (const number of [1, 2]) {
+    await data(request, `${root}/assemblies/${carrier.id}/revisions`, { base_revision: number - 1, command_id: randomUUID(),
+      document: { instances: [{ id: "seat", name: "Hole seat", fixed: true, source: source(number) }] } });
+  }
+  const assembly = await data(request, root + "/assemblies", { name: "跨支座孔组" });
+  const path = `${root}/assemblies/${assembly.id}`;
+  const nested = { kind: "assembly", assembly_id: carrier.id, revision: 1 };
+  const top = { source: "bore", side: "+Z" };
+  const binding = (side: string, geometry: object) => ({ path: [side, "seat"], part: source(1), geometry });
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: {
+    instances: [{ id: "left", name: "Left carrier", source: nested, fixed: true },
+      { id: "right", name: "Right carrier", source: nested, fixed: true, translation: [40, 0, 0] }],
+    manufacturing_marks: [
+      { id: "datumA", kind: "datum", letter: "A", reference: binding("left", top) },
+      { id: "datumB", kind: "datum", letter: "B", reference: binding("left", { source: "bore", side: "+X" }) },
+      { id: "interface", kind: "position", reference: binding("left", { source: "bore", rim: { plane: top, center: [0, 0, 5] } }),
+        value_mm: 0.075, material: "MMC", datums: ["datumA", "datumB"] },
+    ],
+  } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  const bench = page.getByRole("region", { name: "装配工作台", exact: true });
+  await expect(bench.locator(".saved-state")).toHaveText("已保存 · 装配修订 1");
+  await page.getByText("总装三维标注", { exact: true }).click();
+  const panel = page.getByRole("region", { name: "总装三维标注", exact: true });
+  await panel.getByRole("combobox", { name: "总装标注实例" }).selectOption("right/seat");
+  await panel.getByText("孔组与复合公差框", { exact: true }).click();
+  async function pick(message: string) {
+    await button(page, message).click();
+    const area = panel.getByRole("region", { name: "总装标注拾取" });
+    const view = area.getByLabel("总装标注三维视口", { exact: true });
+    await expect(view).toHaveAttribute("aria-busy", "false");
+    await area.getByRole("button", { name: "俯视", exact: true }).click();
+    const { width, height } = (await view.boundingBox())!;
+    const tangent = Math.tan(19 * Math.PI / 180);
+    const distance = Math.hypot(20, 16, 5) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+    const pixels = height / (2 * tangent * (distance - 2.5));
+    const pending = page.waitForResponse(response => response.url().endsWith("/preview/manufacturing/pick"));
+    await view.click({ position: { x: width / 2 - 1.57 * pixels, y: height / 2 } });
+    const result = await pending;
+    expect(result.ok(), await result.text()).toBe(true);
+    await expect(view).toHaveCount(0);
+    return result.json();
+  }
+  expect(await pick("拾取追加孔组目标")).toMatchObject({ path: ["right", "seat"], part: source(1) });
+  await button(page, "添加细化行").click();
+  await label(page, "细化行 1 公差带直径 mm").fill("0.045");
+  await panel.getByRole("combobox", { name: "细化行 1 材料条件", exact: true }).selectOption("LMC");
+  await panel.getByRole("combobox", { name: "细化行 1 基准优先级 1", exact: true }).selectOption("datumA");
+  await button(page, "添加细化行").click();
+  await label(page, "细化行 2 公差带直径 mm").fill("0.015");
+  async function saveAssembly(status: number, revision?: number) {
+    const pending = page.waitForResponse(response => response.url().endsWith(path + "/revisions") && response.request().method() === "POST");
+    await button(page, "保存装配修订").click();
+    const response = await pending;
+    expect(response.status(), await response.text()).toBe(status);
+    if (revision) await expect(bench.locator(".saved-state")).toHaveText(`已保存 · 装配修订 ${revision}`);
+    return response.json();
+  }
+  const first = await saveAssembly(201, 2);
+  const report = first.measurements.manufacturing_marks[2];
+  expect(report.other_targets[0].position_mm[0] - report.position_mm[0]).toBeCloseTo(40, 6);
+  expect(report.refinements.map((row: { value_mm: number }) => row.value_mm)).toEqual([0.045, 0.015]);
+  await button(page, "定位孔组目标 2").click();
+  await expect(bench.locator(".viewport-marks")).toContainText("总装标注");
+  const pending = page.waitForEvent("download");
+  await button(page, "下载装配").click();
+  const step = (await readFile((await (await pending).path())!)).toString();
+  const entities = new Map([...step.matchAll(/^#(\d+)\s*=\s*([\s\S]*?);\r?$/gm)].map(row => [Number(row[1]), row[2]]));
+  const numbers = (text: string) => [...text.matchAll(/#(\d+)/g)].map(item => Number(item[1]));
+  const find = (text: string) => [...entities].find(([, value]) => value.includes(text))!;
+  const [group] = find("COMPOSITE_GROUP_SHAPE_ASPECT");
+  const members = [...entities.values()].filter(row => row.startsWith("SHAPE_ASPECT_RELATIONSHIP") && numbers(row)[0] === group);
+  expect(members).toHaveLength(2);
+  expect(members.map(row => {
+    const occurrence = entities.get(numbers(row)[1])!;
+    expect(occurrence).toContain("COMPONENT_PATH_SHAPE_ASPECT");
+    const chain = entities.get(numbers(occurrence)[1])!;
+    expect(chain).toContain("MULTI_LEVEL_REFERENCE_DESIGNATOR");
+    return entities.get(numbers(chain)[0]);
+  }).join(" ")).toMatch(/Left carrier.*Right carrier/);
+  const [upper, middle, lower] = ["GEOMETRIC_TOLERANCE('interface',", "GEOMETRIC_TOLERANCE('interface frame 2',",
+    "POSITION_TOLERANCE('interface frame 3',"].map(find);
+  expect(numbers(upper[1])[1]).toBe(group);
+  expect(numbers(middle[1])[1]).toBe(group);
+  expect(numbers(lower[1])[1]).toBe(group);
+  expect(middle[1]).toContain("LEAST_MATERIAL_REQUIREMENT");
+  expect([...entities.values()].filter(row => row.startsWith("GEOMETRIC_TOLERANCE_RELATIONSHIP")).map(numbers))
+    .toEqual([[upper[0], middle[0]], [middle[0], lower[0]]]);
+  await page.locator(".feature-list button").filter({ has: page.getByText("Right carrier", { exact: true }) }).click();
+  await button(page, "采用新来源修订").click();
+  expect((await saveAssembly(422)).detail.message).toContain("right/seat 的实例已换用");
+  expect(await pick("重绑孔组目标 2")).toMatchObject({ path: ["right", "seat"], part: source(2) });
+  const second = await saveAssembly(201, 3);
+  expect(second.document.manufacturing_marks[2].other_targets[0].part).toEqual(source(2));
+  expect((await data(request, path + "/revisions/2")).document.manufacturing_marks[2].other_targets[0].part).toEqual(source(1));
+});
+
+test("E60I binds a several-face datum, cylindrical material boundary, and planar tolerances", async ({ page, request }) => {
+  test.setTimeout(165_000);
+  const block = plate(20, 16, 5);
+  const geometry = { features: [...block.features, { id: "bore", kind: "holes", body: "solid", diameter: 3, centers: [[0, 0]] }],
+    outputs: ["bore"] };
+  const { project, root } = await seed(request, "E60I 共面基准", geometry);
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  const assembly = await data(request, root + "/assemblies", { name: "共面定位座" });
+  const revisions = `${root}/assemblies/${assembly.id}/revisions`;
+  await data(request, revisions, { base_revision: 0, command_id: randomUUID(), document: {
+    instances: [{ id: "left", name: "Left seat", source, fixed: true },
+      { id: "right", name: "Right seat", source, fixed: true, translation: [40, 0, 0] }],
+    manufacturing_marks: [{ id: "shared", kind: "datum", letter: "A",
+      reference: { path: ["left"], part: source, geometry: { source: "bore", side: "+Z" } } }],
+  } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await page.getByText("总装三维标注", { exact: true }).click();
+  const panel = page.getByRole("region", { name: "总装三维标注", exact: true });
+  const kind = panel.getByRole("combobox", { name: "总装标注类型", exact: true });
+  const instance = panel.getByRole("combobox", { name: "总装标注实例", exact: true });
+  async function pick(action: string, x: number) {
+    await button(page, action).click();
+    const area = panel.getByRole("region", { name: "总装标注拾取", exact: true });
+    const view = area.getByLabel("总装标注三维视口", { exact: true });
+    await expect(view).toHaveAttribute("aria-busy", "false");
+    await area.getByRole("button", { name: "俯视", exact: true }).click();
+    const { width, height } = (await view.boundingBox())!;
+    const tangent = Math.tan(19 * Math.PI / 180);
+    const distance = Math.hypot(20, 16, 5) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+    const pixels = height / (2 * tangent * (distance - 2.5));
+    const next = page.waitForResponse(response => response.url().endsWith("/preview/manufacturing/pick"));
+    await view.click({ position: { x: width / 2 + x * pixels, y: height / 2 } });
+    const result = await next;
+    expect(result.ok(), await result.text()).toBe(true);
+    await expect(view).toHaveCount(0);
+    return result.json();
+  }
+  await instance.selectOption("right");
+  await panel.getByText("共面基准几何", { exact: true }).click();
+  expect(await pick("拾取追加共面基准面", 5)).toMatchObject({ path: ["right"], geometry: { side: "+Z" } });
+  await instance.selectOption("left");
+  await kind.selectOption("cylinder");
+  await label(page, "总装基准字母").fill("B");
+  expect(await pick("拾取圆柱基准圆边", -1.57)).toMatchObject({ path: ["left"], geometry: { rim: {} } });
+  const cylindrical = await panel.getByRole("listitem").filter({ has: page.getByText("基准 B", { exact: true }) }).textContent();
+  expect(cylindrical).toContain("圆柱基准");
+  await instance.selectOption("right");
+  await kind.selectOption("edge");
+  await label(page, "圆柱公差带直径 mm").fill("0.08");
+  await panel.getByRole("combobox", { name: "总装基准优先级 1", exact: true }).selectOption("shared");
+  const second = panel.getByRole("combobox", { name: "总装基准优先级 2", exact: true });
+  await second.selectOption({ label: "B · left" });
+  await panel.getByRole("combobox", { name: "总装基准 B 材料边界", exact: true }).selectOption("MMB");
+  await pick("拾取总装孔圆边", -1.57);
+  await kind.selectOption("flatness");
+  await label(page, "平面公差带宽度 mm").fill("0.02");
+  await pick("拾取平面度目标面", 5);
+  await kind.selectOption("parallelism");
+  await label(page, "平面公差带宽度 mm").fill("0.03");
+  await panel.getByRole("combobox", { name: "总装基准优先级 1", exact: true }).selectOption("shared");
+  await pick("拾取平行度目标面", 5);
+  const saved = page.waitForResponse(response => response.url().endsWith(revisions) && response.request().method() === "POST");
+  await button(page, "保存装配修订").click();
+  const response = await saved;
+  expect(response.status(), await response.text()).toBe(201);
+  const { document, measurements } = await response.json();
+  const [common, datum, position, flat, parallel] = measurements.manufacturing_marks;
+  expect(common.other_targets[0].position_mm[0] - common.position_mm[0]).toBeCloseTo(40, 7);
+  expect(datum.datum_geometry).toBe("cylinder");
+  expect(position.datums[1]).toMatchObject({ letter: "B", boundary: "MMB" });
+  expect([flat.value_mm, parallel.value_mm]).toEqual([0.02, 0.03]);
+  await button(page, "定位总装平面度").click();
+  await expect(page.locator(".viewport-marks")).toContainText("总装标注");
+  const download = page.waitForEvent("download");
+  await button(page, "下载装配").click();
+  const step = (await readFile((await (await download).path())!)).toString();
+  expect(step).toContain("SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)");
+  expect(step).toContain(`FLATNESS_TOLERANCE('${flat.id}'`);
+  expect(step).toContain("PARALLELISM_TOLERANCE()");
+  expect(step).toContain("two parallel planes");
+  document.instances[1].translation[2] = 1;
+  const denied = await request.post(revisions, {
+    headers: { Authorization: "Bearer " + requireTestDeployment() },
+    data: { base_revision: 2, command_id: randomUUID(), document },
+  });
+  expect(denied.status(), await denied.text()).toBe(422);
+  expect((await denied.json()).detail).toMatchObject({ feature: "shared", message: expect.stringContaining("共面") });
+  expect((await data(request, revisions + "/2")).document.instances[1].translation).toEqual([40, 0, 0]);
+});
+
+test("E60J saves named 3D annotation visibility and camera views and exports both revision states", async ({ page, request }) => {
+  test.setTimeout(135_000);
+  const { project, root } = await seed(request, "E60J 标注视图", plate(30, 18, 7));
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  const assembly = await data(request, root + "/assemblies", { name: "检具视图" });
+  const revisions = `${root}/assemblies/${assembly.id}/revisions`;
+  const binding = (side: string) => ({ path: ["base"], part: source, geometry: { source: "solid", side } });
+  await data(request, revisions, { base_revision: 0, command_id: randomUUID(), document: {
+    instances: [{ id: "base", name: "Base", source, fixed: true }],
+    manufacturing_marks: [
+      { id: "datum", kind: "datum", letter: "A", reference: binding("+Z") },
+      { id: "flat", kind: "flatness", value_mm: 0.02, reference: binding("+Z") },
+      { id: "square", kind: "perpendicularity", value_mm: 0.03, reference: binding("-Y"), datums: ["datum"] },
+    ],
+  } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  const bench = page.getByRole("region", { name: "装配工作台", exact: true });
+  const canvas = bench.getByLabel("CAD 三维视口", { exact: true });
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  await page.getByText("总装标注视图", { exact: true }).click();
+  const panel = page.getByRole("region", { name: "总装标注视图", exact: true });
+  const check = (name: string) => panel.getByRole("checkbox", { name });
+  async function view(name: string, orientation: string, visible: string[]) {
+    await button(page, "新建标注视图").click();
+    await label(page, "视图名称").fill(name);
+    await panel.getByRole("combobox", { name: "视图方向", exact: true }).selectOption(orientation);
+    for (const item of visible) await check(item).check();
+    await button(page, "应用标注视图设置").click();
+  }
+  await view("Setup top", "top", ["基准 A · base", "平面度 0.02 mm · base"]);
+  await view("Square front", "front", ["垂直度 0.03 mm · base"]);
+  await button(page, "保存装配修订").click();
+  await expect(bench.locator(".saved-state")).toHaveText("已保存 · 装配修订 2");
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  const overlays = bench.locator(".viewport-marks span");
+  await button(page, "查看 Setup top").click();
+  await expect(overlays).toHaveText(["基准 A", "平面度 0.02 mm"]);
+  await expect(button(page, "查看 Setup top")).toHaveAttribute("aria-pressed", "true");
+  const top = await canvas.screenshot();
+  await button(page, "查看 Square front").click();
+  await expect(overlays).toHaveText(["垂直度 0.03 mm"]);
+  expect((await canvas.screenshot()).equals(top)).toBe(false);
+  await button(page, "退出标注视图").click();
+  await expect(overlays).toHaveCount(0);
+  await button(page, "编辑 Setup top").click();
+  await label(page, "视图名称").fill("检具右视");
+  await panel.getByRole("combobox", { name: "视图方向", exact: true }).selectOption("right");
+  await check("平面度 0.02 mm · base").uncheck();
+  await button(page, "应用标注视图设置").click();
+  await button(page, "保存装配修订").click();
+  await expect(bench.locator(".saved-state")).toHaveText("已保存 · 装配修订 3");
+  await page.reload();
+  await button(page, "打开列表").click();
+  await label(page, "打开项目").selectOption(project.id);
+  await button(page, "装配").click();
+  await label(page, "打开装配").selectOption(assembly.id);
+  await page.getByText("总装标注视图", { exact: true }).click();
+  await button(page, "查看 检具右视").click();
+  await expect(overlays).toHaveText(["基准 A"]);
+  const pending = page.waitForEvent("download");
+  await button(page, "下载装配").click();
+  const current = (await readFile((await (await pending).path())!)).toString();
+  expect(current).toContain("CAMERA_MODEL_D3('\\X2\\68C0517753F389C6\\X0\\'");
+  expect(current).not.toContain("CAMERA_MODEL_D3('Setup top'");
+  const prior = await request.get(revisions + "/2/export/step", { headers: { Authorization: "Bearer " + requireTestDeployment() } });
+  expect(prior.ok()).toBe(true);
+  const old = (await prior.body()).toString();
+  function marksIn(step: string, name: string) {
+    const rows = new Map([...step.matchAll(/^#(\d+)\s*=\s*([\s\S]*?);\r?$/gm)].map(row => [row[1], row[2]]));
+    const group = [...rows.values()].find(row => row.startsWith(`DRAUGHTING_MODEL('${name}',`));
+    expect(group).toBeDefined();
+    return [...group!.matchAll(/#(\d+)/g)].map(match => rows.get(match[1]) ?? "")
+      .filter(item => item.startsWith("DRAUGHTING_CALLOUT")).map(item => item.split("'")[1]);
+  }
+  expect(marksIn(old, "Setup top")).toEqual(["datum", "flat"]);
+  expect(marksIn(old, "Square front")).toEqual(["square"]);
+  expect(marksIn(current, "\\X2\\68C0517753F389C6\\X0\\")).toEqual(["datum"]);
+});
+
+test("E59A solves elastic impact and contact heat on pinned assembly revisions", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E59A 滑块碰撞", plate(10, 10, 6));
+  const assembly = await data(request, root + "/assemblies", { name: "弹性滑块与止挡" });
+  const path = root + "/assemblies/" + assembly.id + "/revisions";
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  await data(request, path, { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    { id: "slider", name: "slider", source }, { id: "stop", name: "stop", source, fixed: true, translation: [0, 0, 8] },
+  ] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  const toggle = page.getByText("滑块接触动力与温升", { exact: true });
+  await toggle.click();
+  for (const component of ["滑块", "止挡"]) {
+    await label(page, component + " 弹性模量 MPa").fill("20");
+    await label(page, component + " 热容 J/K").fill("1");
+  }
+  await label(page, "采样间隔 s").fill("0.0001");
+  async function simulate(expectedRevision: number) {
+    const response = page.waitForResponse(item => item.url().endsWith(`/revisions/${expectedRevision}/contact`));
+    await button(page, "计算接触响应").click();
+    const result = await response;
+    expect(result.ok(), await result.text()).toBe(true);
+    const report = await result.json();
+    expect(report.assembly_id).toBe(assembly.id);
+    expect(report.revision).toBe(expectedRevision);
+    return report;
+  }
+  const elastic = await simulate(1);
+  expect(elastic.gap_mm).toBeCloseTo(2, 8);
+  expect(elastic.area_mm2).toBeCloseTo(100, 8);
+  expect(elastic.impact_times_s[0]).toBeCloseTo(0.02, 7);
+  expect(elastic.sampled_peak_reaction_n).toBeCloseTo(Math.sqrt(1000), 1);
+  expect(elastic.samples.at(-1).speed_mm_s).toBeCloseTo(-100, 4);
+  await label(page, "止挡 初始温度 °C").fill("30");
+  await label(page, "接触热导 W/K").fill("8");
+  await label(page, "接触阻尼 N·s/mm²").fill("0.2");
+  await label(page, "导轨摩擦系数").fill("0.2");
+  await label(page, "导轨预紧力 N").fill("1");
+  const thermal = await simulate(1);
+  const final = thermal.samples.at(-1);
+  expect(final.moving_temperature_c).toBeGreaterThan(20);
+  expect(final.stop_temperature_c).toBeLessThan(30);
+  expect(final.contact_heat_j).toBeGreaterThan(0);
+  for (const sample of thermal.samples) {
+    expect(Math.abs(sample.energy_residual_j)).toBeLessThan(1e-8);
+    expect(Math.abs(sample.momentum_residual_ns)).toBeLessThan(1e-10);
+    expect(Math.abs(sample.thermal_residual_j)).toBeLessThan(1e-9);
+  }
+  await label(page, "采样间隔 s").fill("0.0002");
+  const coarser = await simulate(1);
+  expect(Math.abs(coarser.sampled_peak_reaction_n / thermal.sampled_peak_reaction_n - 1)).toBeLessThan(0.002);
+  await label(page, "显示曲线").selectOption("moving_temperature_c");
+  await expect(page.getByRole("img", { name: "滑块温度 °C时间曲线" })).toBeVisible();
+  const pending = page.waitForEvent("download");
+  await button(page, "下载接触结果 CSV").click();
+  const download = await pending;
+  expect(download.suggestedFilename()).toBe("contact-r1.csv");
+  const csv = (await readFile((await download.path())!)).toString();
+  expect(csv).toContain(assembly.id + ",1,");
+  expect(csv).toContain("thermal_residual_j");
+
+  await page.locator(".feature-list").getByRole("button", { name: /stop/ }).click();
+  await label(page, "位移 Z mm").fill("9");
+  await button(page, "保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 2", { exact: true })).toBeVisible();
+  await toggle.click();
+  const shifted = await simulate(2);
+  expect(shifted.gap_mm).toBeCloseTo(3, 8);
+  expect(shifted.impact_times_s[0]).toBeCloseTo(0.03, 7);
+});
+
+test("E59B measures the contact surface and depth temperatures with spatial refinement", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E59B 接触厚度热梯度", plate(10, 10, 10));
+  const assembly = await data(request, root + "/assemblies", { name: "两块接触材料" });
+  const path = `${root}/assemblies/${assembly.id}`;
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    { id: "slider", name: "冷滑块", source }, { id: "stop", name: "热止挡", source, translation: [0, 0, 10], fixed: true },
+  ] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await page.getByText("滑块接触动力与温升", { exact: true }).click();
+  for (const role of ["滑块", "止挡"]) {
+    await label(page, `${role} 弹性模量 MPa`).fill("20");
+    await label(page, `${role} 热容 J/K`).fill("2");
+  }
+  await label(page, "止挡 初始温度 °C").fill("40");
+  for (const [name, value] of [["运动质量 kg", "1000"], ["初始速度 mm/s", "0"], ["轴向外力 N", "10"],
+    ["接触热导 W/K", "1"], ["模拟时长 s", "0.2"], ["采样间隔 s", "0.005"]]) await label(page, name).fill(value);
+  const measure = async (number: number) => {
+    for (const role of ["滑块", "止挡"]) {
+      await label(page, `${role} 厚度方向热网格数`).fill(String(number));
+      await label(page, `${role} 热导率 W/(m·K)`).fill("50");
+    }
+    const response = page.waitForResponse(item => item.url().endsWith("/revisions/1/contact"));
+    await button(page, "计算接触响应").click();
+    const result = await response;
+    expect(result.status(), await result.text()).toBe(200);
+    const report = await result.json();
+    expect(report.revision).toBe(1);
+    expect(report.impact_times_s).toEqual([0]);
+    expect(report.thermal_depths_mm.moving).toHaveLength(number);
+    for (const sample of report.samples) expect(Math.abs(sample.thermal_residual_j)).toBeLessThan(1e-7);
+    return report.samples.at(-1);
+  };
+  const two = await measure(2);
+  // Symmetric 2-cell system on each side. Deviations from 30°C have matrix [-2,1;1,-1].
+  const a = (-3 + Math.sqrt(5)) / 2, b = (-3 - Math.sqrt(5)) / 2;
+  const coefficient = (10 + 10 * b) / (a - b), other = -10 - coefficient;
+  const faceCell = coefficient * Math.exp(0.2 * a) + other * Math.exp(0.2 * b);
+  const faceDerivative = a * coefficient * Math.exp(0.2 * a) + b * other * Math.exp(0.2 * b);
+  expect(two.moving_cells_c[0]).toBeCloseTo(30 + faceCell, 6);
+  expect(two.moving_cells_c[1]).toBeCloseTo(30 + faceDerivative + 2 * faceCell, 6);
+  expect(two.moving_surface_c).toBeCloseTo(30 + 0.5 * faceCell, 6);
+  expect(two.moving_surface_c + two.stop_surface_c).toBeCloseTo(60, 7);
+  const four = await measure(4), eight = await measure(8), sixteen = await measure(16);
+  expect(Math.abs(eight.moving_surface_c - sixteen.moving_surface_c)).toBeLessThan(0.0011);
+  expect(Math.abs(eight.moving_surface_c - sixteen.moving_surface_c)).toBeLessThan(
+    Math.abs(four.moving_surface_c - eight.moving_surface_c) / 10);
+  await label(page, "显示曲线").selectOption("moving_surface_c");
+  await expect(page.getByRole("img", { name: "滑块接触面温度 °C时间曲线", exact: true })).toBeVisible();
+  await page.getByText("按深度查看温度", { exact: true }).click();
+  await expect(page.getByRole("table", { name: "厚度方向温度" }).locator("tbody tr")).toHaveCount(32);
+  const saved = page.waitForEvent("download");
+  await button(page, "下载接触结果 CSV").click();
+  const csv = (await readFile((await (await saved).path())!)).toString();
+  expect(csv).toContain("moving_surface_c,stop_surface_c,moving_cells_c,stop_cells_c");
+  expect(csv).toContain(`"${JSON.stringify(sixteen.moving_cells_c)}"`);
+});
+
+test("E59C reruns a pinned contact study in a real design conversation and exports the original revision", async ({ page, request }) => {
+  test.skip(process.env.VIBE_E2E_REAL_MODEL !== "1", "Requires an isolated deployment configured with a real model.");
+  test.setTimeout(325_000);
+  const { project, root } = await seed(request, "E59C 对话复算滑块接触", plate(10, 10, 6));
+  const assembly = await data(request, root + "/assemblies", { name: "弹性滑块与止挡" });
+  const path = root + "/assemblies/" + assembly.id;
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  const document = { instances: [
+    { id: "slider", name: "slider", source }, { id: "stop", name: "stop", source, fixed: true, translation: [0, 0, 8] },
+  ] };
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await button(page, "设计对话").click();
+  async function ask(prompt: string) {
+    await page.getByRole("textbox", { name: "设计要求" }).fill(prompt);
+    const offered = page.waitForResponse(item => item.request().method() === "POST" && /\/threads\/[^/]+\/turns$/.test(item.url()));
+    await button(page, "发送").click();
+    const turn = await (await offered).json();
+    const threadPath = `/api/design/threads/${turn.thread_id}`;
+    await expect.poll(async () => (await data(request, threadPath)).turns.at(-1).state,
+      { timeout: 110_000 }).toMatch(/^(ready|failed)$/);
+    const last = (await data(request, threadPath)).turns.at(-1);
+    expect(last.result?.action, JSON.stringify(last.result?.diagnostic ?? last.result?.message)).toBe("inspect");
+    expect(last.result.destination.id).toBe(assembly.id);
+    expect(last.result.base_revision).toBe(1);
+    await expect(designTurns(page).last().getByRole("region", { name: "滑块接触分析" })).toContainText("100 mm²");
+    return last.result.measurements.contact;
+  }
+  const baseline = await ask("在当前已保存的弹性滑块与止挡装配上计算单轴接触动力和温升。运动面为 slider 的局部 +Z 外侧面，止挡面为 stop 的局部 -Z 外侧面。"
+    + "滑块质量 1 kg，初始速度 100 mm/s。两件弹性模量都是 20 MPa，有效受压深度各 10 mm，热容各 1 J/K，初温分别为 20°C 和 30°C。"
+    + "两件均使用集中热容，接触热导 8 W/K，耗散热均分。外力、阻尼、导轨摩擦和预紧力均为 0。总时长 0.05 s，每 0.0001 s 输出一个样点。只检查，不修改装配。");
+  expect(baseline.gap_mm).toBeCloseTo(2, 8);
+  expect(baseline.impact_times_s[0]).toBeCloseTo(0.02, 7);
+  expect(baseline.sampled_peak_reaction_n).toBeCloseTo(Math.sqrt(1000), 1);
+  expect(baseline.moving_surface_c).toBeGreaterThan(20);
+  const faster = await ask("按刚才同一个滑块接触算例，只把初始速度提高到 125 mm/s。沿用之前选定的面、材料、热设置和其余所有输入，重新计算一次。");
+  expect(faster.input).toEqual({ ...baseline.input, initial_speed_mm_s: 125 });
+  expect(faster.impact_times_s[0]).toBeCloseTo(0.016, 7);
+  expect(faster.sampled_peak_reaction_n / baseline.sampled_peak_reaction_n).toBeCloseTo(1.25, 2);
+  expect((await data(request, path)).current_revision).toBe(1);
+  await data(request, path + "/revisions", { base_revision: 1, command_id: randomUUID(), document: {
+    instances: [document.instances[0], { ...document.instances[1], translation: [0, 0, 9] }],
+  } });
+  await page.reload();
+  const old = designTurns(page).first().getByRole("region", { name: "滑块接触分析" });
+  await expect(old).toContainText("装配修订 1");
+  const pending = page.waitForEvent("download");
+  await old.getByRole("button", { name: "下载接触结果 CSV" }).click();
+  const file = await pending;
+  expect(file.suggestedFilename()).toBe("contact-r1.csv");
+  const csv = (await readFile((await file.path())!)).toString();
+  expect(csv).toContain(assembly.id + ",1,");
+  expect(csv).toContain('""initial_speed_mm_s"":100');
+  expect(csv).toContain("moving_surface_c,stop_surface_c");
+});
+
+test("E59D binds a picked assembly face to the contact study in a real design conversation", async ({ page, request }) => {
+  test.skip(process.env.VIBE_E2E_REAL_MODEL !== "1", "Requires an isolated deployment configured with a real model.");
+  test.setTimeout(210_000);
+  const { project, root } = await seed(request, "E59D 三维接触面", plate(20, 10, 6));
+  const slider = await seed(request, "E59D 窄滑块", plate(10, 10, 6));
+  const assembly = await data(request, root + "/assemblies", { name: "偏置滑块与固定座" });
+  const path = root + "/assemblies/" + assembly.id;
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    { id: "slider", name: "窄滑块", source: { ...source, project_id: slider.project.id }, translation: [7.5, 0, 8] },
+    { id: "base", name: "固定座", source, fixed: true },
+  ] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await button(page, "设计对话").click();
+  const view = page.getByRole("region", { name: "设计对话工作区" });
+  await expect(view.getByRole("button", { name: "打开装配工作台" })).toBeVisible();
+  await view.getByRole("button", { name: "拾取面", exact: true }).click();
+  await view.getByRole("button", { name: "俯视", exact: true }).click();
+  const canvas = view.getByLabel("设计三维视口", { exact: true });
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  await canvas.click();
+  await expect(view.getByRole("button", { name: /移除 面/ })).toHaveCount(1);
+  await view.getByRole("textbox", { name: "设计要求" }).fill("把我选中的这个面作为单轴接触分析的止挡面，运动面是 slider 局部 -Z 外侧面。"
+    + "滑块质量 1 kg，朝止挡初速度 100 mm/s。两件都是 20 MPa、有效受压深度 10 mm、热容 1 J/K、集中热容、初温 20°C。"
+    + "外力、导轨摩擦、预紧、阻尼和接触热导均为 0，耗散热均分。计算 0.05 s，输出间隔 0.0001 s。只分析这个装配，不保存新修订。");
+  const offered = page.waitForResponse(item => item.request().method() === "POST" && /\/threads\/[^/]+\/turns$/.test(item.url()));
+  await button(page, "发送").click();
+  const turn = await (await offered).json();
+  const threadPath = `/api/design/threads/${turn.thread_id}`;
+  await expect.poll(async () => (await data(request, threadPath)).turns.at(-1).state, { timeout: 110_000 }).toMatch(/^(ready|failed)$/);
+  const saved = (await data(request, threadPath)).turns.at(-1);
+  expect(saved.context.assembly.selections).toMatchObject([{ kind: "face", path: ["base"], reference: { source: "solid", side: "+Z" } }]);
+  expect(saved.result?.action, JSON.stringify(saved.result?.diagnostic ?? saved.result?.message)).toBe("inspect");
+  const contact = saved.result.measurements.contact;
+  expect(contact.input.stop).toEqual({ instance: "base", side: "+Z" });
+  expect(contact.gap_mm).toBeCloseTo(2, 8);
+  expect(contact.area_mm2).toBeCloseTo(75, 8);
+  expect(contact.sampled_peak_reaction_n).toBeCloseTo(Math.sqrt(750), 1);
+  await expect(designTurns(page).last().getByRole("region", { name: "滑块接触分析" })).toContainText("slider -Z → base +Z");
+  expect((await data(request, path)).current_revision).toBe(1);
+});
+
+test("E59E binds two finite contact meshes and a revised clamp load to exact assembly revisions", async ({ page, request }) => {
+  test.setTimeout(340_000);
+  const { project, root } = await seed(request, "E59E 三维接触支座", plate(4.5, 4.5, 2));
+  const slider = await seed(request, "E59E 超弹滑块", plate(2, 2, 2));
+  const assembly = await data(request, root + "/assemblies", { name: "有限形变夹紧和滑动" });
+  const path = root + "/assemblies/" + assembly.id;
+  const document = { instances: [
+    { id: "slider", name: "滑块", source: { kind: "part", project_id: slider.project.id, revision: 1 },
+      translation: [0, 0, 2.05] },
+    { id: "base", name: "支座", source: { kind: "part", project_id: project.id, revision: 1 }, fixed: true },
+  ] };
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  const summary = page.getByText("三维有限形变接触", { exact: true });
+  const panel = page.locator("details").filter({ has: summary });
+  const result = panel.locator('[aria-label="三维接触求解结果"]');
+  const reference = JSON.parse(await readFile(new URL("./fixtures/contact-fe-reference.json", import.meta.url), "utf8"));
+  await summary.click();
+  await label(page, "绝对主对数应变限值").fill("0.3");
+
+  async function solve(load: number) {
+    await label(page, "夹紧力 N").fill(String(load));
+    const offered = page.waitForResponse(item => item.url().endsWith("/document-export-jobs") && item.request().method() === "POST");
+    await panel.getByRole("button", { name: "求解两级接触网格", exact: true }).click();
+    const response = await offered;
+    expect(response.status(), await response.text()).toBe(202);
+    const job = await response.json();
+    await expect.poll(async () => (await data(request, root + "/export-jobs/" + job.id)).status,
+      { timeout: 140_000, intervals: [2000] }).toMatch(/^(succeeded|failed)$/);
+    const status = await data(request, root + "/export-jobs/" + job.id);
+    expect(status.status, status.error).toBe("succeeded");
+    await expect(result.getByRole("status")).toContainText(`修订 1 · 夹紧力 ${load} N`);
+    const download = page.waitForEvent("download");
+    await result.getByRole("button", { name: "下载三维接触报告 JSON" }).click();
+    const file = await download;
+    expect(file.suggestedFilename()).toBe("contact-fe-1.json");
+    return [job.id, JSON.parse(await readFile((await file.path())!, "utf8"))] as const;
+  }
+
+  function compareHistory(load: number, report: { runs: { samples: {
+    time_s: number; platen_displacement_mm: number[]; normal_reaction_n: number; mean_contact_pressure_mpa: number;
+    tangential_reaction_n: number; interface_heat_flow_w: number;
+  }[] }[] }) {
+    const referenceSeries = reference[String(load)] as number[][];
+    const samples = report.runs[1].samples;
+    const result = referenceSeries.map(([time]) => {
+      const closest = samples.reduce((best, sample) => Math.abs(sample.time_s - time) < Math.abs(best.time_s - time) ? sample : best);
+      expect(Math.abs(closest.time_s - time)).toBeLessThan(0.051);
+      return [-closest.platen_displacement_mm[2], closest.normal_reaction_n, closest.mean_contact_pressure_mpa,
+        closest.tangential_reaction_n, closest.interface_heat_flow_w];
+    });
+    [0.08, 0.03, 0.08, 0.30, 0.10].forEach((tolerance, column) => {
+      const expected = referenceSeries.map(row => row[column + 1]);
+      const difference = Math.hypot(...expected.map((value, index) => result[index][column] - value));
+      expect(difference / Math.hypot(...expected), `${load} N ${reference.columns[column + 1]}`).toBeLessThan(tolerance);
+    });
+  }
+
+  const [firstJob, baseline] = await solve(50);
+  expect(baseline).toMatchObject({ assembly_id: assembly.id, revision: 1, input: {
+    clamp_force_n: 50, mesh_sizes_mm: [1.25, 0.85], friction_coefficient: 0.22,
+    moving: { instance: "slider", contact: "-Z", mooney_rivlin_c10_mpa: 10 },
+    stop: { instance: "base", contact: "+Z", young_modulus_mpa: 3000 },
+  } });
+  compareHistory(50, baseline);
+  expect(baseline.gap_mm).toBeCloseTo(0.05, 6);
+  expect(baseline.runs[1].elements).toBeGreaterThan(baseline.runs[0].elements);
+  expect(baseline.runs[1].mesh_sha256).not.toBe(baseline.runs[0].mesh_sha256);
+  for (const run of baseline.runs) {
+    const end = run.samples.at(-1);
+    expect(new Set(run.samples.map((sample: { stage: string }) => sample.stage))).toEqual(new Set(["seating", "clamping", "sliding"]));
+    expect(end.time_s).toBeCloseTo(3, 6);
+    expect(end.platen_displacement_mm[0]).toBeCloseTo(0.35, 6);
+    expect(end.normal_reaction_n).toBeCloseTo(50, 2);
+    expect(end.tangential_reaction_n).toBeGreaterThan(6);
+    expect(end.tangential_reaction_n).toBeLessThan(50 * 0.22 + 0.05);
+    expect(end.mean_contact_pressure_mpa).toBeGreaterThan(10);
+    expect(end.peak_contact_pressure_mpa).toBeGreaterThan(end.mean_contact_pressure_mpa);
+    expect(end.interface_heat_flow_w).toBeGreaterThan(0.03);
+    expect(end.friction_heat_j).toBeGreaterThan(0);
+    expect(Math.abs(end.mechanical_balance_residual_j) / end.actuator_work_j).toBeLessThan(0.04);
+    expect(Math.abs(end.thermal_balance_residual_j)).toBeLessThan(1e-10);
+    expect(run.status).toBe("strain_limit");
+    expect(run.critical.strain_position_mm[2]).toBeGreaterThan(2);
+  }
+  for (const difference of Object.values(baseline.refinement_relative_rms) as number[]) expect(difference).toBeLessThan(0.07);
+  await expect(result).toContainText("应变超限");
+  await result.getByLabel("计算网格").selectOption("0");
+  await expect(result).toContainText(`${baseline.runs[0].elements} 个单元`);
+
+  const [secondJob, repeat] = await solve(65);
+  compareHistory(65, repeat);
+  expect(secondJob).not.toBe(firstJob);
+  expect(repeat.input.clamp_force_n).toBe(65);
+  expect(repeat.runs[1].mesh_sha256).toBe(baseline.runs[1].mesh_sha256);
+  const next = repeat.runs[1].samples.at(-1);
+  expect(next.normal_reaction_n).toBeCloseTo(65, 2);
+  expect(next.platen_displacement_mm[2]).toBeLessThan(baseline.runs[1].samples.at(-1).platen_displacement_mm[2]);
+  expect(next.mean_contact_pressure_mpa).toBeGreaterThan(baseline.runs[1].samples.at(-1).mean_contact_pressure_mpa);
+
+  await data(request, path + "/revisions", { base_revision: 1, command_id: randomUUID(), document: { instances: [
+    { ...document.instances[0], translation: [0, 0, 2.10] }, document.instances[1],
+  ] } });
+  const still = await data(request, root + "/export-jobs/" + firstJob + "/file");
+  expect(still.revision).toBe(1);
+  expect(still.input.clamp_force_n).toBe(50);
+  expect(still.gap_mm).toBe(baseline.gap_mm);
+  expect(still.runs[1].mesh_sha256).toBe(baseline.runs[1].mesh_sha256);
+});
+
+test("E63A routes a pipe and harness around an obstacle, then updates the connector and deliveries", async ({ page, request }) => {
+  test.setTimeout(210_000);
+  const endpoint = { ...plate(10, 10, 8), publications: {
+    fluid: { kind: "axis", origin: [0, 0, 4], direction: "X" },
+    signal: { kind: "axis", origin: [0, 0, 34], direction: "X" },
+  } };
+  const { project, root } = await seed(request, "E63A 端口布线", endpoint);
+  const blocker = await seed(request, "E63A 避让箱体", plate(20, 20, 20));
+  const assembly = await data(request, root + "/assemblies", { name: "气路与传感器" });
+  const prefix = root + "/assemblies/" + assembly.id;
+  const path = prefix + "/revisions";
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  await data(request, path, { base_revision: 0, command_id: randomUUID(), document: { instances: [
+    { id: "inlet", name: "inlet", source, translation: [0, 0, -4], fixed: true },
+    { id: "outlet", name: "outlet", source, translation: [100, 0, -4], fixed: true },
+    { id: "blocker", name: "blocker", source: { ...source, project_id: blocker.project.id }, translation: [50, 0, -10], fixed: true },
+  ] } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await page.getByText("管路与线束", { exact: true }).click();
+  await button(page, "添加管路或线束").click();
+  await label(page, "路线名称").fill("Air tube");
+  await label(page, "起点发布轴名称").fill("fluid");
+  await label(page, "终点发布轴名称").fill("fluid");
+  await page.getByRole("checkbox", { name: "避让 blocker" }).check();
+  await button(page, "应用路线").click();
+  await button(page, "添加管路或线束").click();
+  await label(page, "路线类型").selectOption("harness");
+  await label(page, "路线名称").fill("Sensor lead");
+  await label(page, "起点发布轴名称").fill("signal");
+  await label(page, "终点发布轴名称").fill("signal");
+  await label(page, "线芯 1 终点针脚").fill("B3");
+  await label(page, "线芯 1 单端余量 mm").fill("6");
+  await page.getByRole("checkbox", { name: "避让 blocker" }).check();
+  await button(page, "应用路线").click();
+  async function commit(revision: number) {
+    await button(page, "保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 " + revision, { exact: true })).toBeVisible({ timeout: 75_000 });
+    return data(request, path + "/" + revision);
+  }
+  const draft = await commit(2);
+  const expected = 150 - 4 * (20 - 5 * Math.PI);
+  const pipe = draft.measurements.routes.route1, wire = draft.measurements.routes.route2;
+  expect(pipe.length_mm).toBeCloseTo(expected, 6);
+  expect(pipe.minimum_clearance_mm).toBeCloseTo(13, 6);
+  expect(pipe.minimum_bend_radius_mm).toBe(10);
+  expect(pipe.bore_mm).toBe(3);
+  expect(wire.wires[0]).toMatchObject({ first_pin: "A1", second_pin: "B3", length_mm: 112 });
+  await expect(page.getByRole("region", { name: "Sensor lead" })).toContainText("A1 → B3");
+  await page.locator(".feature-list").getByRole("button", { name: /outlet/ }).click();
+  await label(page, "位移 X mm").fill("115");
+  const updated = await commit(3);
+  expect(updated.document.routes).toEqual(draft.document.routes);
+  expect(updated.measurements.routes.route1.length_mm).toBeCloseTo(expected + 15, 6);
+  expect(updated.measurements.routes.route2.wires[0].length_mm).toBeCloseTo(127, 7);
+  const manifest = page.waitForEvent("download");
+  await button(page, "下载连接清单").click();
+  const exported = JSON.parse((await readFile((await (await manifest).path())!)).toString());
+  expect(exported).toMatchObject({ assembly_id: assembly.id, revision: 3, routes: draft.document.routes });
+  await label(page, "装配导出格式").selectOption("step");
+  const pending = page.waitForEvent("download");
+  await button(page, "下载装配").click();
+  const step = (await readFile((await (await pending).path())!)).toString();
+  expect(step).toContain("Air tube");
+  expect(step).toContain("Sensor lead");
+});
+
+test("E63B checks a three-leg harness at a common pin and updates its revision-bound wiring list", async ({ page, request }) => {
+  const part = { ...plate(2, 2, 2), publications: { axis_x: { kind: "axis", origin: [0, 0, 1], direction: "X" },
+    axis_y: { kind: "axis", origin: [0, 0, 1], direction: "Y" } } };
+  const { project, root } = await seed(request, "E63B 接线分支", part);
+  const assembly = await data(request, root + "/assemblies", { name: "三端接线单元" });
+  const path = `${root}/assemblies/${assembly.id}`;
+  const source = { kind: "part", project_id: project.id, revision: 1 };
+  const offsets = { left: [0, 0, 0], hub: [40, 0, 0], right: [80, 0, 0], top: [40, 50, 0] };
+  const instances = Object.entries(offsets).map(([id, translation]) => ({ id, name: id, source, translation, fixed: true }));
+  const route = (id: string, name: string, first: string, second: string, publication: string, first_pin: string, second_pin: string) => ({
+    id, name, kind: "harness", first: { instance: first, publication }, second: { instance: second, publication, reversed: true },
+    diameter_mm: 2, bend_radius_mm: 4, lead_mm: 5,
+    wires: [{ id: "core", first_pin, second_pin, area_mm2: 0.25, termination_extra_mm: 2 }],
+  });
+  const routes = [route("incoming", "入线", "left", "hub", "axis_x", "P", "Common"),
+    route("rightLeg", "主线", "hub", "right", "axis_x", "Common", "R"),
+    route("topLeg", "支线", "hub", "top", "axis_y", "Common", "T")];
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances, routes } });
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await page.getByText("管路与线束", { exact: true }).click();
+  await button(page, "添加接线回路").click();
+  await label(page, "回路名称").fill("分支供电");
+  for (const name of ["入线", "主线", "支线"]) await page.getByRole("checkbox", { name: `${name} · core`, exact: true }).check();
+  await button(page, "采用接线回路").click();
+  await button(page, "保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 2", { exact: true })).toBeVisible();
+  const circuit = page.getByRole("region", { name: "分支供电" });
+  await expect(circuit).toContainText("1 处分支 · 总切长 142 mm");
+  await expect(circuit).toContainText("hub/Common · 3 段");
+  await expect(button(page, "删除 支线")).toBeDisabled();
+
+  await button(page, "编辑 支线").click();
+  await label(page, "线芯 1 起点针脚").fill("Spare");
+  await button(page, "应用路线").click();
+  await button(page, "保存装配修订").click();
+  await expect(page.getByRole("alert")).toContainText("未连接针脚");
+  const current = await data(request, path + "/revisions/2");
+  expect(current.measurements.harness_circuits.circuit1).toMatchObject({ branch_count: 1, cut_length_mm: 142 });
+  await button(page, "编辑 支线").click();
+  await label(page, "线芯 1 起点针脚").fill("Common");
+  await button(page, "应用路线").click();
+  await page.locator(".feature-list").getByRole("button", { name: "top top", exact: true }).click();
+  await label(page, "位移 Y mm").fill("60");
+  await button(page, "保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 3", { exact: true })).toBeVisible();
+  await expect(circuit).toContainText("总切长 152 mm");
+  const download = page.waitForEvent("download");
+  await button(page, "下载连接清单").click();
+  const json = JSON.parse((await readFile((await (await download).path())!)).toString());
+  expect(json).toMatchObject({ revision: 3, circuit_measurements: { circuit1: { branch_count: 1, cut_length_mm: 152,
+    segments: [{ cut_length_mm: 44 }, { cut_length_mm: 44 }, { cut_length_mm: 64 }] } } });
+});
+
+test("E63D reconciles a pipe line and three harness legs with a saved schematic and exports both revisions", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const fixture = { ...plate(2, 2, 2), publications: {
+    water: { kind: "axis", direction: "X", origin: [0, 0, 1], connector: { kind: "pipe", standard: "Flange-4", nominal_mm: 4 } },
+    water_alt: { kind: "axis", direction: "X", origin: [0, 0, 1], connector: { kind: "pipe", standard: "Earlier-thread", nominal_mm: 4 } },
+    wire_x: { kind: "axis", direction: "X", origin: [0, 0, 1], connector: { kind: "electrical", standard: "JST-XH", pins: ["COM", "PIN1", "PIN2"] } },
+    wire_y: { kind: "axis", direction: "Y", origin: [0, 0, 1], connector: { kind: "electrical", standard: "JST-XH", pins: ["COM", "PIN1"] } },
+  } };
+  const { project, root } = await seed(request, "E63D 管线原理图", fixture);
+  await open(page, project.id, "零件");
+  await expect(page.getByRole("banner").getByText("已保存 · 修订 1", { exact: true })).toBeVisible();
+  await page.getByText("发布几何", { exact: true }).click();
+  await button(page, "配置接头 water_alt").click();
+  await label(page, "接头标准").fill("Thread-4");
+  await button(page, "应用接头规格").click();
+  const configured = await save(page, project.id, 2);
+  expect(configured.measurements.publications.water_alt.connector).toMatchObject({ standard: "Thread-4", nominal_mm: 4 });
+  expect((await data(request, root + "/revisions/1")).measurements.publications.water_alt.connector.standard).toBe("Earlier-thread");
+  const assembly = await data(request, root + "/assemblies", { name: "冷却回路与三支线" });
+  const path = root + "/assemblies/" + assembly.id;
+  const source = { kind: "part", project_id: project.id, revision: 2 };
+  const instances = [["pump", "水泵", [0, 60, 0]], ["valve", "阀", [50, 60, 0]], ["block", "避让箱体", [25, 64, 0]],
+    ["hub", "分线端子", [0, 0, 0]], ["left", "左端", [-30, 0, 0]], ["right", "右端", [30, 0, 0]], ["upper", "上端", [0, 30, 0]]]
+    .map(([id, name, translation]) => ({ id, name, source, translation, fixed: true }));
+  const port = (instance: string, publication: string, reversed = false) => ({ instance, publication, reversed });
+  const common = { diameter_mm: 4, lead_mm: 6, bend_radius_mm: 3, clearance_mm: 2 };
+  const pipe = { ...common, id: "cool", name: "冷却主线", kind: "pipe", wall_mm: 0.5,
+    first: port("pump", "water"), second: port("valve", "water", true), obstacles: ["block"] };
+  const legs = [["east", "右分支", "right", "wire_x", false], ["west", "左分支", "left", "wire_x", true],
+    ["north", "上分支", "upper", "wire_y", false]] as const;
+  const routes = [pipe, ...legs.map(([id, name, target, publication, reverse]) => ({ ...common, id, name, kind: "harness",
+    first: port("hub", publication, reverse), second: port(target, publication, !reverse),
+    wires: [{ id: "wire1", first_pin: "COM", second_pin: "PIN1", area_mm2: 0.5, termination_extra_mm: 5 }],
+  }))];
+  await data(request, path + "/revisions", { base_revision: 0, command_id: randomUUID(), document: { instances, routes,
+    harness_circuits: [{ id: "distribution", name: "公共端子三支线", segments: legs.map(([route]) => ({ route, wire: "wire1" })) }],
+  } });
+  await button(page, "装配").click();
+  await label(page, "打开装配").selectOption(assembly.id);
+  const bench = page.getByRole("region", { name: "装配工作台" });
+  await expect(bench.locator(".saved-state")).toHaveText("已保存 · 装配修订 1");
+  await page.getByText("连接示意图", { exact: true }).click();
+  const schematic = page.getByRole("region", { name: "连接示意图" });
+  await button(page, "新建连接示意图").click();
+  const title = "冷却与控制原理图";
+  await label(page, "示意图名称").fill(title);
+  for (const [index, id] of ["P-100", "E-101", "E-102", "E-103"].entries()) {
+    const name = "线路 " + (index + 1);
+    const specification = index === 0 ? "Flange-4" : "JST-XH";
+    await button(page, "添加示意线路").click();
+    await label(page, name + " 线号").fill(id);
+    await label(page, name + " 起点接头").fill(specification);
+    await label(page, name + " 终点接头").fill(specification);
+  }
+  async function saveAssembly(revision: number) {
+    await button(page, "保存装配修订").click();
+    await expect(bench.locator(".saved-state")).toHaveText(`已保存 · 装配修订 ${revision}`, { timeout: 40_000 });
+    return data(request, path + "/revisions/" + revision);
+  }
+  await button(page, "应用连接示意图").click();
+  const initial = await saveAssembly(2);
+  expect(initial.measurements.schematics.diagram1.lines.map((line: { id: string }) => line.id)).toEqual(["P-100", "E-101", "E-102", "E-103"]);
+  expect(initial.measurements.harness_circuits.distribution.branch_count).toBe(1);
+  const firstPipe = initial.measurements.schematics.diagram1.lines[0];
+  expect(firstPipe.clearance_mm).toBeGreaterThanOrEqual(2 - 0.000001);
+  expect(firstPipe.bend_radius_mm).toBeCloseTo(3, 6);
+  expect(firstPipe).toMatchObject({ first: { point_mm: [0, 60, 1], source }, second: { point_mm: [50, 60, 1], source }, bore_mm: 3 });
+  expect(initial.measurements.schematics.diagram1.lines[1]).toMatchObject({ cut_length_mm: 40,
+    first: { pin: "COM", point_mm: [0, 0, 1] }, second: { pin: "PIN1", point_mm: [30, 0, 1] } });
+  await schematic.getByText(title, { exact: true }).click();
+  await expect(schematic.getByRole("img", { name: title + " 接线图" })).toBeVisible();
+  await button(page, "定位线号 E-101").click();
+  await expect(bench.locator(".viewport-marks")).toContainText("E-101 终点");
+  async function download(format: "JSON" | "SVG") {
+    const result = page.waitForEvent("download");
+    await button(page, "下载示意图 " + format).click();
+    return (await readFile((await (await result).path())!)).toString();
+  }
+  const oldSvg = await download("SVG"), oldJson = await download("JSON");
+  expect(oldSvg).toContain('data-line="P-100"');
+  expect(oldSvg).toContain("hub/wire_x/COM");
+  expect(JSON.parse(oldJson)).toMatchObject({ assembly_id: assembly.id, revision: 2, measurements: { name: title } });
+
+  await page.getByText("管路与线束", { exact: true }).click();
+  await button(page, "编辑 冷却主线").click();
+  await label(page, "终点发布轴名称").fill("water_alt");
+  await label(page, "避让净距 mm").fill("0.5");
+  await button(page, "应用路线").click();
+  await button(page, "保存装配修订").click();
+  await expect(bench.getByRole("alert").filter({ hasText: "P-100" })).toContainText("终点端口已变更");
+  await button(page, "编辑示意图 " + title).click();
+  await button(page, "按当前路线重绑 线路 1").click();
+  await label(page, "线路 1 终点接头").fill("Thread-4");
+  await button(page, "应用连接示意图").click();
+  await button(page, "保存装配修订").click();
+  await expect(bench.getByRole("alert").filter({ hasText: "P-100" })).toContainText("净距小于 2 mm");
+  await button(page, "编辑 冷却主线").click();
+  await label(page, "避让净距 mm").fill("3");
+  await button(page, "应用路线").click();
+  await button(page, "编辑 右分支").click();
+  await label(page, "线芯 1 终点针脚").fill("PIN2");
+  await button(page, "应用路线").click();
+  await button(page, "保存装配修订").click();
+  await expect(bench.getByRole("alert").filter({ hasText: "E-101" })).toContainText("针脚走向已断开或改变");
+  await button(page, "编辑示意图 " + title).click();
+  await button(page, "按当前路线重绑 线路 2").click();
+  await button(page, "应用连接示意图").click();
+  const next = await saveAssembly(3);
+  expect(next.measurements.schematics.diagram1.lines[0].clearance_mm).toBeGreaterThanOrEqual(3 - 0.000001);
+  expect(next.measurements.schematics.diagram1.lines[0].second.connector_data.standard).toBe("Thread-4");
+  expect(next.measurements.schematics.diagram1.lines[1].second.pin).toBe("PIN2");
+  expect(JSON.parse(await download("JSON")).revision).toBe(3);
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  const historical = await request.get(path + "/revisions/2/schematics/diagram1/export/json", { headers });
+  expect(await historical.text()).toEqual(oldJson);
+});
+
+test("E64C checks spherical ply shear and exports four revision-bound curved cut profiles", async ({ page, request }) => {
+  test.setTimeout(200_000);
+  const radius = 40, latitude = 0.2;
+  const x = radius * Math.cos(latitude), z = radius * Math.sin(latitude);
+  const { project, root } = await seed(request, "E64C 双曲率铺层", { outputs: ["dome"], features: [
+    { id: "meridian", kind: "constrained_sketch", plane: "XZ", points: { center: [0, 0], low: [x, -z], high: [x, z] },
+      entities: [{ id: "arc", kind: "arc", center: "center", points: ["low", "high"] },
+        { id: "chord", kind: "line", points: ["high", "low"] }] },
+    { id: "shell", kind: "surface_revolve", curve: "meridian", axis: "Z", angle: 60 },
+    { id: "dome", kind: "surface_extract", surface: "shell",
+      point: [radius * Math.cos(Math.PI / 6), radius * Math.sin(Math.PI / 6), 0] },
+  ] });
+  await open(page, project.id, "零件");
+  await button(page, "线框与曲面").click();
+  await label(page, "线框或曲面命令").selectOption("composite_laminate");
+  await label(page, "铺层支撑面").selectOption("dome");
+  await page.getByRole("checkbox", { name: "启用球面铺放" }).check();
+  await label(page, "最大铺放剪切角 °").fill("3.5");
+  await label(page, "最大纱线应变 %").fill("4");
+  await label(page, "铺层区 1 U 上界").fill("0.5");
+  await button(page, "添加铺层区").click();
+  for (const row of [1, 2]) {
+    await button(page, `给铺层区 ${row}添加一层`).click();
+    await label(page, `铺层区 ${row} 第 2 层 厚度 mm`).fill("0.4");
+    await label(page, `铺层区 ${row} 第 2 层 铺设角 °`).fill("45");
+  }
+  await button(page, "应用曲面命令").click();
+  const failed = await save(page, project.id, 2);
+  const id = failed.document.outputs[0];
+  const report = failed.measurements.laminates[id];
+  const k = Math.cos(Math.PI / 12);
+  const analytic = Math.asin((k ** -2 - k ** 2) / (k ** -2 + k ** 2)) * 180 / Math.PI;
+  expect(report.drape).toMatchObject({ status: "exceeds_limits", failed: [
+    { zone: "zone1", ply: "ply2" }, { zone: "zone2", ply: "ply2" },
+  ] });
+  for (const zone of report.zones) expect(zone.plies[1].drape.maximum_shear.value).toBeCloseTo(analytic, 6);
+  expect(failed.measurements.solid_count).toBe(4);
+  await expect(button(page, "下载铺层展开 DXF")).toBeDisabled();
+  const auth = { Authorization: "Bearer " + requireTestDeployment() };
+  const pattern = (revision: number) => `${root}/revisions/${revision}/laminates/${id}/flat.dxf`;
+  expect((await request.get(pattern(2), { headers: auth })).status()).toBe(409);
+  await page.getByText(/zone1 · 0.65 mm/).click();
+  await button(page, "定位 zone1/ply2 剪切峰值").click();
+  await expect(page.locator(".viewport-marks").filter({ hasText: "铺放剪切峰值" })).toBeVisible();
+
+  await button(page, "编辑曲面特征").click();
+  for (const row of [1, 2]) await label(page, `铺层区 ${row} 第 2 层 铺设角 °`).fill("0");
+  await button(page, "应用曲面命令").click();
+  const passed = await save(page, project.id, 3);
+  expect(passed.measurements.laminates[id].drape.status).toBe("within_limits");
+  const nativeVolume = (Math.PI / 3) * 2 * Math.sin(latitude) * (40.65 ** 3 - 40 ** 3) / 3;
+  expect(passed.measurements.volume).toBeCloseTo(nativeVolume, 6);
+  expect(passed.measurements.laminates[id].mass_kg).toBeCloseTo(nativeVolume * 1550 * 1e-9, 9);
+  const pending = page.waitForEvent("download");
+  await button(page, "下载铺层展开 DXF").click();
+  const file = await pending;
+  expect(file.suggestedFilename()).toBe(`${id}-r3-plies.dxf`);
+  const dxf = (await readFile((await file.path())!)).toString();
+  expect(dxf.match(/LAMBERT_EQUAL_AREA/g)).toHaveLength(4);
+  expect(dxf).toContain("PLY_CUT");
+  expect(dxf).toContain("zone2");
+  expect((await request.get(pattern(2), { headers: auth })).status()).toBe(409);
+  await label(page, "导出格式").selectOption("step");
+  await button(page, "导出当前修订 STEP").click();
+  const stepPending = page.waitForEvent("download");
+  await page.getByRole("region", { name: "导出任务" }).getByRole("listitem").filter({ hasText: "修订 3 · STEP" })
+    .getByRole("button", { name: "下载", exact: true }).click();
+  const step = (await readFile((await (await stepPending).path())!)).toString();
+  expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(4);
+});
+
+test("E64D drapes a saddle spline along a guide and verifies a cut and one continuous overlap", async ({ page, request }) => {
+  test.setTimeout(190_000);
+  const reference = JSON.parse(await readFile(new URL("./fixtures/woven-drape-reference.json", import.meta.url), "utf8"));
+  function checkMaterial(report: any, state: "locked" | "released") {
+    const pieces = report.zones.flatMap((zone: { plies: unknown[] }) => zone.plies);
+    expect(pieces).toHaveLength(reference[state].length);
+    for (const [index, piece] of pieces.entries()) {
+      const expected = reference[state][index];
+      expect(Math.abs(piece.drape.maximum_fiber_deviation.value - expected.fiber_deg)).toBeLessThan(.12);
+      expect(Math.abs(piece.drape.maximum_slip.value - expected.slip_mm)).toBeLessThan(.0025);
+      expect(Math.abs(piece.drape.wrinkle_amplitude.value - expected.wrinkle_mm)).toBeLessThan(state === "locked" ? .018 : .001);
+    }
+  }
+  const poles = [-8, 0, 8].map(x => [-8, 0, 8].map(y => [x, y, 0.021 * (x*x - 32) - 0.025 * (y*y - 32) + 0.009*x*y]));
+  const { project, root } = await seed(request, "E64D 织物模面", { outputs: ["mold"], features: [
+    { id: "mold", kind: "surface_control_net", degrees: [2, 2], poles },
+    { id: "rail", kind: "curve", curve_type: "polyline", points: [[-7, 0, 0], [0, 0, 0], [7, 0, 0]] },
+  ] });
+  await open(page, project.id, "零件");
+  await button(page, "线框与曲面").click();
+  await label(page, "线框或曲面命令").selectOption("composite_laminate");
+  await label(page, "铺层支撑面").selectOption("mold");
+  await page.getByRole("checkbox", { name: "启用能量铺放", exact: true }).check();
+  await label(page, "铺放导轨").selectOption("rail");
+  await label(page, "剪切锁定角 °").fill("0.1");
+  await label(page, "铺层区 1 U 上界").fill("0.5");
+  await button(page, "添加铺层区").click();
+  await button(page, "添加裁片切口").click();
+  await button(page, "添加跨区搭接").click();
+  await label(page, "搭接 1 单侧宽 mm").fill("1.2");
+  await page.getByText("织物材料", { exact: true }).click();
+  await label(page, "弯曲刚度 N·mm").fill("0.0001");
+  await button(page, "应用曲面命令").click();
+  const locked = await save(page, project.id, 2);
+  const id = locked.document.outputs[0];
+  const previous = locked.measurements.laminates[id];
+  expect(previous.drape).toMatchObject({ status: "exceeds_limits", method: "orthotropic_energy", guide: "rail" });
+  checkMaterial(previous, "locked");
+  expect(locked.measurements.solid_count).toBe(4);
+  expect(previous.zones.flatMap((zone: { plies: { drape: { wrinkle_amplitude: { value: number } } }[] }) => zone.plies)
+    .some((part: { drape: { wrinkle_amplitude: { value: number } } }) => part.drape.wrinkle_amplitude.value > 0)).toBe(true);
+  await expect(button(page, "下载铺层展开 DXF")).toBeDisabled();
+  await page.getByText(/zone1 · 0.25 mm/).click();
+  await button(page, "定位 zone1/ply1-cut-1 剪切峰值").click();
+  await expect(page.locator(".viewport-marks").filter({ hasText: "铺放剪切峰值" })).toBeVisible();
+
+  await button(page, "编辑曲面特征").click();
+  await label(page, "剪切锁定角 °").fill("8");
+  await page.getByText("织物材料", { exact: true }).click();
+  await label(page, "弯曲刚度 N·mm").fill("1");
+  await button(page, "应用曲面命令").click();
+  const computed = await save(page, project.id, 3);
+  const report = computed.measurements.laminates[id];
+  expect(report.drape).toMatchObject({ status: "within_limits", failed: [] });
+  checkMaterial(report, "released");
+  expect(report.zones.map((zone: { plies: unknown[] }) => zone.plies.length)).toEqual([2, 1, 1]);
+  expect(report.overlaps[0]).toMatchObject({ id: "lap1", target_each_side_mm: 1.2, continuous_solid: true });
+  const band = report.overlaps[0];
+
+  function laminatePoint(x: number, y: number, offset: number) {
+    const z = 0.0105 * x*x - 0.0125 * y*y + 0.009*x*y;
+    const zx = 0.021*x + 0.009*y, zy = -0.025*y + 0.009*x;
+    const scale = offset / Math.hypot(zx, zy, 1);
+    return [x - zx*scale, y - zy*scale, z + scale];
+  }
+  const distance = (a: number[], b: number[]) => Math.hypot(...a.map((value, i) => value - b[i]));
+  for (let i = 0; i < 13; i++) {
+    const y = 16*i/12 - 8;
+    for (const [side, boundary] of band.bounds.slice(0, 2).entries()) {
+      const x = 16*boundary - 8;
+      let length = 0, a = laminatePoint(0, y, 0.375);
+      for (let step = 1; step <= 180; step++) {
+        const b = laminatePoint(x * step/180, y, 0.375);
+        length += distance(a, b); a = b;
+      }
+      expect(band.width_samples_mm[i][side]).toBeCloseTo(length, 5);
+    }
+  }
+
+  for (const zone of report.zones) for (const piece of zone.plies) {
+    const drape = piece.drape, n = drape.grid_size;
+    expect(drape.final_energy).toBeLessThan(drape.initial_energy);
+    const slip = Math.max(...drape.pattern_nodes_mm.map((point: number[], i: number) => distance(point, drape.seed_nodes_mm[i])));
+    expect(drape.maximum_slip.value).toBeCloseTo(slip, 7);
+    let largestShear = 0;
+    for (let u = 0; u < n - 1; u++) for (let v = 0; v < n - 1; v++) {
+      const a = u*n + v, b = (u+1)*n + v, c = b+1, d = a+1;
+      for (const j of [[a, b, c], [a, c, d]]) {
+        const [p, q, r] = j.map(k => drape.pattern_nodes_mm[k] as number[]);
+        const [P, Q, R] = j.map(k => drape.surface_nodes_mm[k] as number[]);
+        const dx1 = q[0] - p[0], dy1 = q[1] - p[1], dx2 = r[0] - p[0], dy2 = r[1] - p[1];
+        const det = dx1*dy2 - dx2*dy1;
+        expect(det).toBeGreaterThan(0);
+        const warp = Q.map((value, axis) => ((value - P[axis])*dy2 - (R[axis] - P[axis])*dy1)/det);
+        const weft = Q.map((value, axis) => (-(value - P[axis])*dx2 + (R[axis] - P[axis])*dx1)/det);
+        const shear = Math.asin(warp.reduce((sum, value, axis) => sum + value*weft[axis], 0) /
+          (Math.hypot(...warp) * Math.hypot(...weft)));
+        largestShear = Math.max(largestShear, Math.abs(shear)*180/Math.PI);
+      }
+    }
+    expect(drape.maximum_shear.value).toBeCloseTo(largestShear, 6);
+  }
+  const pending = page.waitForEvent("download");
+  await button(page, "下载铺层展开 DXF").click();
+  const cutter = (await readFile((await (await pending).path())!)).toString();
+  expect(cutter.match(/ORTHOTROPIC_ENERGY/g)).toHaveLength(4);
+  expect(cutter).toContain("PLY_CUT");
+  expect(cutter).toContain("lap1");
+  const auth = { Authorization: "Bearer " + requireTestDeployment() };
+  const original = await request.get(`${root}/revisions/2/laminates/${id}/flat.dxf`, { headers: auth });
+  expect(original.status()).toBe(409);
+  await label(page, "导出格式").selectOption("step");
+  await button(page, "导出当前修订 STEP").click();
+  const deliver = page.waitForEvent("download");
+  await page.getByRole("region", { name: "导出任务" }).getByRole("listitem").filter({ hasText: "修订 3 · STEP" })
+    .getByRole("button", { name: "下载", exact: true }).click();
+  const step = (await readFile((await (await deliver).path())!)).toString();
+  expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(4);
+});
+
+test("E65A makes two mold halves, checks opening travel, and finds reversed draft after a source edit", async ({ page, request }) => {
+  const source = plate(40, 20, 8);
+  const { project } = await seed(request, "E65A 凸模凹模", { ...source, features: [source.features[0], { ...source.features[1], taper: 5 }] });
+  await open(page, project.id, "零件");
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("mold_tooling");
+  await label(page, "待制模零件").selectOption("solid");
+  await button(page, "应用特征").click();
+  const first = await save(page, project.id, 2);
+  const id = first.document.outputs[0], good = first.measurements.molds[id];
+  expect(first.measurements.solid_count).toBe(2);
+  expect(good.parting_loops).toBe(1);
+  expect(good.parting_length_mm).toBeCloseTo(120, 7);
+  expect(good.parting_area_mm2).toBeCloseTo(800, 7);
+  expect(good.core_volume_mm3 + good.cavity_volume_mm3 + good.product_volume_mm3).toBeCloseTo(48 * 28 * 16, 6);
+  expect(good.minimum_sampled_draft_deg).toBeCloseTo(5, 7);
+  expect(good.maximum_overlap_mm3).toBe(0);
+  await button(page, "定位分型线").click();
+  await expect(page.locator(".viewport-marks")).toContainText("分型线");
+  await label(page, "导出格式").selectOption("step");
+  await button(page, "导出当前修订 STEP").click();
+  const pending = page.waitForEvent("download");
+  await page.getByRole("region", { name: "导出任务" }).getByRole("listitem").filter({ hasText: "修订 2 · STEP" })
+    .getByRole("button", { name: "下载", exact: true }).click();
+  const step = (await readFile((await (await pending).path())!)).toString();
+  expect((step.match(/MANIFOLD_SOLID_BREP/g) ?? [])).toHaveLength(2);
+
+  await page.locator(".feature-list button").filter({ has: page.getByText("solid", { exact: true }) }).click();
+  await button(page, "编辑特征").click();
+  await label(page, "拔模角 °").fill("-5");
+  await button(page, "应用特征").click();
+  const altered = await save(page, project.id, 3);
+  const bad = altered.measurements.molds[id];
+  expect(bad.minimum_sampled_draft_deg).toBeCloseTo(-5, 7);
+  expect(bad.draft_risks).toHaveLength(4);
+  expect(bad.maximum_overlap_mm3).toBeGreaterThan(100);
+  await page.locator(".feature-list button").filter({ has: page.getByText(id, { exact: true }) }).click();
+  await button(page, "定位拔模风险 1 · -5°").click();
+  await expect(page.locator(".viewport-marks")).toContainText("拔模风险 -5°");
+});
+
+test("E65E divides stock along a nonplanar parting surface and exports the two native halves", async ({ page, request }) => {
+  test.setTimeout(150_000);
+  const { project, root } = await seed(request, "E65E 自由曲面分型", {
+    features: [...plate().features, moldPartingNet("tooShort", 11), moldPartingNet("parting", 15)], outputs: ["solid"],
+  });
+  await open(page, project.id, "零件");
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("mold_tooling");
+  await label(page, "待制模零件").selectOption("solid");
+  await label(page, "分型几何").selectOption("tooShort");
+  await label(page, "开模行程 mm").fill("8");
+  await label(page, "开模样点数").fill("3");
+  await button(page, "应用特征").click();
+  await button(page, "保存修订").click();
+  await expect(page.getByRole("alert").filter({ hasText: "未将毛坯切分" })).toBeVisible({ timeout: 25_000 });
+  expect((await data(request, root + "/revisions")).map((record: { revision: number }) => record.revision)).toEqual([1]);
+  await button(page, "编辑特征").click();
+  await label(page, "分型几何").selectOption("parting");
+  await button(page, "应用特征").click();
+  const saved = await save(page, project.id, 2);
+  expect(saved.document.outputs).toHaveLength(1);
+  const report = saved.measurements.molds[saved.document.outputs[0]];
+  const arc = 20 * Math.sqrt(1 + 0.08**2) + Math.asinh(0.08) / 0.004;
+  expect(report).toMatchObject({ parting_surface: "parting", parting_loops: 1, parting_faces: 1, maximum_overlap_mm3: 0 });
+  expect(report.parting_area_mm2).toBeCloseTo(20 * arc, 5);
+  expect(report.parting_length_mm).toBeCloseTo(2 * arc + 40, 5);
+  expect(report.core_volume_mm3 + report.cavity_volume_mm3).toBeCloseTo(48 * 28 * 14 - 40 * 20 * 6, 5);
+  await expect(page.getByRole("region", { name: "模具分型结果" })).toContainText("parting · 1 面");
+  await button(page, "定位分型线").click();
+  await expect(page.locator(".viewport-marks")).toContainText("分型线");
+  await label(page, "导出格式").selectOption("step");
+  await button(page, "导出当前修订 STEP").click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("region", { name: "导出任务" }).getByRole("listitem").filter({ hasText: "修订 2 · STEP" })
+    .getByRole("button", { name: "下载", exact: true }).click();
+  const step = (await readFile((await (await download).path())!)).toString();
+  expect(step.match(/MANIFOLD_SOLID_BREP\(/g)).toHaveLength(2);
+  expect(step).toContain("B_SPLINE_SURFACE_WITH_KNOTS");
+});
+
+test("E65F finds a collision between three opening samples and certifies the corrected freeform mold sequence", async ({ page, request }) => {
+  test.setTimeout(170_000);
+  const { project, root } = await seed(request, "E65F 双滑块自由曲面分型", {
+    features: [...plate().features, moldPartingNet("parting", 15)], outputs: ["solid"],
+  });
+  await open(page, project.id, "零件");
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("mold_tooling");
+  await label(page, "待制模零件").selectOption("solid");
+  await label(page, "分型几何").selectOption("parting");
+  await label(page, "开模行程 mm").fill("8");
+  await label(page, "开模样点数").fill("3");
+  for (const [index, side, values] of [[1, "+X", [10, 10.5, 1.5, 14, 3, 0.5, 18]], [2, "-Y", [-23, -14, -4, 3.5, 3, 14, 8]]] as const) {
+    await button(page, "添加侧抽芯").click();
+    await label(page, `侧抽芯 ${index} 退出方向`).selectOption(side);
+    for (const [i, field] of ["选区起点 X", "选区起点 Y", "选区起点 Z", "选区尺寸 X", "选区尺寸 Y", "选区尺寸 Z", "退出行程"].entries()) {
+      await label(page, `侧抽芯 ${index} ${field} mm`).fill(String(values[i]));
+    }
+  }
+  await page.getByRole("checkbox", { name: "侧抽芯 1 设置斜退向量" }).check();
+  await label(page, "侧抽芯 1 斜退向量 Z").fill("0.02");
+  await page.getByText("开模顺序与互锁", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "检查整个开模行程", exact: true }).check();
+  await button(page, "编辑开模顺序").click();
+  await button(page, "添加阶段 1 联动部件").click();
+  await button(page, "添加阶段 1 联动部件").click();
+  await button(page, "移除阶段 3").click();
+  await button(page, "移除阶段 2").click();
+  await button(page, "应用特征").click();
+  const original = await save(page, project.id, 2);
+  const id = original.document.outputs[0];
+  const bad = original.measurements.molds[id];
+  expect(bad.side_pulls[0].direction[2]).toBeCloseTo(0.02 / Math.hypot(1, 0.02), 8);
+  expect(bad.maximum_overlap_mm3).toBeCloseTo(0, 6);
+  expect(bad.opening_program.status).toBe("interference");
+  const unsafe = bad.opening_program.stages[0];
+  expect(unsafe.co_moves.map((move: { component: string }) => move.component)).toEqual(["slide2", "halves"]);
+  const interval = unsafe.continuous.intervals.find(({ moving, obstacle }: { moving: string; obstacle: string }) =>
+    moving === "slide1" && obstacle === "core");
+  expect(interval.progress[0]).toBe(0);
+  expect(interval.progress[1]).toBeGreaterThan(0);
+  expect(interval.progress[1]).toBeLessThan(0.002);
+  expect(interval.witness.overlap_mm3).toBeGreaterThan(0);
+  const program = page.getByRole("region", { name: "开模程序" });
+  await expect(program).toContainText("干涉区间");
+  await program.getByRole("button", { name: "定位区间内干涉", exact: true }).click();
+  await expect(page.locator(".viewport-marks")).toContainText("开模干涉");
+  await button(page, "编辑特征").click();
+  await button(page, "移除联动部件 2").click();
+  await button(page, "添加开模阶段").click();
+  await button(page, "应用特征").click();
+  const repaired = await save(page, project.id, 3);
+  const report = repaired.measurements.molds[id];
+  expect(report.opening_program.status).toBe("continuous_clear");
+  expect(report.opening_program.stages).toHaveLength(2);
+  expect(report.opening_program.stages.every((item: { continuous: { intervals: unknown[] } }) => item.continuous.intervals.length === 0)).toBe(true);
+  expect((await data(request, root + "/revisions/2")).measurements.molds[id].opening_program).toEqual(bad.opening_program);
+  await expect(program.getByText(/全程无干涉/)).toHaveCount(2);
+  await label(page, "导出格式").selectOption("step");
+  await button(page, "导出当前修订 STEP").click();
+  const pending = page.waitForEvent("download");
+  await page.getByRole("region", { name: "导出任务" }).getByRole("listitem").filter({ hasText: "修订 3 · STEP" })
+    .getByRole("button", { name: "下载", exact: true }).click();
+  const step = (await readFile((await (await pending).path())!)).toString();
+  expect(step.match(/MANIFOLD_SOLID_BREP\(/g)).toHaveLength(4);
+});
+
+test("E65B removes a side-hole undercut by retracting a real mold insert before opening", async ({ page, request }) => {
+  const { project } = await seed(request, "E65B 带侧孔的模具", { features: [...plate(40, 20, 10).features,
+    { id: "sideHole", kind: "sketch", plane: "YZ", offset: 20, profiles: [{ kind: "circle", diameter: 4, center: [0, 6] }] },
+    { id: "part", kind: "pocket", body: "solid", sketch: "sideHole", depth: 8 }], outputs: ["part"] });
+  await open(page, project.id, "零件");
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("mold_tooling");
+  await label(page, "待制模零件").selectOption("part");
+  await label(page, "开模行程 mm").fill("8");
+  await label(page, "开模样点数").fill("9");
+  await button(page, "应用特征").click();
+  const blocked = await save(page, project.id, 2);
+  const id = blocked.document.outputs[0];
+  expect(blocked.measurements.molds[id].maximum_overlap_mm3).toBeGreaterThan(60);
+  await page.locator(".feature-list button").filter({ has: page.getByText(id, { exact: true }) }).click();
+  await button(page, "编辑特征").click();
+  await button(page, "添加侧抽芯").click();
+  for (const [name, value] of [["选区起点 X", "11"], ["选区起点 Y", "-4"], ["选区起点 Z", "2"],
+    ["选区尺寸 X", "19"], ["选区尺寸 Y", "8"], ["选区尺寸 Z", "8"], ["退出行程", "12"]]) {
+    await label(page, `侧抽芯 1 ${name} mm`).fill(value);
+  }
+  await button(page, "应用特征").click();
+  const cleared = await save(page, project.id, 3);
+  const report = cleared.measurements.molds[id], pull = report.side_pulls[0];
+  expect(cleared.measurements.solid_count).toBe(3);
+  expect(pull).toMatchObject({ side: "+X", stroke_mm: 12, maximum_overlap_mm3: 0 });
+  expect(pull.volume_mm3).toBeCloseTo(4 * 8 * 8 + 32 * Math.PI, 6);
+  expect(report.core_volume_mm3 + report.cavity_volume_mm3 + pull.volume_mm3 + report.product_volume_mm3).toBeCloseTo(48 * 28 * 18, 6);
+  expect(report.maximum_overlap_mm3).toBe(0);
+  await page.getByText("侧抽芯 1 · +X · 12 mm", { exact: true }).click();
+  await button(page, "定位侧抽芯 1").click();
+  await expect(page.locator(".viewport-marks")).toContainText("侧抽芯 1");
+  await label(page, "导出格式").selectOption("step");
+  await button(page, "导出当前修订 STEP").click();
+  const artifact = page.waitForEvent("download");
+  await page.getByRole("region", { name: "导出任务" }).getByRole("listitem").filter({ hasText: "修订 3 · STEP" })
+    .getByRole("button", { name: "下载", exact: true }).click();
+  const step = (await readFile((await (await artifact).path())!)).toString();
+  expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(3);
+
+  await button(page, "编辑特征").click();
+  await label(page, "侧抽芯 1 退出行程 mm").fill("1");
+  await button(page, "应用特征").click();
+  const short = await save(page, project.id, 4);
+  expect(short.measurements.molds[id].maximum_overlap_mm3).toBeGreaterThan(0);
+});
+
+test("E65C moves a tilted slide in stages, blocks the wrong order and verifies the stroke by native collision checks", async ({ page, request }) => {
+  test.setTimeout(230_000);
+  const { project } = await seed(request, "E65C 斜向抽芯与互锁", { features: [...plate(40, 20, 10).features,
+    { id: "bore", kind: "sketch", plane: "YZ", offset: 20, profiles: [{ kind: "circle", diameter: 4, center: [0, 6] }] },
+    { id: "part", kind: "pocket", body: "solid", sketch: "bore", depth: 8 },
+    { id: "tilted", kind: "transform", source: "part", axis: "Y", angle: 12, translation: [0, 0, 0] },
+  ], outputs: ["tilted"] });
+  const angle = Math.PI / 15, c = Math.cos(angle), s = Math.sin(angle);
+  await open(page, project.id, "零件");
+  await button(page, "更多特征").click();
+  await label(page, "特征类型").selectOption("mold_tooling");
+  await label(page, "待制模零件").selectOption("tilted");
+  await page.getByRole("checkbox", { name: "使用斜向开模" }).check();
+  for (const [name, value] of [["开模向量 X", s], ["开模向量 Z", c], ["分型面坐标 mm", 3],
+    ["开模行程 mm", 8], ["开模样点数", 5]] as const) await label(page, name).fill(String(value));
+  await button(page, "添加侧抽芯").click();
+  await page.getByRole("checkbox", { name: "侧抽芯 1 设置斜退向量" }).check();
+  for (const [name, value] of [["斜退向量 X", c], ["斜退向量 Z", -s], ["选区起点 X mm", 11], ["选区起点 Y mm", -4],
+    ["选区起点 Z mm", 1.55], ["选区尺寸 X mm", 20], ["选区尺寸 Y mm", 8], ["选区尺寸 Z mm", 4.6], ["退出行程 mm", 12]] as const) {
+    await label(page, "侧抽芯 1 " + name).fill(String(value));
+  }
+  await page.getByText("开模顺序与互锁", { exact: true }).click();
+  await button(page, "编辑开模顺序").click();
+  await button(page, "上移阶段 2").click();
+  await button(page, "应用特征").click();
+  const first = await save(page, project.id, 2);
+  const id = first.document.outputs[0];
+  const program = (saved: typeof first) => saved.measurements.molds[id].opening_program;
+  expect(program(first).status).toBe("interference");
+  expect(program(first).stages[0].worst).toMatchObject({ moving: "cavity", obstacle: "slide1", travel_mm: 2 });
+  expect(program(first).stages[0].worst.overlap_mm3).toBeCloseTo(32.5554189951, 5);
+  await page.getByRole("button", { name: /^定位阶段 1 干涉/ }).click();
+  await expect(page.locator(".viewport-marks")).toContainText("开模干涉 阶段 1");
+
+  await button(page, "编辑特征").click();
+  await button(page, "添加开模互锁").click();
+  await label(page, "互锁 1 最小行程 mm").fill("12");
+  await button(page, "应用特征").click();
+  const blocked = await save(page, project.id, 3);
+  expect(program(blocked)).toMatchObject({ status: "blocked", positions_mm: { slide1: 0, halves: 0 },
+    stages: [{ component: "halves", status: "blocked", blocking: [{ component: "slide1", actual_mm: 0, minimum_mm: 12 }] }] });
+  await expect(page.getByRole("region", { name: "开模程序" })).toContainText("已被互锁阻止");
+
+  await button(page, "编辑特征").click();
+  await button(page, "上移阶段 2").click();
+  await button(page, "应用特征").click();
+  const short = await save(page, project.id, 4);
+  expect(program(short).status).toBe("interference");
+  expect(program(short).stages[1].worst.overlap_mm3).toBeCloseTo(4.5300544274, 5);
+
+  await button(page, "编辑特征").click();
+  for (const name of ["侧抽芯 1 退出行程 mm", "阶段 1 目标行程 mm", "互锁 1 最小行程 mm"]) {
+    await label(page, name).fill("20");
+  }
+  await button(page, "应用特征").click();
+  const cleared = await save(page, project.id, 5);
+  const report = cleared.measurements.molds[id];
+  expect(program(cleared)).toMatchObject({ status: "sampled_clear", positions_mm: { slide1: 20, halves: 8 } });
+  expect(report.maximum_overlap_mm3).toBe(0);
+  expect(report.parting_area_mm2).toBeCloseTo(800, 6);
+  expect(report.parting_length_mm).toBeCloseTo(120, 6);
+  expect(report.product_volume_mm3).toBeCloseTo(8000 - 32 * Math.PI, 5);
+  expect(report.core_volume_mm3 + report.cavity_volume_mm3 + report.side_pulls[0].volume_mm3 + report.product_volume_mm3)
+    .toBeCloseTo((40 * c + 10 * s + 8) * 28 * (40 * s + 10 * c + 8), 5);
+  await label(page, "导出格式").selectOption("step");
+  await button(page, "导出当前修订 STEP").click();
+  const artifact = page.waitForEvent("download");
+  await page.getByRole("region", { name: "导出任务" }).getByRole("listitem").filter({ hasText: "修订 5 · STEP" })
+    .getByRole("button", { name: "下载", exact: true }).click();
+  const step = (await readFile((await (await artifact).path())!)).toString();
+  expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(3);
+});
+
+test("E66A verifies stock, drilling and fixture clearance before releasing revision-bound NC", async ({ page, request }) => {
+  const raw = plate();
+  const { project, root } = await seed(request, "E66A 台板加工", { features: [
+    ...raw.features, { id: "finished", kind: "holes", body: "solid", diameter: 4, centers: [[-10, 0], [10, 0]] },
+  ], outputs: ["finished"] });
+  await open(page, project.id, "零件");
+  await page.getByText("加工与刀路验证", { exact: true }).click();
+  await button(page, "新建加工方案").click();
+  await label(page, "成品输出").selectOption("finished");
+  await label(page, "钻孔工序 1 孔 1 X mm").fill("-10");
+  await button(page, "给钻孔工序 1添加孔位").click();
+  await label(page, "钻孔工序 1 孔 2 X mm").fill("10");
+  await button(page, "应用加工方案").click();
+  const first = await save(page, project.id, 2);
+  const report = first.measurements.machining.cam1;
+  expect(report).toMatchObject({ postprocessor: "linuxcnc-drill-v1", verified: true, residual_mm3: 0, overcut_mm3: 0 });
+  expect(report.removed_mm3).toBeCloseTo(48 * Math.PI, 6);
+  expect(report.operations[0].positions_mm).toEqual([[10, 10, -6.5], [30, 10, -6.5]]);
+  await button(page, "显示钻孔刀路").click();
+  await expect(label(page, "CAD 三维视口")).toHaveAttribute("aria-busy", "false");
+  const pending = page.waitForEvent("download");
+  await button(page, "下载 cam1 NC").click();
+  const file = await pending;
+  expect(file.suggestedFilename()).toBe("cam1-r2.nc");
+  const nc = (await readFile((await file.path())!)).toString();
+  expect(nc).toContain("G21 G17 G90 G94 G54 G40 G49 G80");
+  expect(nc).toContain("G0 X10 Y10\nG1 Z-6.5 F180\nG0 Z6\nG0 X30 Y10");
+  expect(nc).toContain(project.id + " revision 2 plan cam1");
+  await button(page, "编辑 cam1").click();
+  await button(page, "添加夹具").click();
+  await label(page, "夹具 1 起点 X mm").fill("-12");
+  await label(page, "夹具 1 起点 Y mm").fill("-2");
+  await button(page, "应用加工方案").click();
+  const failed = await save(page, project.id, 3);
+  expect(failed.measurements.machining.cam1).toMatchObject({ verified: false, issues: [{ fixture: 1 }] });
+  await expect(button(page, "下载 cam1 NC")).toHaveCount(0);
+  const denied = await request.get(root + "/revisions/3/machining/cam1.nc", {
+    headers: { Authorization: "Bearer " + requireTestDeployment() },
+  });
+  expect(denied.status()).toBe(409);
+});
+
+test("E66B verifies two milling levels and rejects a toolpath outside the configured G54 travel", async ({ page, request }) => {
+  const features: object[] = [...plate().features];
+  let body = "solid";
+  const profiles = { middle: { kind: "rectangle", width: 20, height: 4 },
+    leftArc: { kind: "circle", diameter: 4, center: [-10, 0] }, rightArc: { kind: "circle", diameter: 4, center: [10, 0] } };
+  for (const [id, profile] of Object.entries(profiles)) {
+    const output = "cut" + id;
+    features.push({ id, kind: "sketch", offset: 6, profiles: [profile] },
+      { id: output, kind: "pocket", body, sketch: id, depth: 2 });
+    body = output;
+  }
+  const { project, root } = await seed(request, "E66B 铣削圆头槽", { features, outputs: [body] });
+  await open(page, project.id, "零件");
+  await page.getByText("加工与刀路验证", { exact: true }).click();
+  await button(page, "新建加工方案").click();
+  await button(page, "添加铣削工序").click();
+  await button(page, "移除钻孔工序 1").click();
+  await label(page, "铣削工序 1 步深 mm").fill("1");
+  await page.getByRole("checkbox", { name: "检查 G54 行程" }).check();
+  await label(page, "G54 行程 尺寸 X mm").fill("39");
+  await button(page, "应用加工方案").click();
+  const failed = await save(page, project.id, 2);
+  const region = page.getByRole("region", { name: "加工方案 cam1" });
+  await expect(region).toContainText("刀尖越过 G54 设置的行程范围");
+  expect(failed.measurements.machining.cam1.verified).toBe(false);
+  const blocked = await request.get(root + "/revisions/2/machining/cam1.nc", { headers: { Authorization: "Bearer " + requireTestDeployment() } });
+  expect(blocked.status()).toBe(409);
+
+  await button(page, "编辑 cam1").click();
+  await label(page, "G54 行程 尺寸 X mm").fill("41");
+  await button(page, "应用加工方案").click();
+  const saved = await save(page, project.id, 3);
+  const report = saved.measurements.machining.cam1;
+  expect(report).toMatchObject({ verified: true, residual_mm3: 0, overcut_mm3: 0, postprocessor: "linuxcnc-mill-v1",
+    operations: [{ kind: "mill", depths_mm: [-1, -2], path_mm: [[10, 10], [30, 10]] }] });
+  expect(report.removed_mm3).toBeCloseTo(160 + 8 * Math.PI, 5);
+  await button(page, "显示铣削刀路").click();
+  const pending = page.waitForEvent("download");
+  await button(page, "下载 cam1 NC").click();
+  const nc = (await readFile((await (await pending).path())!)).toString();
+  expect(nc).toContain("G61\n");
+  expect(nc).toContain(`Project ${project.id} revision 3 plan cam1`);
+  expect([...nc.matchAll(/^G1 Z(-?\d+) F(\d+)$/gm)].map(match => [Number(match[1]), Number(match[2])])).toEqual([[-1, 120], [-2, 120]]);
+  expect(nc.match(/^G1 X30 Y10 F300$/gm)).toHaveLength(2);
+});
+
+async function automaticPocketFixture(request: APIRequestContext, name: string) {
+  const features = [...plate().features,
+    { id: "ring", kind: "sketch", offset: 6, profiles: [{ kind: "circle", diameter: 16 }], openings: [{ kind: "circle", diameter: 4 }] },
+    { id: "finished", kind: "pocket", body: "solid", sketch: "ring", depth: 2 },
+  ];
+  return seed(request, name, { features, outputs: ["finished"] });
+}
+
+function checkXyzacProgram(nc: string, report: any) {
+  const matches = [...nc.matchAll(/^G1 X(\S+) Y(\S+) Z(\S+) A(\S+) C(\S+) F(\S+)$/gm)];
+  const coordinates = matches.map(match => match.slice(1).map(Number));
+  expect(coordinates).toHaveLength(report.machine.segments_checked);
+  expect(nc).toContain("G61\nG93\n");
+  expect(nc).toContain("G92.2\nG97\n");
+  expect(nc).toContain("G43 H1\nM0");
+  expect(nc).toContain("Setup SHA256 " + report.setup_sha256);
+  expect(nc).toContain("(Operation surface1 rough)");
+  expect(nc).toContain("(Operation surface1 finish)");
+  expect(nc).toContain("(Operation axis1 multi_axis)");
+  expect(coordinates.at(-1)?.slice(0, 5)).toEqual([-8, -5, 4, 0, 0]);
+  let previous = [-8, -5, 4, 0, 0, 0];
+  for (const row of coordinates) {
+    expect(row[5]).toBeGreaterThan(0);
+    expect(row[5] * Math.max(Math.abs(row[3] - previous[3]), Math.abs(row[4] - previous[4]))).toBeLessThanOrEqual(900.00001);
+    for (const fraction of [0, .2, .4, .6, .8, 1]) {
+      const [x, y, z, a, c] = row.map((value, i) => previous[i] + (value - previous[i]) * fraction);
+      const [A, C] = [a * Math.PI / 180, c * Math.PI / 180];
+      const [u, v] = [(x + .5) * Math.cos(C) - (y - 1.25) * Math.sin(C),
+        (x + .5) * Math.sin(C) + (y - 1.25) * Math.cos(C) - .4];
+      const w = z - 3;
+      const joint = [u + .5, v * Math.cos(A) - w * Math.sin(A) - .35, v * Math.sin(A) + w * Math.cos(A) + 8];
+      joint.forEach((value, index) => {
+        const [low, high] = report.machine.certified_joint_ranges["XYZ"[index]];
+        expect(value).toBeGreaterThanOrEqual(low - 1e-7);
+        expect(value).toBeLessThanOrEqual(high + 1e-7);
+      });
+    }
+    previous = row;
+  }
+}
+
+test("E66C machines a curved pocket with an island, verifies XYZAC motion and gates the NC revision", async ({ page, request }) => {
+  test.setTimeout(210_000);
+  await enter(page);
+  const project = await newPart(page, "E66C 曲面有岛 " + randomUUID().slice(0, 8));
+  await button(page, "零件").click();
+  const step = await readFile(new URL("./fixtures/curved-pocket-island.step", import.meta.url));
+  await label(page, "STEP 源文件").setInputFiles({ name: "curved-pocket-island.step", mimeType: "application/octet-stream", buffer: step });
+  const imported = await save(page, project, 1);
+  expect(imported.measurements.solid_count).toBe(1);
+  expect(imported.measurements.volume).toBeCloseTo(980 - 62.54960264715, 5);
+  await page.getByText("加工与刀路验证", { exact: true }).click();
+  await button(page, "新建五轴加工方案").click();
+  const fill = (title: string, value: number) => label(page, title).fill(String(value));
+  await fill("安全平面 Z mm", 9);
+  await fill("工件零点 X mm", 1);
+  await fill("工件零点 Y mm", -2);
+  await fill("A 轴下限 °", -35);
+  await fill("A 轴上限 °", 35);
+  await fill("C 轴下限 °", -60);
+  await fill("C 轴上限 °", 60);
+  await page.getByText("转台标定与机床零点", { exact: true }).click();
+  await fill("转台旋转枢轴 X mm", .5);
+  await fill("转台旋转枢轴 Y mm", -.75);
+  await fill("转台旋转枢轴 Z mm", 2);
+  await fill("G54 机床原点 X mm", 1);
+  await fill("G54 机床原点 Y mm", -2);
+  await fill("转台 Y 偏置 mm", .4);
+  await fill("转台 Z 偏置 mm", 1);
+  await button(page, "俯视").click();
+  await button(page, "拾取曲面底部").click();
+  const viewport = label(page, "CAD 三维视口");
+  await expect(viewport).toHaveAttribute("aria-busy", "false");
+  const { width, height } = (await viewport.boundingBox())!;
+  const fov = Math.tan(19 * Math.PI / 180);
+  const distance = Math.hypot(14, 14, 5) / 2 / Math.sin(Math.atan(fov * Math.min(1, width / height))) * 1.15;
+  await viewport.click({ position: { x: width / 2 + 2.1 * height / (2 * fov * (distance - .85)), y: height / 2 } });
+  const selectedHeight = Number(await label(page, "曲面定位 Z mm").inputValue());
+  expect(selectedHeight).toBeGreaterThan(3);
+  expect(selectedHeight).toBeLessThan(4);
+  await button(page, "添加多轴刀姿工序").click();
+  await button(page, "添加刀姿").click();
+  const poses = [[2.6, 0, 9, 8, 11], [2.6, 0, 4.1, 10, 14], [2.8, .27, 4.1, 15, 19], [2.8, .27, 9, 11, 13]];
+  for (let index = 0; index < poses.length; index++) {
+    const id = index + 1;
+    const fields = ["X mm", "Y mm", "Z mm", "A °", "C °"];
+    for (let i = 0; i < fields.length; i++) await fill("刀姿 " + id + " " + fields[i], poses[index][i]);
+    if (index) await page.getByRole("checkbox", { name: "刀姿 " + id + " 切削", exact: true }).check();
+  }
+  await button(page, "应用加工方案").click();
+  const verified = await save(page, project, 2);
+  const report = verified.measurements.machining.cam1;
+  expect(report).toMatchObject({ postprocessor: "linuxcnc-xyzac-v1", verified: true, overcut_mm3: 0 });
+  expect(report.operations.filter((row: any) => row.phase === "rough")).toHaveLength(44);
+  expect(report.operations.filter((row: any) => row.phase === "finish")).toHaveLength(32);
+  expect(report.machine.certified_joint_ranges).toMatchObject({ A: [0, 15], C: [0, 19] });
+  expect(report.machine.holder_clearance_mm).toBeGreaterThan(1);
+  expect(report.target_removal_mm3).toBeCloseTo(62.54960264715, 5);
+  expect(Math.abs(report.removed_mm3 - 56.004)).toBeLessThan(.45);
+  expect(Math.abs(report.residual_mm3 - 6.54560264715)).toBeLessThan(.45);
+  expect(Math.abs(report.simulation[0].removed_mm3 - report.simulation[1].removed_mm3)).toBeLessThan(.8);
+  await button(page, "显示铣削刀路").click();
+  await expect(viewport).toHaveAttribute("aria-busy", "false");
+  const pending = page.waitForEvent("download");
+  await button(page, "下载 cam1 NC").click();
+  const download = await pending;
+  expect(download.suggestedFilename()).toBe("cam1-r2.nc");
+  const nc = (await readFile((await download.path())!)).toString();
+  expect(nc).toContain("Project " + project + " revision 2 plan cam1");
+  checkXyzacProgram(nc, report);
+
+  const api = "/api/projects/" + project + "/revisions/";
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  const edit = () => button(page, "编辑 cam1").click();
+  const apply = () => button(page, "应用加工方案").click();
+  await edit();
+  await fill("A 轴上限 °", 12);
+  await apply();
+  const rangeLimit = (await save(page, project, 3)).measurements.machining.cam1;
+  expect(rangeLimit.issues).toMatchObject([{ code: "rotary_limit", axis: "A", operation: "axis1" }]);
+  await expect(button(page, "下载 cam1 NC")).toHaveCount(0);
+  expect((await request.get(api + "3/machining/cam1.nc", { headers })).status()).toBe(409);
+
+  await edit();
+  await fill("A 轴上限 °", 35);
+  await fill("T1 刀尖至刀柄 mm", 1.1);
+  await apply();
+  const collision = (await save(page, project, 4)).measurements.machining.cam1;
+  expect(collision.issues).toMatchObject([{ code: "holder", point_mm: [expect.any(Number), expect.any(Number), expect.any(Number)] }]);
+  await button(page, "定位刀路问题 1").click();
+  await expect(page.locator(".viewport-marks")).toContainText("刀柄触及毛坯包络");
+  expect((await request.get(api + "4/machining/cam1.nc", { headers })).status()).toBe(409);
+
+  await edit();
+  await fill("T1 刀尖至刀柄 mm", 5);
+  await fill("余料和过切体积容差 mm³", .2);
+  await fill("刀姿 2 X mm", .3);
+  await fill("刀姿 2 Z mm", 3.4);
+  await fill("刀姿 3 X mm", .3);
+  await fill("刀姿 3 Z mm", 3.4);
+  await apply();
+  const overcut = (await save(page, project, 5)).measurements.machining.cam1;
+  expect(overcut.issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: "overcut_mm3" })]));
+  expect((await request.get(api + "5/machining/cam1.nc", { headers })).status()).toBe(409);
+  expect(await (await request.get(api + "2/machining/cam1.nc", { headers })).text()).toBe(nc);
+});
+
+async function pickPocketFloor(page: Page) {
+  await button(page, "俯视").click();
+  await button(page, "拾取平面").click();
+  const view = label(page, "CAD 三维视口");
+  await expect(view).toHaveAttribute("aria-busy", "false");
+  const { width, height } = (await view.boundingBox())!;
+  const fov = Math.tan(19 * Math.PI / 180);
+  const cameraDistance = Math.hypot(40, 20, 6) / 2 / Math.sin(Math.atan(fov * Math.min(1, width / height))) * 1.15;
+  const reference = page.waitForResponse(response => response.url().endsWith("/selection/face"));
+  await view.click({ position: { x: width / 2 + 5 * height / (2 * fov * (cameraDistance - 1)), y: height / 2 } });
+  expect((await (await reference).json()).reference).toMatchObject({ source: "finished", normal: [0, 0, 1], plane_distance: 4 });
+}
+
+test("E66D picks a pocket floor, plans rough and finish arcs around an island, and delivers verified NC", async ({ page, request }) => {
+  test.setTimeout(210_000);
+  const { project, root } = await automaticPocketFixture(request, "E66D 有岛型腔");
+  await open(page, project.id, "零件");
+  await pickPocketFloor(page);
+  await page.getByText("加工与刀路验证", { exact: true }).click();
+  await button(page, "新建加工方案").click();
+  await label(page, "T1 直径 mm").fill("2");
+  await button(page, "从选中底面添加自动型腔").click();
+  await button(page, "移除钻孔工序 1").click();
+  await label(page, "自动型腔工序 1 粗加工步距 mm").fill("0.9");
+  await page.getByRole("checkbox", { name: "检查 G54 行程" }).check();
+  // G54 X max is 26.9. Only the outer finishing pass reaches X=27.
+  await label(page, "G54 行程 尺寸 X mm").fill("36.9");
+  await button(page, "应用加工方案").click();
+  const failed = await save(page, project.id, 2);
+  const blocked = failed.measurements.machining.cam1;
+  expect(blocked.verified).toBe(false);
+  expect(blocked.issues).toHaveLength(1);
+  expect(blocked.issues[0].description).toContain("越过 G54");
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  expect((await request.get(root + "/revisions/2/machining/cam1.nc", { headers })).status()).toBe(409);
+
+  await button(page, "编辑 cam1").click();
+  await label(page, "G54 行程 尺寸 X mm").fill("37.1");
+  await button(page, "应用加工方案").click();
+  const saved = await save(page, project.id, 3);
+  const report = saved.measurements.machining.cam1;
+  expect(report).toMatchObject({ verified: true, postprocessor: "linuxcnc-pocket-v1", residual_mm3: 0, overcut_mm3: 0 });
+  expect(report.removed_mm3).toBeCloseTo(120 * Math.PI, 6);
+  expect(report.operations.map((operation: { phase: string }) => operation.phase)).toEqual([
+    "rough", "rough", "rough", "rough", "finish", "finish",
+  ]);
+  expect(saved.document.machining_plans[0].operations[0].floor).toMatchObject({ source: "finished", plane_distance: 4 });
+  await expect(page.getByRole("region", { name: "加工方案 cam1" })).toContainText("粗加工轮廓 4 · 精加工轮廓 2");
+  await button(page, "显示铣削刀路").click();
+  const pending = page.waitForEvent("download");
+  await button(page, "下载 cam1 NC").click();
+  const artifact = await pending;
+  expect(artifact.suggestedFilename()).toBe("cam1-r3.nc");
+  const nc = (await readFile((await artifact.path())!)).toString();
+  expect(nc).toContain(`Project ${project.id} revision 3 plan cam1`);
+  expect(nc).toContain("G91.1\nG61\n");
+  const [rough, finish] = nc.split("(Pocket finish)\n");
+  expect([...rough.matchAll(/^G1 Z(-?[\d.]+) F120$/gm)].map(item => Number(item[1])))
+    .toEqual([-1, -1, -1, -1, -2, -2, -2, -2]);
+  let previous = [0, 0];
+  const radii = [];
+  for (const line of finish.split("\n")) {
+    const rapid = line.match(/^G0 X(-?[\d.]+) Y(-?[\d.]+)$/);
+    if (rapid) previous = rapid.slice(1).map(Number);
+    const arc = line.match(/^G[23] X(-?[\d.]+) Y(-?[\d.]+) I(-?[\d.]+) J(-?[\d.]+) F180$/);
+    if (arc) {
+      const [x, y, i, j] = arc.slice(1).map(Number);
+      expect(previous[0] + i).toBeCloseTo(20, 7);
+      expect(previous[1] + j).toBeCloseTo(10, 7);
+      const radius = Math.hypot(x - 20, y - 10);
+      expect(Math.hypot(i, j)).toBeCloseTo(radius, 7);
+      radii.push(radius);
+      previous = [x, y];
+    }
+  }
+  expect(radii.filter(radius => Math.abs(radius - 3) < 1e-6)).toHaveLength(8);
+  expect(radii.filter(radius => Math.abs(radius - 7) < 1e-6)).toHaveLength(8);
+  expect(finish.match(/^G1 Z-2 F120$/gm)).toHaveLength(2);
+});
+
+test("E66E uses the selected floor in a real design conversation and saves two NC revisions", async ({ page, request }) => {
+  test.skip(process.env.VIBE_E2E_REAL_MODEL !== "1", "Requires an isolated deployment configured with a real model.");
+  test.setTimeout(360_000);
+  const { project, root } = await automaticPocketFixture(request, "E66E 对话生成型腔刀路");
+  await open(page, project.id, "零件");
+  await pickPocketFloor(page);
+  await button(page, "设计对话").click();
+  const turns = designTurns(page);
+
+  async function ask(prompt: string, number: number) {
+    await page.getByRole("textbox", { name: "设计要求" }).fill(prompt);
+    const offered = page.waitForResponse(item => item.request().method() === "POST" && /\/threads\/[^/]+\/turns$/.test(item.url()));
+    await button(page, "发送").click();
+    const queued = await (await offered).json();
+    const path = `/api/design/threads/${queued.thread_id}`;
+    await expect.poll(async () => (await data(request, path)).turns.at(-1).state,
+      { timeout: 105_000 }).toMatch(/^(ready|failed)$/);
+    const result = (await data(request, path)).turns.at(-1).result;
+    expect(result.action, JSON.stringify(result.diagnostic ?? result.message)).toBe("change");
+    await expect(turns.last().getByRole("region", { name: "刀路验证 cam1" })).toContainText("刀路验证通过");
+    expect(result.measurements.machining.cam1.removed_mm3).toBeCloseTo(120 * Math.PI, 6);
+    await expect(turns.last().getByRole("button", { name: "下载 cam1 NC" })).toHaveCount(0);
+    const confirm = turns.last().getByRole("button", { name: "确认并保存" });
+    await expect(confirm).toBeEnabled({ timeout: 75_000 });
+    await confirm.click();
+    await expect(turns.last()).toContainText(`已保存 · 修订 ${number}`, { timeout: 50_000 });
+    return (await data(request, root + `/revisions/${number}`)).document.machining_plans[0];
+  }
+
+  const before = await ask("只为当前成品 finished 新增加工方案 cam1。把这个选中的水平面用作自动型腔底面，保留内岛和成品原始特征。"
+    + "毛坯起点 (-20,-10,0) mm，尺寸 (40,20,6) mm，没有夹具。G54 工件零点 (-20,-10,6) mm，安全平面 Z=12 mm。"
+    + "使用 T1 平底铣刀，直径 2 mm，从刀尖到刀柄 12 mm，刀柄直径 12 mm，长度 20 mm。"
+    + "只生成一个名为 pocket1 的自动型腔粗精加工工序。步深 1 mm，粗加工步距 0.9 mm，侧壁余量 0.2 mm，"
+    + "下刀进给 120 mm/min，粗加工进给 300 mm/min，精加工进给 180 mm/min，转速 3600 rpm，余料和过切容差 0.00001 mm³。", 2);
+  const after = await ask("在同一个 cam1 加工方案中，只把自动型腔的步深从 1 mm 改成 0.5 mm，保留其余工序、刀具、毛坯和底面引用，重新验证。", 3);
+  expect(after).toEqual({ ...before, operations: [{ ...before.operations[0], step_down_mm: 0.5 }] });
+
+  const oldReport = turns.first().getByRole("region", { name: "刀路验证 cam1" });
+  const download = page.waitForEvent("download");
+  await oldReport.getByRole("button", { name: "下载 cam1 NC" }).click();
+  const artifact = await download;
+  expect(artifact.suggestedFilename()).toBe("cam1-r2.nc");
+  const program = (await readFile((await artifact.path())!)).toString();
+  expect(program).toContain("revision 2 plan cam1");
+  expect(program.match(/^G1 Z-1 F120$/gm)).toHaveLength(6);
+  expect(program).not.toContain("G1 Z-0.5 F120");
+  const updated = page.waitForEvent("download");
+  await turns.last().getByRole("button", { name: "下载 cam1 NC" }).click();
+  const newArtifact = await updated;
+  expect(newArtifact.suggestedFilename()).toBe("cam1-r3.nc");
+  const newProgram = (await readFile((await newArtifact.path())!)).toString();
+  expect(newProgram).toContain("revision 3 plan cam1");
+  expect(newProgram.match(/^G1 Z-0.5 F120$/gm)).toHaveLength(6);
+});
+
+test("E62A E62B restores editable part, assembly and drawing history and checks updated projections", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const project = await data(request, "/api/projects", { name: "E62 自有项目包 " + randomUUID().slice(0, 8) });
+  const root = "/api/projects/" + project.id;
+  const part = await data(request, root + "/parts", { id: randomUUID(), name: "参数板" });
+  const positions = { a: [-20, -10], b: [20, -10], c: [20, 10], d: [-20, 10] };
+  await data(request, "/api/projects/" + part.id + "/revisions", { base_revision: 0, command_id: randomUUID(), document: {
+    parameters: { stock: { value: .125, unit: "inch" }, thickness: { expression: "stock * 2" } },
+    features: [
+      { kind: "constrained_sketch", id: "outline", points: positions, outline: Object.keys(positions),
+        constraints: Object.entries(positions).map(([point, position]) =>
+          ({ kind: "fixed", id: "fix_" + point, point, position })) },
+      { kind: "extrude", id: "plate", sketch: "outline", distance: { parameter: "thickness" } },
+    ], outputs: ["plate"],
+  } });
+  const assembly = await data(request, root + "/assemblies", { name: "双板总装" });
+  const source = { kind: "part", project_id: part.id, revision: 1 };
+  await data(request, root + "/assemblies/" + assembly.id + "/revisions", { base_revision: 0, command_id: randomUUID(),
+    document: {
+      instances: [
+        { id: "base", name: "固定板", source, fixed: true },
+        { id: "top", name: "上板", source, translation: [5, 0, 7.35], rotation: [0, 0, 30] },
+      ],
+      mates: [{ id: "spacing", kind: "plane", gap: 1, opposite: true,
+        first: { instance: "base", side: "+Z" }, second: { instance: "top", side: "-Z" } }],
+    },
+  });
+  const drawing = await data(request, root + "/drawings", { name: "双板图纸" });
+  await data(request, root + "/drawings/" + drawing.id + "/revisions", { base_revision: 0, command_id: randomUUID(),
+    document: { title: "双板工装总览", paper: "A3", source: { kind: "assembly", assembly_id: assembly.id, revision: 1 },
+      views: [{ id: "front", kind: "front" }, { id: "top", kind: "top" }], include_bom: true },
+  });
+
+  await open(page, project.id, "零件");
+  await page.getByText("项目包", { exact: true }).click();
+  const exported = page.waitForEvent("download");
+  await button(page, "下载已保存项目包").click();
+  const bytes = await readFile((await (await exported).path())!);
+  const imported = page.waitForResponse(response => response.url().endsWith("/api/projects/import-package"));
+  await label(page, "VibeCATIA 项目包").setInputFiles({
+    name: "plate-fixture.vibecatia", mimeType: "application/zip", buffer: bytes,
+  });
+  const incoming = await imported;
+  expect(incoming.status(), await incoming.text()).toBe(201);
+  const restored = await incoming.json();
+  expect(restored.id).not.toBe(project.id);
+  const restoredRoot = "/api/projects/" + restored.id;
+  const restoredPart = (await data(request, restoredRoot + "/parts")).find((row: { name: string }) => row.name === "参数板");
+  const restoredAssembly = (await data(request, restoredRoot + "/assemblies"))[0];
+  const restoredDrawing = (await data(request, restoredRoot + "/drawings"))[0];
+  expect(restoredPart.id).not.toBe(part.id);
+  expect(restoredAssembly.id).not.toBe(assembly.id);
+  expect(restoredDrawing.id).not.toBe(drawing.id);
+  expect(restoredDrawing.name).toBe("双板图纸");
+  const partPath = "/api/projects/" + restoredPart.id;
+  const assemblyPath = restoredRoot + "/assemblies/" + restoredAssembly.id;
+  const drawingPath = restoredRoot + "/drawings/" + restoredDrawing.id;
+
+  // Orthographic dimensions from the union of two analytic rectangles, one rotated by 30 degrees.
+  const projectedWidth = 25 + 20 * Math.cos(Math.PI / 6) + 10 * Math.sin(Math.PI / 6);
+  const projectedDepth = 2 * (20 * Math.sin(Math.PI / 6) + 10 * Math.cos(Math.PI / 6));
+  const checkDrawing = async (revision: number, totalHeight: number) => {
+    const sheet = await data(request, drawingPath + "/revisions/" + revision);
+    expect(sheet.document).toMatchObject({ title: "双板工装总览", source: { assembly_id: restoredAssembly.id, revision } });
+    expect(sheet.measurements.views.map((view: { id: string }) => view.id)).toEqual(["front", "top"]);
+    expect(sheet.measurements.views[0].size[0]).toBeCloseTo(projectedWidth, 5);
+    expect(sheet.measurements.views[0].size[1]).toBeCloseTo(totalHeight, 5);
+    expect(sheet.measurements.views[1].size[1]).toBeCloseTo(projectedDepth, 5);
+    expect(sheet.measurements.bom.reduce((sum: number, row: { quantity: number }) => sum + row.quantity, 0)).toBe(2);
+  };
+  const checkAssembly = async (revision: number, baseThickness: number) => {
+    const solved = await data(request, assemblyPath + "/revisions/" + revision);
+    expect(solved.document.mates).toMatchObject([{ id: "spacing", kind: "plane", gap: 1 }]);
+    expect(solved.document.instances[0]).toMatchObject({ fixed: true, source: { project_id: restoredPart.id, revision } });
+    expect(solved.document.instances[1]).toMatchObject({ source: { project_id: restoredPart.id, revision: 1 } });
+    const top = solved.measurements.placements.top;
+    expect(top.translation[0]).toBeCloseTo(5, 6);
+    expect(top.translation[1]).toBeCloseTo(0, 6);
+    expect(top.translation[2]).toBeCloseTo(baseThickness + 1, 6);
+    expect(top.rotation[2]).toBeCloseTo(30, 6);
+  };
+  const before = await data(request, partPath + "/revisions/1");
+  expect(before.measurements.volume).toBeCloseTo(40 * 20 * 6.35, 4);
+  expect(before.measurements.sketches.outline.status).toBe("fully_constrained");
+  await checkAssembly(1, 6.35);
+  await checkDrawing(1, 13.7);
+
+  await button(page, "打开导入项目").click();
+  await label(page, "零件文档").selectOption(restoredPart.id);
+  await label(page, "stock 数值").fill("0.25");
+  const revised = await save(page, restoredPart.id, 2);
+  expect(revised.document.parameters.stock).toEqual({ value: .25, unit: "inch" });
+  expect(revised.document.parameters.thickness.expression).toBe("stock * 2");
+  expect(revised.measurements.size[2]).toBeCloseTo(12.7, 6);
+  expect(revised.measurements.volume).toBeCloseTo(40 * 20 * 12.7, 4);
+  await button(page, "装配").click();
+  await label(page, "打开装配").selectOption(restoredAssembly.id);
+  await button(page, "固定板 base").click();
+  await button(page, "采用新来源修订").click();
+  await button(page, "保存装配修订").click();
+  await expect(page.getByText("已保存 · 装配修订 2", { exact: true })).toBeVisible();
+  await checkAssembly(2, 12.7);
+  await checkAssembly(1, 6.35);
+
+  await button(page, "工程图").click();
+  await label(page, "打开图纸").selectOption(restoredDrawing.id);
+  await button(page, "采用图纸来源新修订").click();
+  await button(page, "保存图纸修订").click();
+  await expect(page.getByText("已保存 · 图纸修订 2", { exact: true })).toBeVisible();
+  await checkDrawing(2, 20.05);
+  await checkDrawing(1, 13.7);
+  const delivery = page.waitForEvent("download");
+  await button(page, "下载图纸").click();
+  const pdf = await delivery;
+  expect((await readFile((await pdf.path())!)).subarray(0, 5).toString()).toBe("%PDF-");
+
+  expect((await data(request, "/api/projects/" + part.id + "/revisions/1")).measurements.volume).toBeCloseTo(5080, 4);
+  expect((await data(request, root + "/drawings/" + drawing.id)).current_revision).toBe(1);
+});
+
+test("E56 carries a general closed mechanism inspection through a real design conversation", async ({ page, request }) => {
+  test.skip(process.env.VIBE_E2E_REAL_MODEL !== "1", "Requires an isolated deployment configured with a real model.");
+  test.setTimeout(210_000);
+  const { project, assembly } = await doubleSlider(request);
+  await open(page, project.id, "装配");
+  await label(page, "打开装配").selectOption(assembly.id);
+  await button(page, "设计对话").click();
+  await page.getByRole("textbox", { name: "设计要求" }).fill([
+    "只检查当前已保存的双滑块机构，不修改装配。做通用多闭环机构求解和干涉检查。",
+    "crank 绕原点 (0,0,0) 的 Z 轴，从 0° 驱动到 20°。",
+    "两个从动连杆 rodA 和 rodB 各以 crank 为父组件，各绕参考位姿的共用原点 (3,4,0) 的 Z 轴旋转，允许 -60° 到 60°。",
+    "从动 sliderA 和 sliderB 各自相对基座沿 X 滑动，行程限制 -60 到 60 mm。",
+    "闭环接头一为 rodA 和 sliderA 在 (8,0,0) 的转动副，轴向 +Z。二为 rodB 和 sliderB 在 (-2,0,0) 的球铰。",
+    "干涉检查对为 sliderA 和 stop。归一化行程细分阈值 0.1。显示实测位姿和干涉位置。",
+  ].join("\n"));
+  const offered = page.waitForResponse(item => item.request().method() === "POST" && /\/threads\/[^/]+\/turns$/.test(item.url()));
+  await button(page, "发送").click();
+  const turn = await (await offered).json();
+  const threadPath = `/api/design/threads/${turn.thread_id}`;
+  await expect.poll(async () => (await data(request, threadPath)).turns.at(-1).state,
+    { timeout: 110_000 }).toMatch(/^(ready|failed)$/);
+  const thread = await data(request, threadPath);
+  const report = thread.turns.at(-1).result;
+  expect(report.action, JSON.stringify(report.diagnostic ?? report.message)).toBe("inspect");
+  const result = designTurns(page).last().getByLabel("机构行程测量");
+  await expect(result).toContainText("行程内发生干涉");
+  expect(report.base_revision).toBe(1);
+  expect(report.destination.id).toBe(assembly.id);
+  expect(report.measurements.mechanism.evaluated_poses).toBe(11);
+  expect(report.measurements.mechanism.collision.overlap_mm3).toBeGreaterThan(0);
+  expect((await data(request, `/api/projects/${project.id}/assemblies/${assembly.id}`)).current_revision).toBe(1);
+  const pose = page.waitForResponse(item => item.url().endsWith("/revisions/1/mechanism/mesh"));
+  await button(page, "定位机构测量位姿").click();
+  expect((await (await pose).body()).subarray(0, 4).toString()).toBe("glTF");
+  await page.reload();
+  await expect(result).toContainText("11 个实测位姿");
+});
+
+test("E52 measures an exact circular edge and plots its curvature comb", async ({ page, request }) => {
+  const { project } = await seed(request, "E52 圆边曲率梳", { features: [
+    { id: "profile", kind: "sketch", profiles: [{ kind: "circle", diameter: 20 }] },
+    { id: "body", kind: "extrude", sketch: "profile", distance: 6 },
+  ], outputs: ["body"] });
+  await open(page, project.id, "模型检查");
+  await page.getByText("测量几何", { exact: true }).click();
+  await label(page, "测量类型").selectOption("curvature_comb");
+  await button(page, "拾取几何 1").click();
+  await button(page, "俯视").click();
+  const view = label(page, "几何差异三维视口");
+  await expect(view).toHaveAttribute("aria-busy", "false");
+  const { width, height } = (await view.boundingBox())!;
+  const tangent = Math.tan(19 * Math.PI / 180);
+  const distance = Math.hypot(20, 20, 6) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+  const offset = (9.8 / Math.SQRT2) * height / (2 * tangent * (distance - 3));
+  const edge = page.waitForResponse(item => item.url().endsWith("/selection/edge"));
+  await view.click({ position: { x: width / 2 + offset, y: height / 2 + offset } });
+  expect((await edge).ok()).toBe(true);
+  await expect(button(page, "计算测量")).toBeEnabled();
+  const incoming = page.waitForResponse(item => item.url().endsWith("/measure") && item.request().method() === "POST");
+  await button(page, "计算测量").click();
+  const result = await (await incoming).json();
+  expect(result.value).toBeCloseTo(0.1, 7);
+  expect(result.samples).toHaveLength(33);
+  for (const sample of result.samples) expect(sample.curvature_per_mm).toBeCloseTo(0.1, 7);
+  expect(result.segments).toHaveLength(35);
+  await expect(page.getByRole("status").filter({ hasText: /0\.1\s+1\/mm/ })).toBeVisible();
+});
+
+test("E52 picks a standalone rational curve in the model inspection viewport", async ({ page, request }) => {
+  const { project } = await seed(request, "E52 独立空间线", { features: [{ id: "quarter", kind: "curve", curve_type: "bezier",
+    points: [[10, 0, 0], [10, 10, 0], [0, 10, 0]], weights: [1, Math.SQRT1_2, 1] }], outputs: ["quarter"] });
+  await open(page, project.id, "模型检查");
+  await page.getByText("测量几何", { exact: true }).click();
+  await label(page, "测量类型").selectOption("curvature_comb");
+  await button(page, "拾取几何 1").click();
+  await button(page, "俯视").click();
+  const view = label(page, "几何差异三维视口");
+  await expect(view).toHaveAttribute("aria-busy", "false");
+  const { width, height } = (await view.boundingBox())!;
+  const tangent = Math.tan(19 * Math.PI / 180);
+  const distance = Math.hypot(10, 10) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+  const offset = (10 / Math.SQRT2 - 5) * height / (2 * tangent * distance);
+  const edge = page.waitForResponse(item => item.url().endsWith("/selection/edge"), { timeout: 12_000 });
+  await view.click({ position: { x: width / 2 + offset, y: height / 2 - offset } });
+  expect((await (await edge).json()).reference.source).toBe("quarter");
+  await button(page, "计算测量").click();
+  await expect(page.getByRole("status").filter({ hasText: /0\.1\s+1\/mm/ })).toBeVisible();
+});

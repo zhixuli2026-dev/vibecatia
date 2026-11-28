@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+
+threshold_gib=${VIBECATIA_DOCKER_MIN_GIB:-25}
+case $threshold_gib in
+    ''|*[!0-9]*) printf '%s\n' 'VIBECATIA_DOCKER_MIN_GIB must be a positive GiB value' >&2; exit 2 ;;
+esac
+if [ "$threshold_gib" -eq 0 ]; then
+    printf '%s\n' 'VIBECATIA_DOCKER_MIN_GIB must be greater than zero' >&2
+    exit 2
+fi
+
+case ${DOCKER_HOST:-} in
+    ''|unix:///var/run/docker.sock|unix:///run/docker.sock) ;;
+    *) printf '%s\n' 'Skipped: Docker points to a non-local engine'; exit 0 ;;
+esac
+context=$(docker context show)
+socket=$(docker context inspect "$context" --format '{{.Endpoints.docker.Host}}')
+case $socket in
+    unix:///var/run/docker.sock|unix:///run/docker.sock) ;;
+    *) printf '%s\n' 'Skipped: Docker context points to a non-local engine'; exit 0 ;;
+esac
+
+exec 9>/run/lock/vibecatia-docker-space.lock
+flock -n 9 || exit 0
+
+docker_root=$(docker info --format '{{.DockerRootDir}}')
+if [ ! -d "$docker_root" ]; then
+    printf '%s\n' 'Skipped: Docker data root is not mounted on this host'
+    exit 0
+fi
+
+free_kib() {
+    df -Pk -- "$docker_root" | awk 'NR == 2 {print $4}'
+}
+
+before=$(free_kib)
+printf 'Docker root %s has %s KiB free\n' "$docker_root" "$before"
+if [ "$before" -ge "$((threshold_gib * 1024 * 1024))" ]; then
+    printf '%s\n' 'Skipped: free space meets the configured threshold'
+    exit 0
+fi
+
+if ps -eo args= | grep -Eq '(^|/)(docker|docker-buildx|docker-compose|buildctl) (build( |$)|bake( |$)|buildx (build|bake)( |$)|compose (build|up .*--build)( |$)|up .*--build( |$))'; then
+    printf '%s\n' 'Skipped: a local container build is in progress'
+    exit 0
+fi
+
+docker system df
+docker builder prune --force --filter until=24h
+docker image prune --force --filter until=72h
+docker system df
+after=$(free_kib)
+printf 'Host storage change %s KiB\n' "$((after - before))"

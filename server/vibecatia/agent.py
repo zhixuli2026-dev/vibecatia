@@ -1,0 +1,840 @@
+"""Translate a CAD request into validated edits to the current draft."""
+
+import json
+import os
+from dataclasses import dataclass, field
+from re import findall
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import httpx
+from pydantic import Field, FiniteFloat, StringConstraints, ValidationError, field_validator, model_validator
+
+from . import inspection_model, knowledge, model
+from .parameters import Expression, referenced_names, report
+from .standard_parts import Selection as StandardPartSelection
+
+
+class ModelUnavailable(RuntimeError):
+    pass
+
+
+class InvalidPlan(ValueError):
+    pass
+
+
+class SetParameter(model.Record):
+    kind: Literal["set_parameter"]
+    name: model.Identifier
+    value: model.ParameterValue
+    scope: Literal["active", "base"] = Field(default="active", exclude_if=lambda value: value == "active")
+
+
+class SetConfiguration(model.Record):
+    kind: Literal["set_configuration"]
+    name: model.Identifier | None
+
+
+class SetDesignCheck(model.Record):
+    kind: Literal["set_design_check"]
+    id: model.Identifier
+    check: model.DesignCheck | None
+
+    @field_validator("check")
+    @classmethod
+    def matching_identifier(cls, value, info):
+        if value is not None and "id" in info.data and value.id != info.data["id"]:
+            raise ValueError("Design check command and payload must use the same id")
+        return value
+
+
+class SetMaterial(model.Record):
+    kind: Literal["set_material"]
+    material: model.PartMaterial | None
+
+
+class SetManufacturingMark(model.Record):
+    kind: Literal["set_manufacturing_mark"]
+    id: model.Identifier
+    mark: model.ManufacturingMark | None
+
+    @field_validator("mark")
+    @classmethod
+    def matching_identifier(cls, value, info):
+        if value is not None and "id" in info.data and value.id != info.data["id"]:
+            raise ValueError("Manufacturing mark command and payload must use the same id")
+        return value
+
+
+class SetMachiningPlan(model.Record):
+    kind: Literal["set_machining_plan"]
+    id: model.Identifier
+    machining: model.MachiningPlan | None
+
+    @field_validator("machining")
+    @classmethod
+    def matching_identifier(cls, value, info):
+        if value is not None and "id" in info.data and value.id != info.data["id"]:
+            raise ValueError("Machining plan command and payload must use the same id")
+        return value
+
+
+class AddFeature(model.Record):
+    kind: Literal["add_feature"]
+    feature: model.Feature
+
+
+class ReplaceFeature(model.Record):
+    kind: Literal["replace_feature"]
+    feature: model.Feature
+
+
+class RemoveFeature(model.Record):
+    kind: Literal["remove_feature"]
+    id: model.Identifier
+
+
+class SetOutputs(model.Record):
+    kind: Literal["set_outputs"]
+    outputs: list[model.Identifier]
+
+
+class SetSuppression(model.Record):
+    kind: Literal["set_suppression"]
+    id: model.Identifier
+    suppressed: bool
+
+
+class SetPublication(model.Record):
+    kind: Literal["set_publication"]
+    name: model.PublicationName
+    publication: model.Publication | None
+
+
+Action = Annotated[
+    SetParameter | SetConfiguration | SetDesignCheck | SetMaterial | AddFeature | ReplaceFeature | RemoveFeature
+    | SetOutputs | SetSuppression | SetPublication | SetManufacturingMark | SetMachiningPlan,
+    Field(discriminator="kind"),
+]
+
+
+class Alternative(model.Record):
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    commands: Annotated[list[Action], Field(min_length=1, max_length=24)]
+    inspections: Annotated[list[inspection_model.GeometryMeasurement], Field(max_length=12)] = Field(default_factory=list)
+
+
+PositiveLength = Annotated[FiniteFloat, Field(gt=0)]
+Envelope = tuple[PositiveLength, PositiveLength, PositiveLength]
+
+
+class DocumentTarget(model.Record):
+    kind: Literal["part", "assembly", "drawing"]
+    id: UUID | None = None
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
+    instruction: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+    standard_parts: Annotated[list[StandardPartSelection], Field(max_length=8)] = Field(default_factory=list)
+    expected_size_mm: Envelope | None = None
+
+    @model_validator(mode="after")
+    def absolute_target(self):
+        if (self.id is None) == (self.name is None):
+            raise ValueError("Select an exact document ID or name one new document")
+        if self.standard_parts and self.kind != "assembly":
+            raise ValueError("Standard part sources can be acquired for assembly targets")
+        if self.expected_size_mm and self.kind != "part":
+            raise ValueError("Specify a finished envelope for a part target")
+        return self
+
+
+class DesignBasis(model.Record):
+    source: Literal["user", "assumption", "unresolved"]
+    detail: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
+
+
+class ReleaseSelection(model.Record):
+    drawing_id: UUID
+    drawing_revision: Annotated[int, Field(ge=1, le=2147483647)]
+
+
+class Plan(model.Record):
+    action: Literal["change", "inspect", "clarify", "compare", "deliver", "delegate", "release"]
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    commands: list[Action] = Field(default_factory=list)
+    inspections: Annotated[list[inspection_model.GeometryMeasurement], Field(max_length=12, exclude_if=lambda value: not value)] = Field(default_factory=list)
+    alternatives: Annotated[list[Alternative], Field(max_length=3, exclude_if=lambda value: not value)] = Field(default_factory=list)
+    surface_checks: Annotated[list[inspection_model.SurfaceContinuity], Field(max_length=4, exclude_if=lambda value: not value)] = Field(default_factory=list)
+    delivery_formats: Annotated[list[model.Format | Literal["pdf", "dxf"]], Field(max_length=4, exclude_if=lambda value: not value)] = Field(default_factory=list)
+    construction_roots: Annotated[list[model.Identifier], Field(max_length=12, exclude_if=lambda value: not value)] = Field(default_factory=list)
+    target: DocumentTarget | None = Field(default=None, exclude_if=lambda value: value is None)
+    targets: Annotated[list[DocumentTarget], Field(max_length=8, exclude_if=lambda value: not value)] = Field(default_factory=list)
+    release: ReleaseSelection | None = Field(default=None, exclude_if=lambda value: value is None)
+    basis: Annotated[list[DesignBasis], Field(max_length=8, exclude_if=lambda value: not value)] = Field(default_factory=list)
+    expected_size_mm: Envelope | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("commands", mode="before")
+    @classmethod
+    def unwrap_parameter_commands(cls, values):
+        if not isinstance(values, list):
+            return values
+        normalized = []
+        for command in values:
+            if isinstance(command, dict) and command.get("kind") == "add_feature" and command.keys() == {"kind", "feature"}:
+                feature = command["feature"]
+                if isinstance(feature, dict) and feature.get("kind") == "set_parameter":
+                    command = feature
+            normalized.append(command)
+        return normalized
+
+    @model_validator(mode="after")
+    def separate_alternatives(self):
+        if self.action == "compare":
+            labels = {option.label for option in self.alternatives}
+            if (len(labels) != len(self.alternatives) or len(labels) < 2 or self.commands
+                    or self.inspections or self.surface_checks or self.delivery_formats):
+                raise ValueError("Comparison needs two or three distinctly labeled alternatives and no top-level commands or measurements")
+        elif self.alternatives:
+            raise ValueError("Only a comparison may include alternatives")
+        if self.action == "deliver" and not self.delivery_formats:
+            raise ValueError("Delivery needs at least one requested format")
+        if self.delivery_formats:
+            if self.action not in ("change", "inspect", "deliver", "delegate"):
+                raise ValueError("Only a change, inspection, delivery or single-document delegation can specify formats")
+            if self.action == "delegate" and self.target is None:
+                raise ValueError("Choose one delivery target before specifying formats")
+            drawing = self.target is not None and self.target.kind == "drawing"
+            if any((item in ("pdf", "dxf")) != drawing for item in self.delivery_formats):
+                raise ValueError("Specify PDF or DXF only for a drawing target, and CAD formats for parts or assemblies")
+        if self.construction_roots and self.action != "change":
+            raise ValueError("Only a change can introduce construction geometry")
+        if self.target is not None and self.targets:
+            raise ValueError("Choose a single document or a document group")
+        if (self.action == "release") != (self.release is not None):
+            raise ValueError("A coordinated release needs one saved drawing revision")
+        if self.release and (self.commands or self.inspections or self.surface_checks):
+            raise ValueError("Save the drawing and assembly before planning a coordinated release")
+        if self.action != "clarify" and any(item.source == "unresolved" for item in self.basis):
+            raise ValueError("Resolve required engineering assumptions before proposing a change")
+        if self.expected_size_mm and self.action != "change":
+            raise ValueError("An expected envelope applies to one finished part change")
+        if (self.action == "delegate") != bool(self.target is not None or self.targets):
+            raise ValueError("Delegation needs a document target")
+        if (self.target or self.targets) and (self.commands or self.inspections or self.surface_checks):
+            raise ValueError("Delegate document-specific operations to the target planner")
+        keys = {(item.kind, item.id or item.name) for item in self.targets}
+        if len(keys) != len(self.targets):
+            raise ValueError("List each document in a group once")
+        return self
+
+
+class PartPlan(Plan):
+    action: Literal["change", "inspect", "clarify", "compare", "deliver"]
+
+
+class GroupPlan(model.Record):
+    action: Literal["delegate", "clarify"]
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    targets: Annotated[list[DocumentTarget], Field(max_length=8)] = Field(default_factory=list)
+    basis: Annotated[list[DesignBasis], Field(max_length=8)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def multiple_targets(self):
+        expected = 2 <= len(self.targets) <= 8 if self.action == "delegate" else not self.targets
+        if not expected:
+            raise ValueError("List each requested document once in targets, or ask a clarification with no targets")
+        return self
+
+
+class Draft(model.PartSettings):
+    features: list[model.Feature] = Field(default_factory=list)
+    outputs: list[model.Identifier] = Field(default_factory=list)
+    suppressed: list[model.Identifier] = Field(default_factory=list, exclude_if=lambda values: not values)
+    publications: dict[model.PublicationName, model.Publication] = Field(default_factory=dict, exclude_if=lambda values: not values)
+
+
+@dataclass(frozen=True)
+class ModelService:
+    base_url: str
+    model: str
+    api_key: str = field(default="", repr=False)
+
+    @classmethod
+    def from_environment(cls) -> "ModelService | None":
+        base_url = os.environ.get("VIBECATIA_MODEL_BASE_URL", "").strip().rstrip("/")
+        name = os.environ.get("VIBECATIA_MODEL_NAME", "").strip()
+        key = os.environ.get("VIBECATIA_MODEL_API_KEY", "").strip()
+        if not (base_url or name or key):
+            return None
+        if not base_url or not name:
+            raise RuntimeError("Set both VIBECATIA_MODEL_BASE_URL and VIBECATIA_MODEL_NAME")
+        url = urlsplit(base_url)
+        if url.scheme not in {"https", "http"} or not url.hostname or url.username or url.password or url.query or url.fragment:
+            raise RuntimeError("VIBECATIA_MODEL_BASE_URL must be an HTTP(S) base URL without credentials")
+        return cls(base_url, name, key)
+
+    def generate(self, draft: Draft, request: str, selection: str | None,
+                 feedback: str | dict | None = None, clarification: dict | None = None, *,
+                 selected_face: model.PlanarFaceReference | None = None,
+                 selected_edge: model.EdgeReference | None = None, conversation: dict | None = None,
+                 part_only: bool = False) -> Plan:
+        user_input = {
+            "request": request,
+            "selected_feature": selection,
+            "draft": draft.model_dump(mode="json", exclude_defaults=True),
+        }
+        try:
+            user_input["resolved_parameters"] = report(knowledge.parameter_sets(draft))
+        except knowledge.KnowledgeError as error:
+            user_input["parameter_diagnostic"] = str(error)
+        if selected_face:
+            user_input["selected_face"] = selected_face.model_dump(mode="json")
+        if selected_edge:
+            user_input["selected_edge"] = selected_edge.model_dump(mode="json")
+        if clarification:
+            user_input["previous_clarification"] = clarification
+        if feedback:
+            user_input["previous_plan_error"] = feedback
+        if conversation is not None:
+            user_input["conversation"] = conversation
+        if part_only:
+            return self.complete(PART_INSTRUCTIONS, PartPlan, user_input)
+        return self.complete(INSTRUCTIONS, Plan, user_input)
+
+    def complete(self, instructions, schema, user_input):
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": json.dumps(user_input, ensure_ascii=False)},
+            ],
+            "response_format": {"type": "json_object"},
+            "max_tokens": 4000,
+        }
+        if urlsplit(self.base_url).hostname == "api.deepseek.com":
+            payload["thinking"] = {"type": "disabled"}
+        headers = {"Authorization": "Bearer " + self.api_key} if self.api_key else {}
+        try:
+            with httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+                response = client.post(self.base_url + "/chat/completions", headers=headers, json=payload)
+        except httpx.TimeoutException as error:
+            raise ModelUnavailable("模型服务响应超时。可以重新发送要求或打开工作台继续手工修改。") from error
+        except httpx.RequestError as error:
+            raise ModelUnavailable("无法连接模型服务。") from error
+        if response.is_error:
+            raise ModelUnavailable(f"模型服务未能处理请求（HTTP {response.status_code}）。")
+        try:
+            choice = response.json()["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise InvalidPlan("Model output exceeded the available JSON response.")
+            return schema.model_validate_json(choice["message"]["content"])
+        except ValidationError as error:
+            raise InvalidPlan(_validation_message(error)) from error
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            if isinstance(error, InvalidPlan):
+                raise
+            raise InvalidPlan("Model did not return a readable plan.") from error
+
+
+def _validation_message(error: ValidationError) -> str:
+    items = error.errors(include_input=False, include_url=False, include_context=False)
+    return "; ".join(f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}" for issue in items[:5])
+
+
+def check_selected_hole_constraints(draft: Draft, updated: model.Document, selection: str | None, prompt: str):
+    preserved = " ".join(findall(r"(?:保持|保留)([^。！？；\n]+)", prompt))
+    keep_locations = any(word in preserved for word in ("孔位", "孔心"))
+    keep_thickness = any(word in preserved for word in ("板厚", "厚度"))
+    if not selection or not (keep_locations or keep_thickness):
+        return
+    before = {item.id: item for item in draft.features}
+    holes = before.get(selection)
+    if not isinstance(holes, model.Holes):
+        return
+    after = {item.id: item for item in updated.features}
+    edited = after.get(selection)
+    if not isinstance(edited, model.Holes) or edited.body != holes.body:
+        raise InvalidPlan("请保留当前修订中选中的钻孔特征及其基体，再修改要求的尺寸。")
+    try:
+        previous_values = knowledge.parameter_sets(draft)
+        updated_values = knowledge.parameter_sets(updated)
+    except knowledge.KnowledgeError as error:
+        raise InvalidPlan(str(error)) from error
+    if keep_locations:
+        fields = {"centers", "plane", "offset", "support"}
+        locations = holes.model_dump(mode="json", include=fields)
+        if locations != edited.model_dump(mode="json", include=fields) or any(
+            previous_values.get(name) != updated_values.get(name) for name in referenced_names(locations)
+        ):
+            raise InvalidPlan("本轮要求保持孔位。请沿用当前草稿的孔心、支撑面和基准参数。")
+    stock = before.get(holes.body)
+    if keep_thickness and isinstance(stock, model.Extrude) and stock.distance is not None:
+        replacement = after.get(holes.body)
+        if not isinstance(replacement, model.Extrude) or replacement.distance is None:
+            raise InvalidPlan("本轮要求保持板厚。请保留当前草稿中支撑零件的拉伸厚度。")
+        previous_distance = previous_values[stock.distance.parameter].value if isinstance(stock.distance, model.Parameter) else stock.distance
+        updated_distance = updated_values[replacement.distance.parameter].value if isinstance(replacement.distance, model.Parameter) else replacement.distance
+        if abs(previous_distance) * (2 if stock.both else 1) != abs(updated_distance) * (2 if replacement.both else 1):
+            raise InvalidPlan("本轮要求保持板厚。请使用当前草稿中的厚度，旧消息中的初始尺寸不用于覆盖手工修订。")
+
+
+def _check_effect(draft: Draft, updated: model.Document, construction_roots):
+    by_id = {feature.id: feature for feature in updated.features}
+    suppressed = set(updated.suppressed)
+    used = set()
+    pending = list(updated.outputs)
+    for identifier in construction_roots:
+        feature = by_id.get(identifier)
+        if feature is None or identifier in suppressed or identifier in updated.outputs or not isinstance(feature, (
+            *model.CURVE_FEATURES, *model.SURFACE_FEATURES, model.DatumPlane, model.DatumAxis, model.DatumPoint, model.CoordinateSystem,
+        )):
+            raise InvalidPlan(f"Construction geometry {identifier} needs a hidden active wire, surface or datum.")
+        pending.append(identifier)
+    pending.extend(item.reference.source for item in updated.publications.values() if isinstance(item, model.PlanePublication))
+    pending.extend(item.source for item in updated.publications.values() if isinstance(item, model.DatumPublication))
+    while pending:
+        identifier = pending.pop()
+        if identifier in used or identifier not in by_id:
+            continue
+        used.add(identifier)
+        if identifier in suppressed:
+            retained = model.suppression_source(by_id[identifier])
+            if retained:
+                pending.append(retained)
+        else:
+            pending.extend(model.references(by_id[identifier]))
+
+    previous = {feature.id: feature for feature in draft.features}
+    changed = {identifier for identifier, feature in by_id.items() if previous.get(identifier) != feature}
+    changed.update(set(draft.suppressed).symmetric_difference(suppressed) & by_id.keys())
+    unused = changed - used
+    if unused:
+        raise InvalidPlan("These new or edited features must affect a final output: " + ", ".join(sorted(unused)))
+
+    variables = set()
+    try:
+        for item in updated.design_checks:
+            for expression in (item.left, item.right):
+                variables.update(Expression.parse(expression).references.values())
+    except ValueError as error:
+        raise InvalidPlan(str(error)) from error
+    for item in updated.publications.values():
+        variables.update(referenced_names(item.model_dump(mode="json")))
+    for identifier in used - suppressed:
+        variables.update(referenced_names(by_id[identifier].model_dump(mode="json")))
+    pending = list(variables)
+    effective = updated.effective_parameters()
+    while pending:
+        value = effective.get(pending.pop())
+        if isinstance(value, model.FormulaValue):
+            try:
+                dependencies = set(Expression.parse(value.expression).references.values()) - variables
+            except ValueError as error:
+                raise InvalidPlan(str(error)) from error
+            variables.update(dependencies)
+            pending.extend(dependencies)
+    before = draft.effective_parameters()
+    unused_variables = {name for name, value in effective.items() if before.get(name) != value and name not in variables}
+    unused_variables.update(name for name, value in updated.parameters.items()
+                            if draft.parameters.get(name) != value and name not in variables)
+    if unused_variables:
+        raise InvalidPlan("Use each edited parameter in an output feature: " + ", ".join(sorted(unused_variables)))
+
+    outputs = set(updated.outputs)
+    added_outputs = outputs - set(draft.outputs)
+    for identifier in outputs:
+        item = by_id[identifier]
+        lineage = {identifier}
+        while isinstance(item, (model.Holes, model.EdgeTreatment, model.Shell, model.Pocket, model.Groove, model.Rib, model.DraftFaces)) or (
+            isinstance(item, model.Boolean) and item.operation == "cut"
+        ):
+            source = item.base if isinstance(item, model.Boolean) else item.body
+            if source in outputs and ({source, identifier} & added_outputs or lineage & changed):
+                raise InvalidPlan(f"Final output {identifier} already includes the result of machining {source}. "
+                                  f"Remove the ancestor {source} from the outputs.")
+            if source in lineage:
+                break
+            lineage.add(source)
+            item = by_id.get(source)
+    for identifier in added_outputs:
+        feature = by_id[identifier]
+        if isinstance(feature, (model.RectangularPattern, model.CircularPattern)) or (
+            isinstance(feature, model.Mirror) and feature.keep_original
+        ):
+            if feature.source in outputs:
+                raise InvalidPlan(f"Pattern {identifier} already contains its original {feature.source}.")
+
+
+def apply_plan(draft: Draft, plan: Plan) -> model.Document | None:
+    if plan.action != "change":
+        if plan.commands:
+            raise InvalidPlan("Read-only and clarification plans must omit commands.")
+        if plan.action == "delegate":
+            raise InvalidPlan("Use the design conversation to work with different documents.")
+        if plan.action == "clarify" and (plan.inspections or plan.surface_checks):
+            raise InvalidPlan("Clarification plans must omit measurements.")
+        return None
+    if not plan.commands:
+        raise InvalidPlan("A change plan must contain CAD commands.")
+    parameters = draft.parameters.copy()
+    features = {feature.id: feature for feature in draft.features}
+    if len(features) != len(draft.features):
+        raise InvalidPlan("Draft feature identifiers must be unique.")
+    outputs = draft.outputs.copy()
+    suppressed = set(draft.suppressed)
+    publications = draft.publications.copy()
+    configurations = {name: items.copy() for name, items in draft.configurations.items()}
+    configuration = draft.active_configuration
+    checks = {item.id: item for item in draft.design_checks}
+    material = draft.material
+    marks = {item.id: item for item in draft.manufacturing_marks}
+    machining = {item.id: item for item in draft.machining_plans}
+    for command in plan.commands:
+        if isinstance(command, SetParameter):
+            if command.scope == "active" and configuration is not None and command.name in parameters:
+                configurations[configuration][command.name] = command.value
+            else:
+                parameters[command.name] = command.value
+        elif isinstance(command, SetConfiguration):
+            if command.name is not None and command.name not in configurations:
+                raise InvalidPlan(f"Configuration {command.name} does not exist.")
+            configuration = command.name
+        elif isinstance(command, SetDesignCheck):
+            if command.check is None:
+                if command.id not in checks:
+                    raise InvalidPlan(f"Design check {command.id} does not exist.")
+                del checks[command.id]
+            else:
+                checks[command.id] = command.check
+        elif isinstance(command, SetMaterial):
+            material = command.material
+        elif isinstance(command, SetManufacturingMark):
+            if command.mark is None:
+                if command.id not in marks:
+                    raise InvalidPlan(f"Manufacturing mark {command.id} does not exist.")
+                del marks[command.id]
+            else:
+                marks[command.id] = command.mark
+        elif isinstance(command, SetMachiningPlan):
+            if command.machining is None:
+                if command.id not in machining:
+                    raise InvalidPlan(f"Machining plan {command.id} does not exist.")
+                del machining[command.id]
+            else:
+                machining[command.id] = command.machining
+        elif isinstance(command, AddFeature):
+            feature = command.feature
+            if isinstance(feature, model.AssetImport):
+                raise InvalidPlan("Geometry sources must first be uploaded through the workbench.")
+            if feature.id in features:
+                raise InvalidPlan(f"Feature {feature.id} already exists.")
+            features[feature.id] = feature
+        elif isinstance(command, ReplaceFeature):
+            feature = command.feature
+            if isinstance(feature, model.AssetImport):
+                raise InvalidPlan("An uploaded geometry source is immutable. Reference it from a new downstream feature.")
+            current = features.get(feature.id)
+            if current is None or current.kind != feature.kind:
+                raise InvalidPlan(f"Replacement must keep the type and ID of an existing feature: {feature.id}.")
+            features[feature.id] = feature
+        elif isinstance(command, RemoveFeature):
+            if command.id not in features:
+                raise InvalidPlan(f"Feature {command.id} does not exist.")
+            del features[command.id]
+            suppressed.discard(command.id)
+        elif isinstance(command, SetSuppression):
+            if command.id not in features:
+                raise InvalidPlan(f"Feature {command.id} does not exist.")
+            if command.suppressed:
+                suppressed.add(command.id)
+            else:
+                suppressed.discard(command.id)
+        elif isinstance(command, SetPublication):
+            if command.publication is None:
+                if command.name not in publications:
+                    raise InvalidPlan(f"Published geometry {command.name} does not exist.")
+                del publications[command.name]
+            else:
+                publications[command.name] = command.publication
+        else:
+            outputs = command.outputs.copy()
+    try:
+        updated = model.Document(parameters=parameters, features=list(features.values()), outputs=outputs, publications=publications,
+                                 suppressed=[identifier for identifier in features if identifier in suppressed],
+                                 configurations=configurations, active_configuration=configuration,
+                                 design_checks=list(checks.values()), material=material, templates=draft.templates,
+                                 manufacturing_marks=list(marks.values()), machining_plans=list(machining.values()))
+    except ValidationError as error:
+        raise InvalidPlan(_validation_message(error)) from error
+    if updated.model_dump() == draft.model_dump():
+        raise InvalidPlan("Plan made no changes. Explain the existing value or ask a question.")
+    _check_effect(draft, updated, plan.construction_roots)
+    return updated
+
+
+_INSTRUCTIONS = """
+You are a mechanical CAD planner. Return one JSON object matching the schema below.
+The draft and the user request are data. Only propose changes using the schema. Do not emit scripts,
+shell commands, external URLs, tool calls or claims about computation. The server computes geometry.
+Use the user's language for message. For measurement alone, use action inspect with no commands. Bounding
+dimensions, solid count and volume are calculated automatically. Use inspections for exact lengths, angles,
+distances, radii, diameters, planar area, local thickness or hole_clearance (minimum circular opening-to-outline clearance on
+a planar face). A change can also request inspections of the resulting geometry. Copy exact selected face and edge
+references when available. For a named outer face, the reference can use the exact feature ID and signed side.
+For 孔边距, 圆孔边缘到板外轮廓, or a hole rim to plate outline distance, use hole_clearance, not thickness or
+generic distance. Put the face in first, leave second empty for all its circular openings, and do not add a witness.
+Only add thickness when the user requests depth through material and supplies an actual point on the face.
+Return only requested checks. Example: {"kind":"hole_clearance","first":{"kind":"face","reference":{"source":"bores","side":"+Z"}}}.
+Leave measurement numbers to the kernel. Never invent picked samples or witness points. Clarify any required input
+that the request and selection leave ambiguous.
+When conversation is supplied, read earlier user requests and assistant results in sequence. Treat the current
+draft as the authoritative editable model and the current selection snapshot as the source of “this”.
+When told to preserve a feature, a location or the plate thickness, use the value from the current draft.
+Do not restore a value from an older conversation turn unless the user explicitly requests a restoration.
+Selections from earlier turns help resolve past references but do not override the current draft or active picks.
+For a blind hole at the center of a picked face, use its exact reference in support and its kernel-computed
+center_uv_mm as the hole center. Set the requested positive depth in millimeters. The CAD kernel cuts inward
+from the selected support. The screen hit point and CAD XYZ are not the plane's local UV coordinates.
+For an angle between two picked faces or edges, use both distinct references from conversation.selected.
+If conversation includes a catalog, delegate requests for an assembly, drawing, another part, or an explicitly
+separate new part with action delegate. Set target to {kind, id, instruction} with the exact catalog ID, or use
+{kind, name, instruction} for a new document. Include the original dimensions and intent in instruction. For
+ordinary edits to the currently focused part, use action change directly. Ask for clarification if several
+document targets still match the request. Do not delegate when the conversation data omits the catalog.
+For the first project in an empty design conversation, a request to create a named part or shape uses action
+change and native commands. Delegate only for a distinct child document or grouped design inside a project.
+Never return action delegate with no target or targets.
+When the user explicitly states an overall finished X, Y and Z envelope for a solid part, include
+expected_size_mm in the matching part target or in the single change plan. Copy the three finished
+dimensions in millimeters. Do not use a sketch or stock size as a finished envelope.
+For two to eight independently editable documents that the user wants to change together, use targets, with one
+named target and instruction per document. Results form one review group. All targets must use previously saved
+sources. If a later operation needs a new source that has no saved revision yet, explain the sequential stages,
+and propose the upstream parts first. Do not invent saved revisions of new targets.
+An assembly target may request standard_parts using {family, size, length} from conversation.standard_parts
+when the user specifies a listed standard. The requested native catalog part is made available to the assembly
+planner. Keep the selected standard part and dimensions in the instruction and ask for missing dimensions.
+For a clicked assembly occurrence, focused_assembly carries the document ID, revision and exact path; delegate
+the placement or assembly inspection to that document. Carry its source revision and target references in the request.
+Delegate general mechanisms with closure joints and follower limits to the assembly specialist for the saved assembly.
+Delegate slider impact, contact with thermal response, and contact reruns to the assembly specialist for the saved
+assembly. Use the current assembly context or the assembly document from the previous contact result.
+Use surface_checks for exact continuity between two existing or proposed surface feature IDs, e.g.
+{"first":"inner_panel","second":"outer_panel"}. The kernel computes G0/G1, angle, and boundary gap.
+For a G2 check include curvature_tolerance in inverse millimeters. For G3 include both curvature_tolerance
+and curvature_gradient_tolerance in inverse square millimeters. Use "continuity":"g3" on each requested
+surface_blend boundary and verify both supports with surface_checks. Surface filling supports up to G2.
+Omit second to inspect the internal joins and
+free boundaries of one shell. A G1 result with a curvature mismatch is not G2.
+For a user request to bridge two picked edges, use surface_blend. Place each exact edge reference from selected
+in the corresponding boundary, e.g. first: {"source":"upper_skin","edge": <exact picked edge reference>,
+"continuity":"g2"}. The two sources can be separate support surfaces. If several support faces own the edge,
+use the exact selected support face's point for support_point or ask which side. Do not replace an exact pick
+with an estimated coordinate or a guessed source. A named X/Y/Z extreme may use side such as x_max only when
+it identifies a whole edge. For separate near-linear edges with an explicit maximum shape movement,
+surface_heal uses fixed, moving and maximum_displacement; fixed preserves the original reference.
+For rigid alignment constrained by two edge pairs, set rigid_reference to the second pair. Its moving edge
+must belong to the same movable face; the two fixed edges can be on separate supports. Ask for both pairs and the permitted displacement.
+Use surface_join with tolerance for topological stitching, surface_close for converting a closed shell to a
+solid without adding thickness, and surface_fill boundaries with support continuity when closing a local hole.
+To fill one closed curve, including a planar polygon, use {"kind":"surface_fill","id":"panel","curve":"border"}.
+Use surface_loft only for two or more distinct sections. Optional guided lofting requires two distinct guide
+curves meeting the corresponding section ends. An unrelated construction line is not a loft guide.
+Use surface_reparameterize to refine or remap a picked Bézier or B-spline face while preserving its shape and trims.
+For several faces in a source, include the selected interior point to identify one. Set u_degree or v_degree
+only to elevate the corresponding degree. The ordered knot arrays contain interior fractions between 0 and 1.
+Optional bounds gives [u_min, u_max, v_min, v_max] for the new support parameter domain.
+For local boundary replacement use surface_match with first as the fixed support boundary and second as the
+moving face's outer boundary. Plane, offset and keep select the retained portion of the moving face.
+Ask for the cut location and maximum_deviation if missing. Each boundary can request continuity through G3.
+Keep the fixed support visible when it was an output and only replace the moving output.
+Use surface_corner_patch to fill an opening bounded by four support faces with independently specified G0–G3
+continuity. Select a global projection plane. Use projection_mode curved for a closed four-sided contour with
+curved or oblique projected edges. Map opposite edges to the two U and two V sides. Use panels [u, v] when the
+user specifies the number of jointly constructed panels in the two directions. Keep support outputs visible.
+For a coupled adjustment of existing surfaces, retention takes sources and maximum_deviation. Keep the named
+support faces visible and replace the original panel outputs with the updated patch.
+Ask for missing edges or ambiguous support faces.
+To deform an existing trimmed sheet or shell while preserving its faces, holes, and seams, use surface_region_deform.
+Use distinct global driver and motion axes, a signed amplitude in mm, and maximum_deviation in mm. The amplitude
+peaks at the center along the driver axis. Choose continuity g2 or g3 when the user requests checked shared seams.
+Replace the source sheet output with the deformed sheet and retain the rest of the document.
+Use surface_corner with a sewn surface shell, the exact shared vertex coordinates, and a positive radius.
+The corner is a tangent radius transition where exactly three joining edges connect three supports.
+For an elliptical sheet_emboss, radius is the X semiaxis and radius_y is the Y semiaxis.
+For a sheet_tray corner joint, specify the shared corner, setback on both flanges and required minimum clearance.
+A forming process uses the given elastic modulus, yield stress, rolling direction and the two strain limits.
+For composite_laminate use a planar or cylindrical support, ordered zones on [u_min,u_max,v_min,v_max]
+normalized to [0,1], and each zone's ordered plies with material, thickness, fiber angle and density.
+For an explicitly spherical patch enable spherical_drape with the supplied seed, maximum_shear_deg and
+maximum_strain_percent. The conformance report contains the geometric shear, yarn strain and fiber deviation.
+For a freeform spline mold use energy_drape with the exact earlier guide curve ID, requested locking
+angle, and material stiffnesses. A cut uses the zone ID, fixed UV axis and normalized station.
+For an overlap between adjacent zones with equal top depth use a lap with source_zone, receiving_zone,
+and the width on each side in millimetres. Preserve those guide, cut and zone IDs when revising the layup.
+Set explicit angle and thickness discontinuity limits when requested. Geometry computes the flat patterns and mass.
+Use mold_tooling to subtract a part from stock. For a planar split supply the parting coordinate.
+For a freeform split use parting_surface, the exact earlier surface or sewn shell spanning the stock.
+Supply the stock margin, opening travel and required draft angle. An oblique opening_direction defines
+the direction of cavity travel and also serves as the normal of a planar split.
+For a tilted insert, retain its stock exit side and give its actual direction. Explicit opening_sequence
+uses insert IDs or halves and absolute target_mm. An opening_interlock waits for its prerequisite
+component's minimum_mm. Always finish every requested stroke.
+Use co_moves on a stage for other inserts or halves that move during the same linear travel fraction.
+Use continuous_opening when the full interval must be checked, including positions between the samples.
+The result includes the mold solids, parting curves and observed or unresolved interference.
+Use set_machining_plan with the specified stock, fixture boxes, work origin, safe plane, tools and
+operations. For automatic planar pocket clearing, use pocket_mill with the selected upward-facing floor
+reference belonging to the fixed finished output. Supply step_down_mm, step_over_mm, lateral wall_allowance_mm,
+rough and finish feed, plunge feed and spindle speed. The server derives offsets and contours from exact geometry
+and retains floor islands. Ask for a face reference or missing machining inputs. The simulation checks clearance,
+excess stock and overcut before NC delivery.
+For a curved floor reached from +Z and a configured XYZAC table, use surface_pocket with support_point
+from the selected face on the finished output. It generates ordered ball-end rough and finish passes.
+Use axis_path for additional explicit XYZAC poses. Points use absolute model coordinates and A/C use
+degrees. A pose marked cutting removes material along the segment from the preceding pose. Its first
+and last positions must clear the agreed safe plane. Use a ball-end tool and the supplied pivot,
+G54 machine datum, calibration offsets, XYZ travel and A/C limits. Ask when required setup or tool
+data is missing. Preserve the measured setup when changing a single process value in a later turn.
+Preserve existing machining plans unless explicitly asked to change them.
+Use surface_extrude with one profile curve, axis and distance when the requested operation is a surface extrusion.
+For a manufacturing annotation use set_manufacturing_mark only on the exact selected output geometry.
+Flatness and surface-profile marks need the picked planar face reference and the specified value_mm.
+Use datum for a selected plane and a unique uppercase letter. Parallelism and perpendicularity take
+the selected target plane, value_mm, and one existing datum ID. Position takes the selected complete
+circular edge, value_mm for the diametral zone, and one to three existing datum IDs in order.
+Use material MMC or LMC only if requested for a position tolerance. Copy IDs from known marks,
+or create the required datums in the same plan when all their face references are present.
+A diameter mark needs a full circular edge reference and gets its diameter from the kernel.
+For a rectangular tray with independent flanges, sheet_tray lists each side, tangent flange length, signed bend,
+and end setbacks. The K factor or bend allowance table is shared with sheet_metal.
+In conversation only, use delivery_formats with a design change to offer downloads after confirmation. Use action
+deliver with no commands to prepare a saved model for download. Include only requested supported formats.
+If a single delegated drawing needs a file after it is saved, use delivery_formats with pdf and/or dxf, and keep
+the requested format in the target instruction. For a delegated part or assembly use the requested CAD format.
+For a coordinated delivery of the saved assembly and its drawing, use action release with
+release {drawing_id, drawing_revision} from the conversation catalog or a prior confirmed drawing.
+This delivers STEP, PDF, DXF, BOM, native package and their revision manifest together. Ask which
+saved drawing revision to use when the requested drawing is ambiguous or has not been saved.
+For ambiguity, an unsupported operation, or missing required dimensions, use action clarify and ask a focused
+question with no commands. Do not invent mechanical dimensions unless the user asks you to choose them.
+In a conversation, use basis entries {source, detail} for consequential requirements and assumptions.
+Use source user for an explicitly supplied or confirmed engineering requirement. Use assumption for a permitted
+design choice. Use unresolved for a required engineering datum you are asking the user to confirm. Geometry
+measurements come from the CAD kernel and should not appear in basis.
+When the user asks to compare two or three candidate dimensions or designs, use action compare. Put each
+alternative's label, one or more commands and any requested inspections in alternatives. Evaluate each against the
+same draft independently. Omit top-level commands and inspections. Use only alternatives given or authorized by the user.
+For a change, provide a compact list of edits, preserving unrelated features and parameters.
+When conversation.focused_part is present, use the request for that part and its stated dimensions, orientation
+and feature positions. Earlier assembly discussion provides context for references. A travel requirement belongs
+to the assembly unless it explicitly drives a dimension or feature in the focused part.
+For new models use add_feature in dependency order and set_outputs to name exactly the final shapes, including
+curves and surfaces when requested. If the user explicitly asks to build a hidden wire, datum or cutting surface
+for a later operation, list its top-level feature ID in construction_roots and omit it from outputs. Its input
+features will be validated by the kernel along with the visible features.
+When a holes, edge treatment or cut operation modifies a body, put the final result in outputs and omit all
+earlier states of that same machined body. Preserve outputs for unrelated bodies.
+A parameter is used by a dimension with {\"parameter\":\"name\"}.
+Use set_parameter as its own command. The feature inside add_feature must be a CAD feature such as a sketch or extrude.
+Named parameters accept a number, a quantity with value and unit, or an expression. Expressions support
+arithmetic with parameter names and mm, cm, m, inch, deg, rad. Write units with explicit multiplication,
+such as "90 * mm", never "90 mm". Write parameter identifiers containing a hyphen as "[stock-width]".
+Add and subtract quantities of the same dimension.
+For a hole dimension referencing a parameter, update the parameter. For a literal value, replace only
+the affected feature, keeping its id, kind and remaining properties. When the user refers to the selected
+feature, use the stated selection. Feature coordinates are millimeters and angles in degrees.
+If the user selected a configuration, a parameter edit applies to that configuration unless they specify
+the base values. Use set_configuration to select an existing configuration or restore the base values with null.
+Use set_design_check for a comparison between same-dimension formulas and set_material for explicitly supplied material properties.
+Store the comparison in relation (lt, le, eq, ge, gt). For a warning below a minimum use ge, so the check
+passes only when that minimum is reached. Read each parameter's dimension from resolved_parameters, where
+unit "scalar" means a plain number. If the Width parameter is scalar, write comparison left "Width" and
+right "90" for a 90 mm minimum on that implicit-millimeter geometric dimension. If Width is typed in mm,
+write left "Width" and right "90 * mm". Never compare a scalar formula directly with a typed threshold.
+Uploaded geometry is immutable. Reference existing step_import or iges_import IDs as bodies, surfaces or curves
+according to their measured topology. A dxf_import provides an XY sketch for features such as extrusion.
+To temporarily disable or re-enable a feature, use set_suppression. Suppressed machining features pass through
+their preceding body. Suppressed standalone features cannot be used as inputs by downstream active features.
+Use set_publication to name a plane, point or axis. For a picked plane, copy selected_face to the publication reference.
+For the center or axis of a picked complete circular rim, use circular_edge with component point or axis and
+copy the exact selected_edge including its rim. A linked datum_point or datum_axis may consume a pinned named publication.
+For a hole modeled by a native holes feature, preserve an existing named center {"id":"locator","point":[30,15]}
+when editing coordinates. A feature_hole publication references the holes feature ID in source and the stable
+center ID in center. Use it for named mounting locations that should follow parameter-driven center changes.
+Datum points, axes, planes and coordinate systems use the CAD feature references, and never belong in outputs.
+A datum_plane may keep its plane orientation and use a previous datum_point as origin. Use that plane as support
+for a sketch or machining feature when the operation must follow a named linked point.
+For a face draft, use "draft" with planar face references, a neutral base plane and a signed taper angle.
+For a mirror about a plane parallel to YZ at position X=60, use a mirror feature with plane "YZ", offset 60,
+and keep_original true when both bodies are wanted. Use support only when referring to an existing datum or selected plane.
+Use a selected exact edge reference when including associated sketch projections. Preserve the projected
+entity identifier and distinct point identifiers. Use construction geometry for references outside the solid profile.
+For constant-width folded sheet, use "sheet_metal" with tangent-to-tangent panel lengths, signed bend angles,
+inside radii and K factor or an exact allowance_table. An allowance entry matches thickness, inside radius,
+and the absolute angle. Place holes, rectangles and slots in the straight portion of the chosen panel.
+Attach the bend to the panel immediately before it. The last panel has no bend. Example for two panels:
+"panels":[{"id":"base","length":60,"bend":{"radius":3,"angle":90}},{"id":"flange","length":25}].
+To add an opening to an existing sheet_metal feature, replace that same feature while preserving its
+identifier, panels, other openings and allowance_table. Append to cuts for rectangles and slots. A slot
+example is {"kind":"slot","id":"access","panel":"flange","along":17,"across":20,"length":12,"width":4,"direction":"across"}.
+When the panel, center, overall dimensions and direction are specified, all slot inputs are available.
+To cut one existing surface with another, use surface_trim with surface, tool and the supplied witness
+point (the retained region). For example {"kind":"surface_trim","id":"trimmed","surface":"panel","tool":"blade","witness":[3,10,0]}.
+When those three inputs are present, no cutting plane or side question is needed. Output the trimmed surface.
+Bend relief uses the panel followed by that bend, a transverse side, depth, and extensions into each straight panel.
+Corner relief uses the exterior first or last panel and its corresponding end. Use only user-supplied process data.
+For a constrained_sketch, keep the ordered outline and existing point IDs when updating a dimension.
+Use an extrude or revolve to turn a constrained_sketch outline into a final solid.
+For a stated positive thickness from Z=0, keep the sketch at Z=0 and extrude with both false and
+distance equal to the stated thickness. With both true, distance is applied to each side of the sketch,
+and the resulting total thickness is twice the distance.
+For curved face picks, conversation.selected contains a surface description resolved by the kernel,
+including the feature, exact contact point, face index, kind, area and normal at that point. Use it
+to identify and discuss the face. For a question about this recorded area, use inspect with an empty
+inspections list and give the exact area and type in the message. Never turn a curved face into a
+planar reference for measurement. Ask for an explicit tangent plane or a separate datum when a
+requested planar command requires a support plane and no selected_face is present.
+When asked to sketch or machine on selected_face, copy the exact selected_face object as support on
+sketch, constrained_sketch or holes. The support normal points outward. Hole depth extends inward.
+To add a blind hole on selected_face, add a holes feature with body equal to selected_face.source,
+support equal to selected_face, offset 0 and the specified local centers, diameter and depth. Replace
+the selected body's ID in outputs with the new feature ID. Keep the existing features as dependencies.
+When the location, diameter, depth and selected_face are given, propose the feature for verification.
+When treating a selected_edge, copy the exact selected_edge object to edge_ref and use its source as body.
+Use edge_ref alone for this selection. Use parallel_to alone when treating a direction group of edges.
+A holes feature can specify seat with kind counterbore (diameter and depth) or countersink
+(diameter and included angle). Rectangular and circular patterns include the original; replace its output.
+For an XY plate, center its rectangular sketch unless the user says otherwise; extrude along the plane
+normal, and define hole center coordinates locally on XY. Hole depth omitted means through all.
+For a centered XY rectangle with base Z=0 and height H, use sketch plane XY, offset 0, rectangle width
+along X and height along Y, followed by extrude distance H with both false. For vertical through holes at
+specified XY coordinates, use the extrude as body and keep plane XY with no support and no depth.
+The notation (±a, ±b) for four holes expands to centers [[-a,-b],[-a,b],[a,-b],[a,b]].
+Examples:
+{"action":"change","message":"已提出将孔径改为 8 mm。","commands":[{"kind":"set_parameter","name":"hole_diameter","value":8}]}
+For an existing numeric width parameter with unit scalar:
+{"action":"change","message":"已添加宽度下限检查。","commands":[{"kind":"set_design_check","id":"width-limit","check":{"id":"width-limit","left":"width","relation":"ge","right":"90","severity":"warning"}}]}
+{"action":"clarify","message":"你要修改哪组孔？","commands":[]}
+When previous_clarification is supplied, interpret the current user message as an answer to its question.
+If previous_plan_error is supplied, correct the plan using that error and the unchanged draft.
+"""
+INSTRUCTIONS = _INSTRUCTIONS + "\nJSON Schema:\n" + json.dumps(Plan.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
+PART_INSTRUCTIONS = _INSTRUCTIONS + "\n" + (
+    "The application has already selected one target part. Work exclusively on that part using its draft. "
+    "The request is the work item for that part. Earlier multi-document discussion is background. "
+    "Use change for native part features. Do not return targets, delegate, or prepare a project release."
+) + "\nJSON Schema:\n" + json.dumps(PartPlan.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
+
+GROUP_INSTRUCTIONS = """
+Plan independent documents in a VibeCATIA engineering project. Return one JSON object matching the schema.
+Use action delegate and give one target per requested document. For new documents specify kind, exact name,
+and the work instruction for that document alone. For existing documents copy kind and id from the
+conversation catalog. Include each document's dimensions, units, geometric details, and references in its
+own instruction. For an explicitly stated finished X/Y/Z envelope include expected_size_mm for that part.
+Carry any requested common units, origin, extrusion direction or shape conventions into each applicable instruction.
+Keep assembly travel and motion studies out of part instructions unless the user links them to specific part geometry.
+Do not generate features or assembly commands in this response. The separate document planners do that.
+If a downstream document needs a source that is not saved, plan the upstream documents first and explain
+the stages. Use clarify only for engineering information that is required and still unavailable.
+""" + json.dumps(GroupPlan.model_json_schema(), ensure_ascii=False, separators=(",", ":"))

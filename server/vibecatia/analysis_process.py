@@ -1,0 +1,26 @@
+"""Isolated entry point for one static solve."""
+
+import json
+import sys
+from pathlib import Path
+
+from .analysis_model import StaticAnalysis
+from .artifacts import source_paths
+from .model import Document
+
+
+def main():
+    from .static_analysis import evaluate
+
+    source, destination = map(Path, sys.argv[1:])
+    request = json.loads(source.read_bytes())
+    document = Document.model_validate(request["document"])
+    spec = StaticAnalysis.model_validate(request["analysis"]["analysis"])
+    result = evaluate(spec, document, source_paths(source.parent, document.assets()), temporary_root=source.parent)
+    result["input"] = request["analysis"]
+    destination.write_text(json.dumps(result, allow_nan=False, separators=(",", ":")), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

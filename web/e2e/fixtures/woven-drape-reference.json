@@ -1,0 +1,14 @@
+{
+  "locked": [
+    { "fiber_deg": 0.463281087, "slip_mm": 0.019979289, "wrinkle_mm": 0.021096216 },
+    { "fiber_deg": 0.541645144, "slip_mm": 0.018839014, "wrinkle_mm": 0.024481129 },
+    { "fiber_deg": 0.714567394, "slip_mm": 0.042498089, "wrinkle_mm": 0.038421697 },
+    { "fiber_deg": 0.264715889, "slip_mm": 0.005586633, "wrinkle_mm": 0.016782632 }
+  ],
+  "released": [
+    { "fiber_deg": 0.463347257, "slip_mm": 0.019976228, "wrinkle_mm": 0 },
+    { "fiber_deg": 0.541670626, "slip_mm": 0.018838165, "wrinkle_mm": 0 },
+    { "fiber_deg": 0.714581082, "slip_mm": 0.042482419, "wrinkle_mm": 0 },
+    { "fiber_deg": 0.264705796, "slip_mm": 0.005587310, "wrinkle_mm": 0 }
+  ]
+}

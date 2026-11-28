@@ -1,0 +1,29 @@
+# VibeCATIA 文档目录
+
+从 [产品与技术设计](product-design.md) 了解首版范围和里程碑。进入具体实现时，按下表找到当前规则。文档随项目代码版本管理。
+
+| 位置 | 记录内容 | 当前入口 |
+| --- | --- | --- |
+| `docs/product-design.md` | 产品边界、模块覆盖、总体架构、质量目标和发布计划 | [产品与技术设计](product-design.md) |
+| `docs/product/` | 产品任务、功能需求、现状复核与对标 | [产品形态与功能需求](product/product-review-and-requirements.md) · [CATIA 功能对标](product/catia-benchmark.md) |
+| `docs/ux/` | 连续设计对话、工作台、选取、确认与交互验收 | [连续设计对话](ux/design-conversation.md) · [现有工作台交互](ux/workbench.md) |
+| `docs/operations/` | 构建、部署、升级、回滚和运维诊断 | [Linux 部署](operations/linux.md) · [基础设施复用](operations/infrastructure-reuse.md) |
+| `docs/decisions/` | 有长期影响的架构决策与替代关系 | [0001 Linux 优先](decisions/0001-linux-first.md) · [0002 浏览器与服务端架构](decisions/0002-browser-server.md) · [0003 复用 VibeFlow 基础设施](decisions/0003-vibeflow-infrastructure.md) · [0004 固定源修订](decisions/0004-versioned-document-sources.md) · [0005 持久化 CAD 任务](decisions/0005-persistent-cad-tasks.md) · [0007 独立 CAD 和文件交换](decisions/0007-standalone-cad-exchange.md) |
+| `docs/architecture/` | 几何运行时、文档模型、事务和模块依赖 | [文档、几何与任务运行架构](architecture/runtime.md) · [持久化设计对话](decisions/0006-durable-design-conversations.md) |
+| `docs/reference/` | 记录建模命令、项目格式、Web API 和错误码等接入契约 | [建模输入与接口](reference/model-api.md) · [装配与工程图接口](reference/project-documents.md) · [线弹性静力分析](reference/static-analysis.md) · [原生项目包](reference/project-package.md) · [设计对话接口](reference/design-conversations.md) |
+| `docs/guides/` | 将来记录可重复执行的开发流程和用户任务 | [开发环境运行](guides/development.md) |
+| `docs/quality/` | 回归样件、功能矩阵、产品端到端测试和发布验收 | [产品级 E2E 测试需求](quality/product-e2e-requirements.md) · [首发验收矩阵](quality/acceptance-matrix.md) · [实现与验收记录](quality/implementation-status.md) |
+
+## 变更如何入档
+
+1. 在实现差异中找到影响读者的行为。改了产品范围、UI 操作、命令、文件格式或部署条件，就在同一 PR 更新对应正文、示例和验收用例。
+2. 用领域规范描述当前做法。其他文档链接到规范，涉及同一指标或参数时引用同一条定义。规范随功能演进，ADR 保留当时的选择和原因。
+3. 有兼容成本、长期依赖或跨模块影响的决定写 ADR。文件名用递增编号和主题。记录状态、日期、背景、决定、备选、影响和重审条件。替换时在新旧文档中互相链接。
+4. 用可复现证据记录功能回归和几何疑难问题。保留提交版本、运行环境、脱敏样件或固定输入、步骤、预期、实测与产物位置。明确标注规划中的命令和未跑的用例。
+5. 发版说明提炼影响用户的改动、迁移步骤和已知限制，链接到对应指南或决策。每篇文档新增或搬移时更新目录并检查相对链接。
+
+## 写作约定
+
+文件名用小写短横线，正文用中文，类名、文件格式、参数名和命令保留原拼写。设计目标、候选方案、已实现行为及已验收结果用文字明确标识。时间、单位、硬件、发行版和版本号随结果记录。
+
+能写入现有规范的内容在原位置补充。一次性排查放在对应 issue 或 PR，具备复现价值的结论再同步到长期文档。

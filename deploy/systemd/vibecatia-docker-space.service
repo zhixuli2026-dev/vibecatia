@@ -1,0 +1,8 @@
+[Unit]
+Description=Check local Docker space for VibeCATIA
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vibecatia-docker-space

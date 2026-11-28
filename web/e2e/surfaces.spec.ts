@@ -1,0 +1,1288 @@
+import { expect, test, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { button, enter, newPart, requireTestDeployment, revision, save } from "./support";
+
+const label = (page: Page, title: string) => page.getByLabel(title, { exact: true });
+const option = (page: Page, title: string, value: string) => label(page, title).selectOption(value);
+const fill = (page: Page, title: string, value: number) => label(page, title).fill(String(value));
+type Point = [number, number, number];
+
+function close(actual: number, expected: number, tolerance = 1e-5) {
+  expect(Math.abs(actual - expected), `${actual} ≈ ${expected}`).toBeLessThan(tolerance);
+}
+
+async function part(page: Page, name: string) {
+  return newPart(page, name + " " + randomUUID().slice(0, 8));
+}
+
+async function apply(page: Page) {
+  await button(page, "应用曲面命令").click();
+  return (await page.locator(".selection").filter({ hasText: /^选中 · / }).innerText()).split(" · ")[1];
+}
+
+async function command(page: Page, kind: string, settings?: () => Promise<void>, retain = false) {
+  await button(page, "线框与曲面").click();
+  await option(page, "线框或曲面命令", kind);
+  await settings?.();
+  if (retain) await page.getByRole("checkbox", { name: "保留源几何可见" }).check();
+  return apply(page);
+}
+
+async function edit(page: Page, id: string, settings: () => Promise<void>) {
+  await page.locator(".feature-list button").filter({ has: page.getByText(id, { exact: true }) }).click();
+  await button(page, "编辑曲面特征").click();
+  await settings();
+  await apply(page);
+}
+
+async function curve(page: Page, points: Point[], settings: { closed?: boolean; spline?: boolean; bezier?: boolean } = {}) {
+  return command(page, "curve", async () => {
+    if (settings.spline) await option(page, "曲线类型", "spline");
+    if (settings.bezier) await option(page, "曲线类型", "bezier");
+    if (settings.closed) await page.getByRole("checkbox", { name: "闭合曲线" }).check();
+    for (let index = 0; index < points.length; index++) {
+      if (index >= 2) await button(page, "添加曲线点").click();
+      for (const [axis, value] of points[index].entries()) {
+        await fill(page, `点 ${index + 1} ${"XYZ"[axis]} mm`, value);
+      }
+    }
+  });
+}
+
+async function floor(page: Page) {
+  const border = await curve(page, [[0, 0, 0], [30, 0, 0], [30, 20, 0], [0, 20, 0]], { closed: true });
+  return command(page, "surface_fill", async () => { await option(page, "闭合边界", border); });
+}
+
+async function extrude(page: Page, curveId: string, axis: string, distance: number) {
+  return command(page, "surface_extrude", async () => {
+    await option(page, "截面曲线", curveId);
+    await option(page, "拉伸轴", axis);
+    await fill(page, "曲面拉伸距离 mm", distance);
+  });
+}
+
+async function cutter(page: Page) {
+  const blade = await curve(page, [[15, -5, -5], [15, 25, -5]]);
+  return extrude(page, blade, "Z", 10);
+}
+
+async function reopen(page: Page, id: string) {
+  await page.reload();
+  await button(page, "打开列表").click();
+  await option(page, "打开项目", id);
+  await expect(button(page, "线框与曲面")).toBeVisible();
+}
+
+async function rejectedSave(page: Page, pattern: RegExp) {
+  await button(page, "保存修订").click();
+  await expect(page.getByRole("alert").filter({ hasText: pattern })).toBeVisible({ timeout: 25_000 });
+}
+
+test("E33 creates editable spatial wires, projects, intersects and recovers from invalid projection", async ({ page }) => {
+  await enter(page);
+  let id = await part(page, "E33 四点空间样条");
+  const folded = await curve(page, [[0, 0, 0], [10, 20, 0], [10, 20, 30]]);
+  close((await save(page, id, 1)).measurements.curve_length, Math.sqrt(500) + 30);
+  const points: Point[] = [[0, 0, 0], [12, 5, 4], [24, 0, 9], [32, 4, 6]];
+  const spline = await curve(page, points, { spline: true });
+  const data = await save(page, id, 2);
+  close(data.measurements.curve_length, Math.sqrt(500) + 30 + 39.1400, 0.001);
+  expect(data.document.features.find((item: { id: string }) => item.id === spline).points).toEqual(points);
+  for (const point of points) {
+    const projection = await page.request.post(`/api/projects/${id}/revisions/2/selection/edge`, {
+      headers: { Authorization: "Bearer " + requireTestDeployment() },
+      data: { point, source: spline, tolerance: 0.01 },
+    });
+    expect(projection.ok()).toBe(true);
+    expect((await projection.json()).reference.source).toBe(spline);
+  }
+  await reopen(page, id);
+  await expect(page.locator(".feature-list").getByText(folded, { exact: true })).toBeVisible();
+  await edit(page, spline, async () => { await fill(page, "点 3 Z mm", 10); });
+  const edited = await save(page, id, 3);
+  expect(edited.measurements.curve_length).not.toBeCloseTo(data.measurements.curve_length, 2);
+
+  id = await part(page, "E33 投影和目标");
+  const panel = await floor(page);
+  const guide = await curve(page, [[5, 10, 5], [25, 10, 5]]);
+  await save(page, id, 1);
+  const projection = await command(page, "curve_projection", async () => {
+    await option(page, "源曲线", guide);
+    await option(page, "投影目标", panel);
+    await fill(page, "方向 Z", 0);
+  });
+  await rejectedSave(page, /投影.*方向|方向.*零|方向.*无效/);
+  await edit(page, projection, async () => { await fill(page, "方向 Z", -1); });
+  const projected = await save(page, id, 2);
+  close(projected.measurements.curve_length, 20);
+  expect(projected.document.features.at(-1).target).toBe(panel);
+
+  id = await part(page, "E33 交线和端部延长");
+  const base = await floor(page);
+  const wall = await cutter(page);
+  const intersection = await command(page, "surface_intersection", async () => {
+    await option(page, "第一面", base);
+    await option(page, "第二面", wall);
+  });
+  close((await save(page, id, 1)).measurements.curve_length, 20);
+  await command(page, "curve_extend", async () => {
+    await option(page, "源曲线", intersection);
+    await option(page, "延伸端", "end");
+    await fill(page, "延伸长度 mm", 5);
+  });
+  close((await save(page, id, 2)).measurements.curve_length, 25);
+});
+
+test("E34 rebuilds all four surface constructors from their upstream geometry", async ({ page }) => {
+  await enter(page);
+  let id = await part(page, "E34 拉伸");
+  let profile = await curve(page, [[0, 0, 0], [20, 0, 0]]);
+  await extrude(page, profile, "Z", 15);
+  close((await save(page, id, 1)).measurements.surface_area, 300);
+  await reopen(page, id);
+  await edit(page, profile, async () => { await fill(page, "点 2 X mm", 24); });
+  close((await save(page, id, 2)).measurements.surface_area, 360);
+  close((await revision(page.request, id, 1)).measurements.surface_area, 300);
+
+  id = await part(page, "E34 旋转");
+  profile = await curve(page, [[10, 0, 0], [10, 0, 20]]);
+  const tube = await command(page, "surface_revolve");
+  close((await save(page, id, 1)).measurements.surface_area, 400 * Math.PI);
+  await reopen(page, id);
+  await edit(page, tube, async () => { await fill(page, "旋转角 °", 180); });
+  close((await save(page, id, 2)).measurements.surface_area, 200 * Math.PI);
+  close((await revision(page.request, id, 1)).measurements.surface_area, 400 * Math.PI);
+
+  for (const kind of ["surface_loft", "surface_sweep"]) {
+    id = await part(page, "E34 " + kind);
+    profile = await curve(page, [[0, 0, 0], [20, 0, 0]]);
+    const isLoft = kind === "surface_loft";
+    const driver = await curve(page, isLoft ? [[0, 0, 15], [20, 0, 15]] : [[0, 0, 0], [0, 0, 15]]);
+    await command(page, kind, async () => {
+      if (!isLoft) {
+        await option(page, "截面曲线", profile);
+        await option(page, "路径曲线", driver);
+      }
+    });
+    close((await save(page, id, 1)).measurements.surface_area, 300);
+    await reopen(page, id);
+    await edit(page, driver, async () => {
+      if (isLoft) await fill(page, "点 1 Z mm", 18);
+      await fill(page, "点 2 Z mm", 18);
+    });
+    close((await save(page, id, 2)).measurements.surface_area, 360);
+    close((await revision(page.request, id, 1)).measurements.surface_area, 300);
+  }
+});
+
+test("E35 extends analytic and spline surfaces and preserves the last valid revision", async ({ page }) => {
+  await enter(page);
+  let id = await part(page, "E35 圆柱片边界");
+  await curve(page, [[10, 0, 0], [10, 0, 20]]);
+  await command(page, "surface_revolve");
+  const initial = await save(page, id, 1);
+  const extended = await command(page, "surface_extend");
+  await rejectedSave(page, /周期/);
+  close((await revision(page.request, id, 1)).measurements.surface_area, initial.measurements.surface_area);
+  await edit(page, extended, async () => { await option(page, "延伸边界", "v_max"); });
+  close((await save(page, id, 2)).measurements.size[2], 25);
+
+  id = await part(page, "E35 双向延伸样条覆面");
+  const samples: Point[] = [[0, 0, 0], [5, 0, 1], [15, 0, 6], [20, 0, 10]];
+  await curve(page, samples, { spline: true });
+  await curve(page, samples.map(([x, , z]) => [x, 10, z]), { spline: true });
+  await command(page, "surface_loft");
+  const base = (await save(page, id, 1)).measurements;
+  await command(page, "surface_extend", async () => {
+    await option(page, "延伸边界", "u_max");
+    await fill(page, "延伸长度 mm", 4);
+  });
+  const u = (await save(page, id, 2)).measurements;
+  expect(u.surface_area).toBeGreaterThan(base.surface_area);
+  await command(page, "surface_extend", async () => {
+    await option(page, "延伸边界", "v_min");
+    await fill(page, "延伸长度 mm", 2);
+  });
+  const v = (await save(page, id, 3)).measurements;
+  expect(v.surface_area).toBeGreaterThan(u.surface_area);
+  close((await revision(page.request, id, 1)).measurements.surface_area, base.surface_area);
+
+  id = await part(page, "E35 平面偏置");
+  await floor(page);
+  await command(page, "surface_offset");
+  const shifted = (await save(page, id, 1)).measurements;
+  close(shifted.surface_area, 600);
+  close(Math.abs(shifted.maximum[2]), 2);
+});
+
+async function download(page: Page, format: "iges" | "step", number: number) {
+  await option(page, "导出格式", format);
+  await button(page, "导出当前修订 " + format.toUpperCase()).click();
+  const job = page.getByRole("region", { name: "导出任务" }).getByRole("listitem")
+    .filter({ hasText: `修订 ${number} · ${format.toUpperCase()}` });
+  const pending = page.waitForEvent("download");
+  await job.getByRole("button", { name: "下载", exact: true }).click({ timeout: 30_000 });
+  const file = await pending;
+  return readFile((await file.path())!);
+}
+
+test("E40 corrects a rejected stitching tolerance, measures internal G2, and heals a gap without moving the reference", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E40 片体接缝");
+  const left = await extrude(page, await curve(page, [[-10, 0, 0], [0, 0, 0]]), "Y", 20);
+  const contact = await curve(page, [[0.0001, 0, 0], [10, 0, 0]]);
+  const right = await extrude(page, contact, "Y", 20);
+  await save(page, id, 1);
+  const join = await command(page, "surface_join", async () => {
+    await fill(page, "缝合容差 mm", 0.000001);
+  });
+  const rejected = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/revisions"));
+  await rejectedSave(page, /缝合容差/);
+  const detail = (await (await rejected).json()).detail;
+  expect(detail.guide_lines).toHaveLength(2);
+  close(Math.abs(detail.guide_lines[0][0][0] - detail.guide_lines[1][0][0]), 0.0001);
+  await edit(page, join, async () => { await fill(page, "缝合容差 mm", 0.001); });
+  await save(page, id, 2);
+  await button(page, "模型检查").click();
+  await page.getByText("曲面连续性", { exact: true }).click();
+  await option(page, "第一曲面", join);
+  await page.getByRole("checkbox", { name: "检查壳内接缝与开边" }).check();
+  await page.getByRole("checkbox", { name: "检查 G2 曲率" }).check();
+  const inspection = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/surface-continuity"));
+  await button(page, "测量曲面连续性").click();
+  const report = await (await inspection).json();
+  expect(report.status).toBe("g2");
+  expect(report.open_boundaries).toHaveLength(6);
+  await expect(button(page, "定位开边")).toBeVisible();
+
+  await button(page, "零件").click();
+  await command(page, "surface_heal", async () => {
+    await option(page, "固定边来源", left);
+    await option(page, "固定边定位", "x_max");
+    await option(page, "移动边来源", right);
+    await option(page, "移动边定位", "x_min");
+    await fill(page, "最大修复位移 mm", 0.01);
+  });
+  const repaired = await save(page, id, 3);
+  expect(repaired.document.features.at(-1)).toMatchObject({ kind: "surface_heal", fixed: { source: left }, moving: { source: right } });
+  expect((await revision(page.request, id, 1)).document.features.find(item => item.id === contact).points[0][0]).toBe(0.0001);
+});
+
+test("E41 bridges two boundaries picked in the viewport and proves G2 against both supports", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E41 空间过渡面");
+  const a = await extrude(page, await curve(page, [[-10, 0, 0], [0, 0, 0]]), "Y", 20);
+  const b = await extrude(page, await curve(page, [[10, 0, 3], [20, 0, 3]]), "Y", 20);
+  const base = await save(page, id, 1);
+  const bridge = await command(page, "surface_blend", async () => {
+    const view = label(page, "曲面选取三维视口");
+    await button(page, "拾取第一边").click();
+    await expect(view).toBeVisible();
+    await button(page, "俯视").click();
+    async function pick(x: number, z: number) {
+      const { width, height } = (await view.boundingBox())!;
+      const tangent = Math.tan(19 * Math.PI / 180);
+      const distance = Math.hypot(...base.measurements.size) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+      const pixels = height / (2 * tangent * (distance + 1.5 - z));
+      await view.click({ position: { x: width / 2 + (x - 5) * pixels, y: height / 2 } });
+    }
+    await pick(-0.2, 0);
+    await expect(label(page, "第一边定位")).toHaveValue("picked");
+    await button(page, "拾取第二边").click();
+    await pick(10.2, 3);
+    await expect(label(page, "第二边定位")).toHaveValue("picked");
+    await option(page, "第一边连续性", "g2");
+    await option(page, "第二边连续性", "g2");
+  }, true);
+  const applied = await save(page, id, 2);
+  expect(applied.document.features.at(-1)).toMatchObject({ first: { source: a, edge: { source: a } }, second: { source: b, edge: { source: b } } });
+  await button(page, "模型检查").click();
+  await page.getByText("曲面连续性", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "检查 G2 曲率" }).check();
+  for (const support of [a, b]) {
+    await option(page, "第一曲面", support);
+    await option(page, "第二曲面", bridge);
+    await button(page, "测量曲面连续性").click();
+    await expect(page.getByRole("status").filter({ hasText: "G2 曲率连续" })).toBeVisible();
+  }
+  const view = label(page, "几何差异三维视口");
+  await expect(button(page, "斑马纹")).toBeVisible();
+  const original = await view.screenshot();
+  await button(page, "斑马纹").click();
+  await expect(button(page, "斑马纹")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(async () => (await view.screenshot()).equals(original)).toBe(false);
+  const striped = await view.screenshot();
+  await button(page, "反射线").click();
+  await expect.poll(async () => (await view.screenshot()).equals(striped)).toBe(false);
+});
+
+test("E53 distinguishes G2 from G3 and constructs a measured G3 bridge to two exact edges", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E53 曲率变化率");
+  const flat = await extrude(page, await curve(page, [[-10, 0, 0], [0, 0, 0]]), "Y", 20);
+  async function cubic(x: number, z: number) {
+    const profile = await curve(page, [[x, 0, z], [x + 10 / 3, 0, z], [x + 20 / 3, 0, z], [x + 10, 0, z + 1]], { bezier: true });
+    return extrude(page, profile, "Y", 20);
+  }
+  const touch = await cubic(0, 0);
+  const raised = await cubic(10, 3);
+  const original = await save(page, id, 1);
+  const bridge = await command(page, "surface_blend", async () => {
+    await button(page, "拾取第一边").click();
+    await button(page, "俯视").click();
+    const view = label(page, "曲面选取三维视口");
+    await expect(view).toHaveAttribute("aria-busy", "false");
+    const { width, height } = (await view.boundingBox())!;
+    const tangent = Math.tan(19 * Math.PI / 180);
+    const distance = Math.hypot(...original.measurements.size) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+    const centerZ = (original.measurements.minimum[2] + original.measurements.maximum[2]) / 2;
+    async function pick(x: number, z: number) {
+      const pixels = height / (2 * tangent * (distance + centerZ - z));
+      await view.click({ position: { x: width / 2 + (x - 5) * pixels, y: height / 2 } });
+    }
+    await pick(-0.2, 0);
+    await expect(label(page, "第一边定位")).toHaveValue("picked");
+    await button(page, "拾取第二边").click();
+    await pick(10.2, 3);
+    await expect(label(page, "第二边定位")).toHaveValue("picked");
+    await option(page, "第一边连续性", "g3");
+    await option(page, "第二边连续性", "g3");
+    await fill(page, "桥接曲率变化率容差 1/mm²", 0.000001);
+  }, true);
+  const saved = await save(page, id, 2);
+  expect(saved.document.features.at(-1)).toMatchObject({ curvature_gradient_tolerance: 0.000001,
+    first: { source: flat, continuity: "g3", edge: { source: flat } },
+    second: { source: raised, continuity: "g3", edge: { source: raised } } });
+  await button(page, "模型检查").click();
+  await page.getByText("曲面连续性", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "检查 G3 曲率变化率" }).check();
+  await label(page, "曲率变化率差容差 1/mm²").fill("0.000001");
+  async function measure(first: string, second: string, level: string) {
+    await option(page, "第一曲面", first);
+    await option(page, "第二曲面", second);
+    const response = page.waitForResponse(item => item.request().method() === "POST" && item.url().endsWith("/surface-continuity"));
+    await button(page, "测量曲面连续性").click();
+    const report = await (await response).json();
+    await expect(page.getByRole("status").filter({ hasText: level })).toBeVisible();
+    return report;
+  }
+  const jump = await measure(flat, touch, "G2 曲率连续");
+  close(jump.maximum_curvature_gradient_difference_per_mm2, 0.006, 1e-8);
+  close(jump.boundaries[0].curvature_gradient_at[0], 0);
+  for (const source of [flat, raised]) {
+    const measured = await measure(source, bridge, "G3 曲率变化率连续");
+    expect(measured.maximum_curvature_gradient_difference_per_mm2).toBeLessThan(1e-6);
+  }
+  await reopen(page, id);
+  await button(page, "模型检查").click();
+  await page.getByText("曲面连续性", { exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: "检查 G3 曲率变化率" })).toBeChecked();
+  await expect(label(page, "曲率变化率差容差 1/mm²")).toHaveValue("0.000001");
+  await expect(page.getByRole("status").filter({ hasText: "G3 曲率变化率连续" })).toBeVisible();
+  await button(page, "定位接合边").click();
+  await expect(button(page, "斑马纹")).toBeVisible();
+});
+
+test("E42 locates an open shell, restores the missing face, closes a solid and round-trips its machined STEP", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E42 基于片体封闭的座体");
+  const rims: Point[][] = [
+    [[0,0,0],[20,0,0],[20,15,0],[0,15,0]],
+    [[0,0,0],[0,15,0],[0,15,10],[0,0,10]],
+    [[20,0,0],[20,0,10],[20,15,10],[20,15,0]],
+    [[0,0,0],[0,0,10],[20,0,10],[20,0,0]],
+    [[0,15,0],[20,15,0],[20,15,10],[0,15,10]],
+    [[0,0,10],[0,15,10],[20,15,10],[20,0,10]],
+  ];
+  const panels = [];
+  for (const points of rims.slice(0, 5)) {
+    const rim = await curve(page, points, { closed: true });
+    panels.push(await command(page, "surface_fill", async () => { await option(page, "闭合边界", rim); }));
+  }
+  const shell = await command(page, "surface_join", async () => {
+    for (let count = 2; count < panels.length; count++) await button(page, "添加曲面").click();
+  });
+  await save(page, id, 1);
+  await command(page, "surface_close", async () => { await option(page, "源曲面", shell); });
+  await rejectedSave(page, /封闭曲面需要没有开边/);
+  await button(page, "撤销").click();
+  await button(page, "模型检查").click();
+  await page.getByText("曲面连续性", { exact: true }).click();
+  await option(page, "第一曲面", shell);
+  await page.getByRole("checkbox", { name: "检查壳内接缝与开边" }).check();
+  const inspection = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/surface-continuity"));
+  await button(page, "测量曲面连续性").click();
+  expect((await (await inspection).json()).open_boundaries).toHaveLength(4);
+  await button(page, "定位开边").click();
+
+  await button(page, "零件").click();
+  const rim = await curve(page, rims[5], { closed: true });
+  const cap = await command(page, "surface_fill", async () => { await option(page, "闭合边界", rim); });
+  const closed = await command(page, "surface_join", async () => {
+    await option(page, "曲面 1", shell);
+    await option(page, "曲面 2", cap);
+  });
+  await command(page, "surface_close", async () => { await option(page, "源曲面", closed); });
+  const solid = await save(page, id, 2);
+  expect(solid.measurements.solid_count).toBe(1);
+  close(solid.measurements.volume, 3000);
+  await button(page, "俯视").click();
+  await button(page, "拾取平面").click();
+  const view = label(page, "CAD 三维视口");
+  const { width, height } = (await view.boundingBox())!;
+  await view.click({ position: { x: width / 2, y: height / 2 } });
+  await expect(button(page, "拾取平面")).toHaveAttribute("aria-pressed", "false");
+  await button(page, "更多特征").click();
+  await option(page, "特征类型", "holes");
+  await fill(page, "孔径 mm", 6);
+  await fill(page, "中心 X mm", 10);
+  await fill(page, "中心 Y mm", 7.5);
+  await button(page, "应用特征").click();
+  const expectedVolume = 3000 - 90 * Math.PI;
+  close((await save(page, id, 3)).measurements.volume, expectedVolume);
+  const bytes = await download(page, "step", 3);
+  const imported = await part(page, "E42 STEP 实体回读");
+  await label(page, "STEP 源文件").setInputFiles({ name: "closed-shell.step", mimeType: "application/octet-stream", buffer: bytes });
+  const reread = await save(page, imported, 1);
+  expect(reread.measurements.solid_count).toBe(1);
+  close(reread.measurements.volume, expectedVolume);
+});
+
+test("E43 follows two guides through three sections and diagnoses a broken upstream endpoint", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E43 双导轨外罩");
+  const left = await curve(page, [[0,0,0],[0,10,2],[0,20,0]], { spline: true });
+  const right = await curve(page, [[20,0,0],[20,10,2],[20,20,0]], { spline: true });
+  const sections = [];
+  for (const [y,z] of [[0,0],[10,2],[20,0]]) sections.push(await curve(page, [[0,y,z],[10,y,z+3],[20,y,z]], { spline: true }));
+  await command(page, "surface_loft", async () => {
+    await option(page, "截面曲线 1", sections[0]);
+    await button(page, "添加截面曲线").click();
+    await option(page, "截面曲线 2", sections[1]);
+    await option(page, "截面曲线 3", sections[2]);
+    await page.getByRole("checkbox", { name: "使用双导轨" }).check();
+    await option(page, "导轨 1", left);
+    await option(page, "导轨 2", right);
+  });
+  const initial = await save(page, id, 1);
+  close(initial.measurements.size[2], 5);
+  await edit(page, sections[1], async () => { await fill(page, "点 1 X mm", 0.5); });
+  await rejectedSave(page, /交点/);
+  expect((await revision(page.request, id, 1)).measurements.size[2]).toBeCloseTo(5, 5);
+  await edit(page, sections[1], async () => {
+    await fill(page, "点 1 X mm", 0);
+    await fill(page, "点 2 Z mm", 7);
+  });
+  close((await save(page, id, 2)).measurements.size[2], 7);
+});
+
+test("E44 edits a control-point surface and executes a scale-driven sweep in the browser", async ({ page }) => {
+  await enter(page);
+  let id = await part(page, "E44 控制网");
+  const net = await command(page, "surface_control_net");
+  const original = await save(page, id, 1);
+  close(original.measurements.surface_area, 900);
+  await command(page, "surface_pole_edit", async () => {
+    await option(page, "源曲面", net);
+    await fill(page, "控制点位移 Z mm", 9);
+  });
+  const shaped = await save(page, id, 2);
+  expect(shaped.measurements.surface_area).toBeGreaterThan(900);
+  close(shaped.measurements.size[2], 16 / 9, 1e-4);
+
+  id = await part(page, "E44 变截面扫掠");
+  const section = await curve(page, [[0,0,0],[10,0,0]]);
+  const path = await curve(page, [[0,0,0],[0,0,20]]);
+  await command(page, "surface_sweep", async () => {
+    await option(page, "截面曲线", section);
+    await option(page, "路径曲线", path);
+    await page.getByRole("checkbox", { name: "线性缩放规律" }).check();
+    await fill(page, "终点比例", 2);
+  });
+  close((await save(page, id, 1)).measurements.surface_area, 300);
+});
+
+test("E57D finds an off-grid interior curvature peak and relocates it to the true trimming boundary", async ({ page, request }) => {
+  await enter(page);
+  const id = await part(page, "E57D 外覆盖件曲率峰值");
+  const root = `/api/projects/${id}`;
+  const x = 11.3, y = 8.7, width = 32, height = 24, a = 0.035, b = 0.015;
+  // The Bézier control net exactly represents z = a(x - 11.3)² + b(y - 8.7)².
+  const bernstein = (origin: number, span: number) => [origin ** 2, origin ** 2 - span * origin, (span - origin) ** 2];
+  const poles = bernstein(x, width).map((cx, u) => bernstein(y, height).map((cy, v) =>
+    [width * u / 2, height * v / 2, a * cx + b * cy]));
+  const features = [{ kind: "surface_control_net", id: "panel", poles, degrees: [2, 2] }];
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  const insert = async (base: number, document: object) => {
+    const response = await request.post(root + "/revisions", { headers,
+      data: { base_revision: base, command_id: randomUUID(), document } });
+    expect(response.status(), await response.text()).toBe(201);
+  };
+  await insert(0, { features, outputs: ["panel"] });
+  await insert(1, { features: [...features, { kind: "surface_trim", id: "trimmed", surface: "panel", plane: "YZ", offset: 15 }],
+    outputs: ["trimmed"] });
+  await reopen(page, id);
+  await button(page, "模型检查").click();
+  const measure = async (revision: string, feature: string) => {
+    await label(page, "检查零件修订").selectOption(revision);
+    await page.getByText("曲面内部曲率", { exact: true }).click();
+    await option(page, "曲率检查曲面", feature);
+    const result = page.waitForResponse(response => response.url().endsWith(`/revisions/${revision}/surface-curvature`));
+    await button(page, "分析曲面曲率").click();
+    const response = await result;
+    expect(response.status(), await response.text()).toBe(200);
+    await expect(page.getByRole("region", { name: "曲率分析结果" })).toBeVisible();
+    return response.json();
+  };
+  const trimmed = await measure("2", "trimmed");
+  expect(trimmed.peak.boundary).toBe(true);
+  close(trimmed.peak.point_mm[0], 15, 1e-6);
+  close(trimmed.peak.point_mm[1], y, 1e-5);
+  close(trimmed.peak.abs_principal_per_mm, 2 * a / (1 + (2 * a * (15 - x)) ** 2) ** 1.5, 1e-8);
+  expect(trimmed.samples.every((point: { point_mm: number[] }) => point.point_mm[0] >= 15 - 1e-6)).toBe(true);
+  await button(page, "定位面 1 峰值").click();
+  await expect(label(page, "几何差异三维视口")).toHaveAttribute("aria-busy", "false");
+  const saved = page.waitForEvent("download");
+  await button(page, "下载曲率样点 CSV").click();
+  const csv = (await readFile((await (await saved).path())!)).toString();
+  expect(csv).toContain("gaussian_per_mm2,boundary");
+  expect(csv).toContain("2,trimmed,1,");
+
+  const initial = await measure("1", "panel");
+  expect(initial.peak.boundary).toBe(false);
+  close(initial.peak.point_mm[0], x, 1e-5);
+  close(initial.peak.point_mm[1], y, 1e-5);
+  close(initial.peak.abs_principal_per_mm, 2 * a, 1e-8);
+  close(initial.peak.gaussian_per_mm2, 4 * a * b, 1e-8);
+});
+
+test("E57E finds a seam normal peak between uniform samples and reports the failed tangency location", async ({ page, request }) => {
+  await enter(page);
+  const id = await part(page, "E57E 接缝局部法向峰值");
+  const u = 0.349, height = 2, curvature = 3;
+  const coefficients = [height - curvature * u ** 2, height - curvature * u ** 2 + curvature * u,
+    height - curvature * (1 - u) ** 2];
+  const features = [{ id: "base", kind: "surface_control_net", degrees: [1, 1], poles: [
+    [[0, -10, 0], [0, 0, 0]], [[30, -10, 0], [30, 0, 0]],
+  ] }, { id: "panel", kind: "surface_control_net", degrees: [2, 1],
+    poles: coefficients.map((coefficient, i) => [[i * 15, 0, 0], [i * 15, 10, coefficient]]) }];
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  const saved = await request.post(`/api/projects/${id}/revisions`, { headers,
+    data: { base_revision: 0, command_id: randomUUID(), document: { features, outputs: ["base", "panel"] } } });
+  expect(saved.status(), await saved.text()).toBe(201);
+  await reopen(page, id);
+  await button(page, "模型检查").click();
+  await page.getByText("曲面连续性", { exact: true }).click();
+  await option(page, "第一曲面", "base");
+  await option(page, "第二曲面", "panel");
+  const analytical = Math.atan(height / 10) * 180 / Math.PI;
+  await fill(page, "法向角公差 °", analytical - 0.0002);
+  const pending = page.waitForResponse(item => item.url().endsWith("/surface-continuity") && item.request().method() === "POST");
+  await button(page, "测量曲面连续性").click();
+  const response = await pending;
+  expect(response.ok(), await response.text()).toBe(true);
+  const report = await response.json();
+  expect(report.status).toBe("g0");
+  close(report.maximum_normal_angle_deg, analytical, 1e-7);
+  close(report.boundaries[0].angle_at[0], 30 * u, 1e-5);
+  expect(report.boundaries[0].sample_count).toBeGreaterThan(33);
+  await button(page, "定位最大法向夹角").click();
+  await expect(label(page, "几何差异三维视口")).toHaveAttribute("aria-busy", "false");
+  await expect(page.getByText("最大法向夹角位置 X / Y / Z", { exact: true })).toBeVisible();
+});
+
+test("E57F repairs two seams with one rigid transform and stitches the restored patch", async ({ page, request }) => {
+  test.setTimeout(210_000);
+  await enter(page);
+  const id = await part(page, "E57F 双边刚性修复");
+  const angle = 2 * Math.PI / 180;
+  const outlines = {
+    left: [[-5, 0, 0], [0, 0, 0], [0, 10, 0], [-5, 10, 0]],
+    front: [[0, -5, 0], [10, -5, 0], [10, 0, 0], [0, 0, 0]],
+    tilted: [[0, 0], [10, 0], [10, 10], [0, 10]].map(([x, y]) =>
+      [x + 0.04, y * Math.cos(angle) + 0.02, y * Math.sin(angle) + 0.01]),
+  };
+  const features = Object.entries(outlines).flatMap(([name, points]) => [
+    { id: name + "Loop", kind: "curve", points, closed: true },
+    { id: name, kind: "surface_fill", curve: name + "Loop" },
+  ]);
+  const response = await request.post(`/api/projects/${id}/revisions`, {
+    headers: { Authorization: "Bearer " + requireTestDeployment() },
+    data: { base_revision: 0, command_id: randomUUID(), document: { features, outputs: Object.keys(outlines) } },
+  });
+  expect(response.status(), await response.text()).toBe(201);
+  const original = await response.json();
+  await reopen(page, id);
+  const healed = await command(page, "surface_heal", async () => {
+    await option(page, "固定边来源", "left");
+    await option(page, "固定边定位", "x_max");
+    await option(page, "移动边来源", "tilted");
+    await option(page, "移动边定位", "x_min");
+    await page.getByRole("checkbox", { name: "双边刚性对齐" }).check();
+    await option(page, "辅助固定边来源", "front");
+    await option(page, "辅助固定边定位", "y_max");
+    await option(page, "辅助移动边定位", "y_min");
+    await fill(page, "最大修复位移 mm", 0.15);
+  });
+  await rejectedSave(page, /修复位移上界/);
+  expect((await revision(request, id, 1)).document).toEqual(original.document);
+  await edit(page, healed, async () => { await fill(page, "最大修复位移 mm", 0.45); });
+  const repaired = await save(page, id, 2);
+  expect(repaired.document.features.at(-1)).toMatchObject({ rigid_reference: {
+    fixed: { source: "front", side: "y_max" }, moving: { source: "tilted", side: "y_min" },
+  } });
+  await command(page, "surface_join", async () => {
+    const sources = page.getByLabel(/^曲面 \d$/);
+    await sources.nth(0).selectOption("left");
+    await sources.nth(1).selectOption("front");
+    await button(page, "添加曲面").click();
+    await sources.nth(2).selectOption(healed);
+  });
+  const stitched = await save(page, id, 3);
+  close(stitched.measurements.surface_area, 200);
+  close(stitched.measurements.maximum[2], 0);
+  const step = await download(page, "step", 3);
+  expect(step.toString()).toContain("OPEN_SHELL");
+  expect(step.toString().match(/ADVANCED_FACE\(/g)).toHaveLength(3);
+});
+
+test("E57G fills a four-sided opening against trimmed supports and protects the saved panel when corner jets conflict", async ({ page, request }) => {
+  test.setTimeout(230_000);
+  await enter(page);
+  const id = await part(page, "E57G 四边高阶补片");
+  const choose = (n: number, k: number): number =>
+    k > n ? 0 : k === 0 ? 1 : choose(n - 1, k - 1) * n / k;
+  function net(id: string, x: number[], y: number[], alongX: boolean, at: number, power: number, factor: number) {
+    const terms = [[0, 0, 0.7], [2, 0, 0.002], [0, 2, 0.004], [1, 1, 0.001], [3, 0, 0.0002], [1, 2, 0.0001]];
+    for (let degree = 0; degree <= power; degree++) {
+      terms.push([alongX ? degree : 0, alongX ? 0 : degree, factor * choose(power, degree) * (-at) ** (power - degree)]);
+    }
+    function bernstein(index: number, exponent: number, [low, high]: number[]) {
+      return Array.from({ length: Math.min(index, exponent) + 1 }, (_, digit) =>
+        choose(exponent, digit) * low ** (exponent - digit) * (high - low) ** digit * choose(index, digit) / choose(4, digit))
+        .reduce((total, term) => total + term, 0);
+    }
+    const poles = Array.from({ length: 5 }, (_, i) => Array.from({ length: 5 }, (_, j) =>
+      [x[0] + (x[1] - x[0]) * i / 4, y[0] + (y[1] - y[0]) * j / 4,
+        terms.reduce((total, [px, py, coefficient]) => total + coefficient * bernstein(i, px, x) * bernstein(j, py, y), 0)]));
+    return { id, poles, degrees: [4, 4], kind: "surface_control_net" };
+  }
+  const features = [
+    net("westBacking", [-4, 1], [0, 8], true, 0, 3, 0.004),
+    net("east", [10, 14], [0, 8], true, 10, 4, 0.0002),
+    net("south", [0, 10], [-4, 0], false, 0, 4, -0.0003),
+    net("north", [0, 10], [8, 13], false, 8, 4, 0.00035),
+    { id: "west", kind: "surface_trim", surface: "westBacking", plane: "YZ", offset: 0, keep: "bottom" },
+  ];
+  const supports = ["west", "east", "south", "north"];
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  const created = await request.post(`/api/projects/${id}/revisions`, { headers,
+    data: { base_revision: 0, command_id: randomUUID(), document: { features, outputs: supports } } });
+  expect(created.status(), await created.text()).toBe(201);
+  const original = await created.json();
+  await reopen(page, id);
+  const replacement = await command(page, "surface_corner_patch", async () => {
+    for (const [index, side] of ["U 最小侧边", "U 最大侧边", "V 最小侧边", "V 最大侧边"].entries()) {
+      await option(page, side + "来源", supports[index]);
+      await option(page, side + "定位", ["x_max", "x_min", "y_max", "y_min"][index]);
+      await option(page, side + "连续性", "g3");
+    }
+    await button(page, "拾取U 最小侧边").click();
+    const viewport = label(page, "曲面选取三维视口");
+    await button(page, "俯视").click();
+    await expect(viewport).toHaveAttribute("aria-busy", "false");
+    const { width, height } = (await viewport.boundingBox())!;
+    const { size, minimum } = original.measurements;
+    const center = minimum.map((component: number, axis: number) => component + size[axis] / 2);
+    const tangent = Math.tan(19 * Math.PI / 180);
+    const distance = Math.hypot(...size) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+    const pixels = height / (2 * tangent * (distance + center[2] - 0.764));
+    await viewport.click({ position: { x: width / 2 + (-0.09 - center[0]) * pixels, y: height / 2 - (4 - center[1]) * pixels } });
+    await expect(label(page, "U 最小侧边定位")).toHaveValue("picked");
+    await fill(page, "补片位置容差 mm", 0.0001);
+    await fill(page, "补片曲率变化率容差 1/mm²", 0.00001);
+  });
+  const fail = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith(`/projects/${id}/revisions`));
+  await rejectedSave(page, /U 最小侧接缝.*未达到 G3/);
+  const failed = await fail;
+  expect(failed.status()).toBe(422);
+  expect((await failed.json()).detail.guide_lines.length).toBeGreaterThanOrEqual(1);
+  expect((await revision(request, id, 1)).document).toEqual(original.document);
+
+  await edit(page, replacement, async () => { await option(page, "U 最小侧边连续性", "g2"); });
+  const saved = await save(page, id, 2);
+  expect(saved.document.features.slice(0, -1)).toEqual(original.document.features);
+  expect(saved.document.features.at(-1)).toMatchObject({ u_min: { source: "west", edge: { source: "west" }, continuity: "g2" } });
+  expect(saved.document.outputs).toEqual([...supports, replacement]);
+  close(saved.measurements.surface_area - original.measurements.surface_area, 80.2051958419957, 0.00001);
+  for (const [index, support] of supports.entries()) {
+    const measured = await request.post(`/api/projects/${id}/revisions/2/surface-continuity`, { headers,
+      data: { first: replacement, second: support, position_tolerance: 0.0001, curvature_tolerance: 0.00001,
+        curvature_gradient_tolerance: 0.00001 } });
+    expect(measured.ok(), await measured.text()).toBe(true);
+    const report = await measured.json();
+    expect(report.status).toBe(index === 0 ? "g2" : "g3");
+    expect(report.boundaries).toHaveLength(1);
+    expect(report.boundaries[0].gap_mm).toBeLessThan(0.0001);
+    expect(report.maximum_curvature_difference_per_mm).toBeLessThan(0.00001);
+  }
+  await command(page, "surface_join", async () => {
+    const sources = page.getByLabel(/^曲面 \d$/);
+    await sources.nth(0).selectOption("west");
+    await sources.nth(1).selectOption("east");
+    for (const source of ["south", "north", replacement]) {
+      await button(page, "添加曲面").click();
+      await sources.last().selectOption(source);
+    }
+  });
+  const stitched = await save(page, id, 3);
+  close(stitched.measurements.surface_area, saved.measurements.surface_area, 0.00005);
+  const step = (await download(page, "step", 3)).toString();
+  expect(step).toContain("OPEN_SHELL");
+  expect(step.match(/ADVANCED_FACE\(/g)).toHaveLength(5);
+});
+
+test("E57J fills two curved projection boundaries with four B-rep panels and measures their G3 seams", async ({ page, request }) => {
+  test.setTimeout(230_000);
+  await enter(page);
+  const id = await part(page, "E57J 曲边开口与四片接缝");
+  const c = 0.15, a = 8 * c;
+  const terms = [[0, 0, 0.7], [2, 0, 0.002], [1, 1, 0.004*a + 0.001],
+    [1, 2, -0.004*c + 0.0001], [0, 2, 0.002*a*a + 0.004 + 0.001*a],
+    [0, 3, -0.004*a*c - 0.001*c + 0.0001*a], [0, 4, 0.002*c*c - 0.0001*c]];
+  const choose = (n: number, k: number): number => k > n ? 0 : k === 0 ? 1 : choose(n - 1, k - 1) * n / k;
+  const pole = (index: number, exponent: number, interval: number[]) => {
+    const [low, high] = interval;
+    return Array.from({ length: 1 + Math.min(index, exponent) }, (_, j) =>
+      choose(exponent, j) * low ** (exponent - j) * (high - low) ** j * choose(index, j) / choose(4, j))
+      .reduce((sum, item) => sum + item, 0);
+  };
+  const supports = ["west", "east", "south", "north"];
+  const frames = [[[-4, 0], [0, 8]], [[10, 14], [0, 8]], [[0, 10], [-4, 0]], [[0, 10], [8, 13]]];
+  const features = frames.map(([x, y], index) => ({ id: supports[index], kind: "surface_control_net", degrees: [4, 4],
+    poles: Array.from({ length: 5 }, (_, u) => Array.from({ length: 5 }, (_, v) =>
+      [pole(u, 1, x) + a * pole(v, 1, y) - c * pole(v, 2, y), pole(v, 1, y),
+        terms.reduce((sum, [px, py, coefficient]) => sum + coefficient * pole(u, px, x) * pole(v, py, y), 0)])) }));
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  const response = await request.post(`/api/projects/${id}/revisions`, { headers,
+    data: { base_revision: 0, command_id: randomUUID(), document: { features, outputs: supports } } });
+  expect(response.status(), await response.text()).toBe(201);
+  const original = await response.json();
+  await reopen(page, id);
+  const sides = ["U 最小侧边", "U 最大侧边", "V 最小侧边", "V 最大侧边"];
+  const replacement = await command(page, "surface_corner_patch", async () => {
+    for (const [index, side] of sides.entries()) {
+      await option(page, side + "来源", supports[index]);
+      await option(page, side + "连续性", "g3");
+    }
+    await option(page, sides[2] + "定位", "y_max");
+    await option(page, sides[3] + "定位", "y_min");
+    for (const [index, x] of [[0, 2.4], [1, 12.4]]) {
+      await button(page, "拾取" + sides[index]).click();
+      const viewport = label(page, "曲面选取三维视口");
+      await button(page, "俯视").click();
+      await expect(viewport).toHaveAttribute("aria-busy", "false");
+      const { width, height } = (await viewport.boundingBox())!;
+      const { size, minimum } = original.measurements;
+      const center = minimum.map((component: number, axis: number) => component + size[axis] / 2);
+      const tangent = Math.tan(19 * Math.PI / 180);
+      const distance = Math.hypot(...size) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+      const z = 0.7 + 0.002*x*x + 0.004*16 + 0.001*x*4 + 0.0001*x*16;
+      const pixels = height / (2 * tangent * (distance + center[2] - z));
+      const contact = x + (index === 0 ? -0.075 : 0.22);
+      const picked = page.waitForResponse(item => item.url().endsWith("/selection/edge"), { timeout: 6000 });
+      await viewport.click({ position: { x: width / 2 + (contact - center[0]) * pixels, y: height / 2 - (4 - center[1]) * pixels } });
+      const geometry = await picked;
+      expect(geometry.ok(), await geometry.text()).toBe(true);
+      expect((await geometry.json()).reference.source).toBe(supports[index]);
+      await expect(label(page, sides[index] + "定位")).toHaveValue("picked");
+    }
+    await fill(page, "补片位置容差 mm", 0.0001);
+    await fill(page, "补片曲率变化率容差 1/mm²", 0.00001);
+  });
+  await rejectedSave(page, /轴向的开口边/);
+  expect((await revision(request, id, 1)).document).toEqual(original.document);
+  await edit(page, replacement, async () => {
+    await option(page, "开口投影", "curved");
+    await fill(page, "U 向补片数量", 2);
+    await fill(page, "V 向补片数量", 2);
+  });
+  const saved = await save(page, id, 2);
+  expect(saved.document.features.slice(0, -1)).toEqual(original.document.features);
+  expect(saved.document.features.at(-1)).toMatchObject({ projection_mode: "curved", panels: [2, 2] });
+  let expected = 0;
+  const samples = 150;
+  for (let i = 0; i < samples; i++) for (let j = 0; j < samples; j++) {
+    const y = (j + 0.5) * 8 / samples;
+    const x = (i + 0.5) * 10 / samples + c*y*(8-y);
+    expected += Math.hypot(1, 0.004*x + 0.001*y + 0.0001*y*y, 0.008*y + 0.001*x + 0.0002*x*y);
+  }
+  close(saved.measurements.surface_area - original.measurements.surface_area, expected * 80 / samples**2, 0.00008);
+  const measured = await request.post(`/api/projects/${id}/revisions/2/surface-continuity`, { headers,
+    data: { first: replacement, position_tolerance: 0.0001, curvature_tolerance: 0.00001, curvature_gradient_tolerance: 0.00001 } });
+  expect(measured.ok(), await measured.text()).toBe(true);
+  const report = await measured.json();
+  expect(report.status).toBe("g3");
+  expect(report.boundaries).toHaveLength(4);
+  expect(report.open_boundaries).toHaveLength(8);
+  expect(report.maximum_curvature_gradient_difference_per_mm2).toBeLessThan(0.00001);
+
+  await command(page, "surface_join", async () => {
+    const sources = page.getByLabel(/^曲面 \d$/);
+    await sources.nth(0).selectOption("west");
+    await sources.nth(1).selectOption("east");
+    for (const name of ["south", "north", replacement]) {
+      await button(page, "添加曲面").click();
+      await sources.last().selectOption(name);
+    }
+    await fill(page, "缝合容差 mm", 0.0001);
+  });
+  const stitched = await save(page, id, 3);
+  close(stitched.measurements.surface_area, saved.measurements.surface_area, 0.00005);
+  const step = (await download(page, "step", 3)).toString();
+  expect(step.match(/OPEN_SHELL\(/g)).toHaveLength(1);
+  expect(step.match(/ADVANCED_FACE\(/g)).toHaveLength(8);
+});
+
+test("E57L deforms a trimmed STEP region with overlapping layers, two seams, and two holes", async ({ page, request }) => {
+  test.setTimeout(165_000);
+  await enter(page);
+  const source = await part(page, "E57L 多层裁剪原面");
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  const rectangle = (id: string, x0: number, x1: number, y0: number, y1: number, z = 0) =>
+    ({ id, kind: "curve", curve_type: "polyline", closed: true, points: [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]] });
+  const features = [rectangle("leftBorder", -15, -5, -6, 6), rectangle("leftHole", -12, -8, -2, 2),
+    rectangle("centerBorder", -5, 5, -6, 6), rectangle("rightBorder", 5, 15, -6, 6),
+    rectangle("upperBorder", -15, -5, -6, 6, 4), rectangle("upperHole", -12, -8, -2, 2, 4),
+    { kind: "surface_fill", id: "left", curve: "leftBorder", inner_curves: ["leftHole"] },
+    { kind: "surface_fill", id: "center", curve: "centerBorder" },
+    { kind: "surface_fill", id: "right", curve: "rightBorder" },
+    { kind: "surface_fill", id: "upper", curve: "upperBorder", inner_curves: ["upperHole"] },
+    { kind: "surface_join", id: "shell", surfaces: ["left", "center", "right"], tolerance: 0.00001 }];
+  const assembled = await request.post(`/api/projects/${source}/revisions`, { headers,
+    data: { base_revision: 0, command_id: randomUUID(), document: { features, outputs: ["shell", "upper"] } } });
+  expect(assembled.status(), await assembled.text()).toBe(201);
+  const exported = await request.get(`/api/projects/${source}/revisions/1/export/step`, { headers });
+  expect(exported.ok(), await exported.text()).toBe(true);
+  const id = await part(page, "E57L 联动变形");
+  await label(page, "STEP 源文件").setInputFiles({ name: "trimmed-layers.step", mimeType: "application/octet-stream", buffer: await exported.body() });
+  const original = await save(page, id, 1);
+  const input = original.document.outputs[0];
+  const warp = await command(page, "surface_region_deform", async () => {
+    await option(page, "联动变形源曲面", input);
+    await fill(page, "变形幅值 mm", 0.8);
+    await fill(page, "全域允许位移 mm", 0.7);
+    await option(page, "共享接缝校验", "g3");
+  });
+  await button(page, "保存修订").click();
+  await expect(page.getByText(/全域位移上界 0.8 mm 超过 0.7 mm.*最大偏差位于/)).toBeVisible();
+  expect((await revision(request, id, 1)).document.outputs).toEqual([input]);
+  await edit(page, warp, async () => { await fill(page, "全域允许位移 mm", 0.9); });
+  const committed = await save(page, id, 2);
+  const report = committed.measurements.region_deformations[warp];
+  expect(report).toMatchObject({ maximum_upper_bound_mm: 0.8, face_count: 4, inner_loops: 2, shared_edges: 2, continuity: "g3" });
+  close(report.maximum_at[0], 0);
+  close(report.maximum_at[2], 0.8);
+  const measures = page.getByRole("region", { name: "曲面区域位移" });
+  await expect(measures).toContainText("0.8 mm");
+  await expect(measures).toContainText("2 · G3");
+  const step = (await download(page, "step", 2)).toString();
+  const loops = [...step.matchAll(/ADVANCED_FACE\(\s*'[^']*',\s*\(([^)]*)\)/g)]
+    .map(face => [...face[1].matchAll(/#\d+/g)].length).sort();
+  expect(loops).toEqual([1, 1, 2, 2]);
+  expect(step).toContain("B_SPLINE_SURFACE_WITH_KNOTS");
+  expect((await revision(request, id, 1)).measurements.region_deformations).toBeUndefined();
+});
+
+test("E57K adjusts two original panels together and blocks exceeding the displacement limit", async ({ page, request }) => {
+  test.setTimeout(160_000);
+  await enter(page);
+  const id = await part(page, "E57K 双片联动与偏差上限");
+  const records: [string, [number, number, number, number], number][] = [
+    ["west", [-4, 0, 0, 8], 0.62], ["east", [10, 14, 0, 8], 0.62],
+    ["south", [0, 10, -4, 0], 0.62], ["north", [0, 10, 8, 13], 0.62],
+    ["firstPanel", [0, 5, 0, 8], 0.6], ["secondPanel", [5, 10, 0, 8], 0.6],
+  ];
+  const features = records.map(([id, [x1, x2, y1, y2], height]) => ({ id, kind: "surface_control_net", degrees: [1, 1],
+    poles: [x1, x2].map(x => [y1, y2].map(y => [x, y, height])) }));
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  const response = await request.post(`/api/projects/${id}/revisions`, { headers,
+    data: { base_revision: 0, command_id: randomUUID(), document: { features, outputs: records.map(([name]) => name) } } });
+  expect(response.status(), await response.text()).toBe(201);
+  const original = await response.json();
+  await reopen(page, id);
+  const updated = await command(page, "surface_corner_patch", async () => {
+    for (const [index, label] of ["U 最小侧边", "U 最大侧边", "V 最小侧边", "V 最大侧边"].entries()) {
+      await option(page, label + "来源", records[index][0]);
+      await option(page, label + "定位", ["x_max", "x_min", "y_max", "y_min"][index]);
+      await option(page, label + "连续性", "g3");
+    }
+    await fill(page, "U 向补片数量", 2);
+    await page.getByRole("checkbox", { name: "参考原面", exact: true }).check();
+    for (const name of ["firstPanel", "secondPanel"]) await page.getByRole("checkbox", { name, exact: true }).check();
+    await fill(page, "联动最大允许偏差 mm", 0.01);
+  });
+  await rejectedSave(page, /曲面偏差 .*超过 0.01 mm/);
+  expect((await revision(request, id, 1)).document).toEqual(original.document);
+  await edit(page, updated, async () => { await fill(page, "联动最大允许偏差 mm", 0.025); });
+  const saved = await save(page, id, 2);
+  const report = saved.measurements.panel_retention[updated];
+  close(report.maximum_deviation_mm, 0.02, 1e-8);
+  expect(report.rms_deviation_mm).toBeLessThan(0.015);
+  expect(report.sample_count).toBe(441);
+  expect(saved.document.features.slice(0, -1)).toEqual(original.document.features);
+  expect(saved.document.outputs).toEqual(["west", "east", "south", "north", updated]);
+  await expect(page.getByRole("region", { name: "联动曲面偏差" })).toContainText("0.02 mm");
+  const measured = await request.post(`/api/projects/${id}/revisions/2/surface-continuity`, { headers,
+    data: { first: updated, position_tolerance: 0.0001, curvature_tolerance: 0.00001, curvature_gradient_tolerance: 0.00001 } });
+  expect(measured.ok(), await measured.text()).toBe(true);
+  const continuity = await measured.json();
+  expect(continuity.status).toBe("g3");
+  expect(continuity.boundaries).toHaveLength(1);
+  const step = (await download(page, "step", 2)).toString();
+  expect(step).toContain("OPEN_SHELL");
+  expect(step.match(/ADVANCED_FACE\(/g)).toHaveLength(6);
+});
+
+test("E57A refines a picked trimmed spline without moving the panel and delivers its new parametrization", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E57A 裁剪覆盖件的精确细化");
+  const net = await command(page, "surface_control_net", async () => {
+    await page.getByText("控制网 U3", { exact: true }).click();
+    await fill(page, "控制点 3-3 Z mm", 5);
+    await page.getByText("控制网 U4", { exact: true }).click();
+    await fill(page, "控制点 4-4 Z mm", 7);
+  });
+  const trimmed = await command(page, "surface_trim", async () => {
+    await option(page, "源曲面", net);
+    await fill(page, "分割偏移 mm", 11);
+  });
+  const original = await save(page, id, 1);
+  expect(original.measurements.surface_area).toBeGreaterThan(570);
+  const refined = await command(page, "surface_reparameterize", async () => {
+    await button(page, "拾取源曲面").click();
+    await button(page, "俯视").click();
+    const view = label(page, "曲面选取三维视口");
+    await expect(view).toHaveAttribute("aria-busy", "false");
+    const { width, height } = (await view.boundingBox())!;
+    await view.click({ position: { x: width / 2, y: height / 2 } });
+    await expect(label(page, "面内点 X mm")).toBeVisible();
+    await page.getByRole("checkbox", { name: "指定 U 次数" }).check();
+    await page.getByRole("checkbox", { name: "指定 V 次数" }).check();
+    await fill(page, "U 目标次数", 5);
+    await fill(page, "V 目标次数", 4);
+    await fill(page, "U 节点 1 比例", 0.25);
+    await button(page, "添加 U 节点").click();
+    await fill(page, "U 节点 2 比例", 0.74);
+    await page.getByRole("checkbox", { name: "设置 UV 参数范围" }).check();
+    for (const [name, value] of [["U 下界", -2], ["U 上界", 3], ["V 下界", 4], ["V 上界", 8]] as const) {
+      await fill(page, name, value);
+    }
+  });
+  const saved = await save(page, id, 2);
+  expect(saved.document.features.find((feature: { id: string }) => feature.id === refined)).toMatchObject({
+    kind: "surface_reparameterize", surface: trimmed, point: expect.any(Array), u_degree: 5, v_degree: 4,
+    u_knots: [0.25, 0.74], bounds: [-2, 3, 4, 8],
+  });
+  close(saved.measurements.surface_area, original.measurements.surface_area, 1e-4);
+  close(saved.measurements.minimum[0], 11, 1e-5);
+  expect(saved.measurements.solid_count).toBe(0);
+  await option(page, "导出格式", "step");
+  await button(page, "导出当前修订 STEP").click();
+  const pending = page.waitForEvent("download");
+  await page.getByRole("region", { name: "导出任务" }).getByRole("listitem").filter({ hasText: "修订 2 · STEP" })
+    .getByRole("button", { name: "下载", exact: true }).click();
+  const step = (await readFile((await (await pending).path())!)).toString();
+  expect(step).toMatch(/B_SPLINE_SURFACE_WITH_KNOTS\('',\s*5,\s*4,/);
+  expect(step).toContain("ADVANCED_FACE");
+});
+
+test("E57B locally matches a trimmed panel, rejects excess deviation and checks both G3 joins", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E57B 覆盖件局部匹配");
+  const fixed = await extrude(page, await curve(page, [[-20, 0, 0], [0, 0, 0]]), "Y", 25);
+  const floating = await extrude(page, await curve(page, [[-1, 0, 0.2], [29, 0, 0.2]]), "Y", 25);
+  const trimmed = await command(page, "surface_trim", async () => {
+    await option(page, "源曲面", floating);
+    await fill(page, "分割偏移 mm", 0);
+  });
+  await save(page, id, 1);
+  const matched = await command(page, "surface_match", async () => {
+    await option(page, "固定边来源", fixed);
+    await option(page, "待匹配边来源", trimmed);
+    await option(page, "固定边定位", "x_max");
+    await option(page, "待匹配边定位", "x_min");
+    await option(page, "固定边连续性", "g3");
+    await option(page, "待匹配边连续性", "g3");
+    await fill(page, "匹配带切割偏移 mm", 7);
+    await fill(page, "匹配带最大允许偏差 mm", 0.19);
+  });
+  await rejectedSave(page, /最大采样偏差/);
+  expect((await revision(page.request, id, 1)).document.outputs).toContain(trimmed);
+  await edit(page, matched, async () => { await fill(page, "匹配带最大允许偏差 mm", 0.3); });
+  const saved = await save(page, id, 2);
+  expect(saved.document.outputs).toEqual(expect.arrayContaining([fixed, matched]));
+  expect(saved.document.outputs).not.toContain(trimmed);
+  close(saved.measurements.maximum[2], 0.2, 1e-5);
+  await button(page, "模型检查").click();
+  await page.getByText("曲面连续性", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "检查 G3 曲率变化率" }).check();
+  await fill(page, "曲率变化率差容差 1/mm²", 0.000001);
+  await option(page, "第一曲面", matched);
+  await option(page, "第二曲面", fixed);
+  async function measure() {
+    const response = page.waitForResponse(item => item.request().method() === "POST" && item.url().endsWith("/surface-continuity"));
+    await button(page, "测量曲面连续性").click();
+    const report = await (await response).json();
+    expect(report.status).toBe("g3");
+    expect(report.maximum_curvature_gradient_difference_per_mm2).toBeLessThan(1e-6);
+  }
+  await measure();
+  await page.getByRole("checkbox", { name: "检查壳内接缝与开边" }).check();
+  await measure();
+});
+
+test("E57C resolves a selected shared vertex and builds a tangent three-face corner", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E57C 三向角点");
+  const right = await extrude(page, await curve(page, [[20, 0, 0], [20, 25, 0]]), "Z", 30);
+  const rear = await extrude(page, await curve(page, [[20, 25, 0], [0, 25, 0]]), "Z", 30);
+  const top = await extrude(page, await curve(page, [[0, 0, 30], [20, 0, 30]]), "Y", 25);
+  const shell = await command(page, "surface_join", async () => {
+    await option(page, "曲面 1", right);
+    await option(page, "曲面 2", rear);
+    await button(page, "添加曲面").click();
+    await option(page, "曲面 3", top);
+  });
+  await save(page, id, 1);
+  const rounded = await command(page, "surface_corner", async () => {
+    await button(page, "拾取共用角点").click();
+    await button(page, "俯视").click();
+    const view = label(page, "曲面选取三维视口");
+    await expect(view).toHaveAttribute("aria-busy", "false");
+    const { width, height } = (await view.boundingBox())!;
+    const tangent = Math.tan(19 * Math.PI / 180);
+    const distance = Math.hypot(20, 25, 30) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
+    const scale = height / (2 * tangent * (distance - 15));
+    const selected = page.waitForResponse(item => item.url().endsWith("/selection/vertex"), { timeout: 12_000 });
+    await view.click({ position: { x: width / 2 + 9.9 * scale, y: height / 2 - 12.4 * scale } });
+    expect(await (await selected).json()).toMatchObject({ kind: "vertex", source: shell, coordinates: [20, 25, 30] });
+    await fill(page, "三面角半径 mm", 2);
+  });
+  const saved = await save(page, id, 2);
+  expect(saved.document.features.at(-1)).toMatchObject({ kind: "surface_corner", surface: shell, point: [20, 25, 30], radius: 2 });
+  const delivered = (await download(page, "step", 2)).toString();
+  expect(delivered).toMatch(/SPHERICAL_SURFACE\('',#[0-9]+,2\.\)/);
+  await button(page, "模型检查").click();
+  await page.getByText("曲面连续性", { exact: true }).click();
+  await option(page, "第一曲面", rounded);
+  await page.getByRole("checkbox", { name: "检查壳内接缝与开边" }).check();
+  const response = page.waitForResponse(item => item.request().method() === "POST" && item.url().endsWith("/surface-continuity"));
+  await button(page, "测量曲面连续性").click();
+  const report = await (await response).json();
+  expect(report.status).toBe("g1");
+  expect(report.maximum_normal_angle_deg).toBeLessThan(0.00001);
+});
+
+test("E64A builds a zoned cylindrical laminate and updates flat plies and boundary checks with its support", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E64A 圆柱覆层");
+  const profile = await curve(page, [[20, 0, 0], [20, 0, 30]]);
+  const support = await command(page, "surface_revolve", async () => {
+    await option(page, "截面曲线", profile);
+    await fill(page, "旋转角 °", 90);
+  });
+  const laminate = await command(page, "composite_laminate", async () => {
+    await option(page, "铺层支撑面", support);
+    await fill(page, "铺层区 1 U 上界", 0.5);
+    await button(page, "给铺层区 1添加一层").click();
+    await fill(page, "铺层区 1 第 2 层 铺设角 °", 45);
+    await button(page, "添加铺层区").click();
+    await fill(page, "铺层区 2 第 1 层 铺设角 °", 12);
+    await fill(page, "跨区厚度变化限值 mm", 0.3);
+  });
+  const first = await save(page, id, 1);
+  const original = first.measurements.laminates[laminate];
+  expect(first.measurements.solid_count).toBe(3);
+  close(original.zones[0].plies[0].width_mm, 20.125 * Math.PI / 4);
+  const massAt = (radius: number) => Math.PI / 8 * 30 * ((radius + 0.5)**2 + (radius + 0.25)**2 - 2 * radius**2) * 1550e-9;
+  close(original.mass_kg, massAt(20), 1e-9);
+  expect(original.transitions[0]).toMatchObject({ angle_step_deg: 12, thickness_step_mm: 0.25, within_limits: false });
+  await expect(page.getByRole("region", { name: "复材铺层结果" })).toContainText("跨区超限");
+  await button(page, "定位铺层分区边界").click();
+  await expect(page.locator(".viewport-marks")).toContainText("zone1 / zone2");
+  await edit(page, profile, async () => {
+    await fill(page, "点 1 X mm", 25);
+    await fill(page, "点 2 X mm", 25);
+  });
+  await edit(page, laminate, async () => { await fill(page, "铺层区 2 第 1 层 铺设角 °", 2); });
+  const revised = await save(page, id, 2);
+  const report = revised.measurements.laminates[laminate];
+  close(report.zones[0].plies[0].width_mm, 25.125 * Math.PI / 4);
+  close(report.mass_kg, massAt(25), 1e-9);
+  expect(report.transitions[0]).toMatchObject({ angle_step_deg: 2, thickness_step_mm: 0.25, within_limits: true });
+  expect((await revision(page.request, id, 1)).measurements.laminates[laminate]).toEqual(original);
+  const request = page.waitForEvent("download");
+  await button(page, "下载铺层展开 DXF").click();
+  const download = await request;
+  expect(download.suggestedFilename()).toContain("-r2-plies.dxf");
+  const bytes = (await readFile((await download.path())!)).toString();
+  expect(bytes).toContain("PLY_CUT");
+  expect(bytes).toContain("FIBER");
+  expect(bytes).toContain("CFRP");
+});
+
+test("E64B builds staggered ply drops and updates their exact developed patterns with radius", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E64B 弧面错位减层");
+  const profile = await curve(page, [[20, 0, 0], [20, 0, 30]]);
+  const support = await command(page, "surface_revolve", async () => {
+    await option(page, "截面曲线", profile);
+    await fill(page, "旋转角 °", 90);
+  });
+  const laminate = await command(page, "composite_laminate", async () => {
+    await option(page, "铺层支撑面", support);
+    await fill(page, "跨区厚度变化限值 mm", 0.3);
+    await fill(page, "同区最小减层间距 mm", 8);
+    for (const [layer, end] of [[2, 0.75], [3, 0.5]]) {
+      await button(page, "给铺层区 1添加一层").click();
+      await page.getByRole("checkbox", { name: `铺层区 1 第 ${layer} 层 局部覆盖`, exact: true }).check();
+      await fill(page, `铺层区 1 第 ${layer} 层 覆盖 U 上界`, end);
+    }
+  });
+  const first = await save(page, id, 1);
+  const initial = first.measurements.laminates[laminate].zones[0];
+  expect(initial.drops).toHaveLength(2);
+  const volume = (radius: number) => [1, 0.75, 0.5].reduce((sum, share, index) =>
+    sum + (Math.PI / 4) * 30 * share * ((radius + (index + 1) * 0.25) ** 2 - (radius + index * 0.25) ** 2), 0);
+  close(first.measurements.volume, volume(20), 1e-6);
+  close(first.measurements.laminates[laminate].mass_kg, volume(20) * 1550e-9, 1e-9);
+  initial.drops.forEach((drop: { station: number; spacing_mm: number; within_limits: boolean; thickness_step_mm: number }, index: number) => {
+    close(drop.station, [0.5, 0.75][index]);
+    close(drop.spacing_mm, 20 * Math.PI / 8);
+    close(drop.thickness_step_mm, 0.25);
+    expect(drop.within_limits).toBe(false);
+  });
+  const report = page.getByRole("region", { name: "复材铺层结果" });
+  await report.getByText("zone1 · 0.75 mm", { exact: true }).click();
+  await expect(report.getByText("减层 1 · 超限", { exact: false })).toBeVisible();
+  await button(page, "定位减层 1").click();
+  await expect(page.locator(".viewport-marks")).toContainText("减层 1");
+  await edit(page, profile, async () => {
+    await fill(page, "点 1 X mm", 25);
+    await fill(page, "点 2 X mm", 25);
+  });
+  const revised = await save(page, id, 2);
+  close(revised.measurements.volume, volume(25), 1e-6);
+  const settled = revised.measurements.laminates[laminate].zones[0];
+  close(settled.drops[0].spacing_mm, 25 * Math.PI / 8);
+  expect(settled.drops.map((drop: { within_limits: boolean }) => drop.within_limits)).toEqual([true, true]);
+  await page.locator(".feature-list button").filter({ has: page.getByText(laminate, { exact: true }) }).click();
+  const download = page.waitForEvent("download");
+  await button(page, "下载铺层展开 DXF").click();
+  const dxf = (await readFile((await (await download).path())!)).toString();
+  expect(dxf).toContain("UV=0,0.5,0,1");
+  expect(dxf).toContain("UV=0,0.75,0,1");
+});
+
+test("E36 recovers a surface trim and round-trips delivered IGES and STEP", async ({ page }) => {
+  test.setTimeout(210_000);
+  await enter(page);
+  let id = await part(page, "E36 基准平面剪切");
+  let panel = await floor(page);
+  await command(page, "surface_trim");
+  close((await save(page, id, 1)).measurements.surface_area, 300);
+
+  id = await part(page, "E36 曲面剪切错误恢复");
+  panel = await floor(page);
+  const blade = await cutter(page);
+  await save(page, id, 1);
+  const clipped = await command(page, "surface_trim", async () => {
+    await option(page, "源曲面", panel);
+    await option(page, "分割方式", "surface");
+    await option(page, "切割对象", blade);
+    await fill(page, "保留点 X mm", 15);
+    await fill(page, "保留点 Y mm", 10);
+  });
+  await rejectedSave(page, /多个候选区域/);
+  await edit(page, clipped, async () => { await fill(page, "保留点 X mm", 3); });
+  const corrected = await save(page, id, 2);
+  expect(corrected.document.features.at(-1).witness).toEqual([3, 10, 0]);
+  close(corrected.measurements.surface_area, 300);
+
+  id = await part(page, "E36 缝合并加厚");
+  await floor(page);
+  const edge = await curve(page, [[30, 0, 0], [50, 0, 0]]);
+  await extrude(page, edge, "Y", 20);
+  const seam = await command(page, "surface_join");
+  close((await save(page, id, 1)).measurements.surface_area, 1000);
+  const iges = await download(page, "iges", 1);
+  await command(page, "surface_thicken", async () => { await option(page, "源曲面", seam); });
+  const solid = (await save(page, id, 2)).measurements;
+  close(solid.volume, 3000);
+  expect(solid.solid_count).toBe(1);
+  const step = await download(page, "step", 2);
+
+  for (const [format, bytes] of [["iges", iges], ["step", step]] as const) {
+    id = await part(page, "E36 回读 " + format);
+    await label(page, format.toUpperCase() + " 源文件").setInputFiles({
+      name: "cover." + (format === "iges" ? "igs" : "step"), mimeType: "application/octet-stream", buffer: bytes,
+    });
+    const expected = format === "iges" ? [0, 1000] : [1, 3000];
+    const result = await save(page, id, 1);
+    expect(result.measurements.solid_count).toBe(expected[0]);
+    close(format === "iges" ? result.measurements.surface_area : result.measurements.volume, expected[1]);
+  }
+});
+
+test("E37 locates G1, G0 and separated boundaries on the correct saved revision", async ({ page }) => {
+  await enter(page);
+  const id = await part(page, "E37 同边、转角和分离");
+  const left = await floor(page);
+  const rightBorder = await curve(page, [[30, 0, 0], [40, 0, 0], [40, 20, 0], [30, 20, 0]], { closed: true });
+  const right = await command(page, "surface_fill");
+  await save(page, id, 1);
+  await edit(page, rightBorder, async () => {
+    await fill(page, "点 2 Z mm", 10 / Math.sqrt(3));
+    await fill(page, "点 3 Z mm", 10 / Math.sqrt(3));
+  });
+  await save(page, id, 2);
+  await edit(page, rightBorder, async () => {
+    for (const [index, x] of [32, 42, 42, 32].entries()) await fill(page, `点 ${index + 1} X mm`, x);
+  });
+  await save(page, id, 3);
+  await button(page, "模型检查").click();
+  for (const [number, status, description] of [
+    [1, "g1", "G1 切向连续"], [2, "g0", "G0 位置连续"], [3, "disconnected", "未找到匹配的完整边界"],
+  ] as const) {
+    await option(page, "检查零件修订", String(number));
+    await page.getByText("曲面连续性", { exact: true }).click();
+    await option(page, "第一曲面", left);
+    await option(page, "第二曲面", right);
+    const response = page.waitForResponse(item => item.request().method() === "POST" &&
+      item.url().endsWith(`/revisions/${number}/surface-continuity`));
+    await button(page, "测量曲面连续性").click();
+    const report = await (await response).json();
+    expect(report.status).toBe(status);
+    close(report.minimum_boundary_distance_mm, number === 3 ? 2 : 0);
+    if (number < 3) {
+      close(report.maximum_normal_angle_deg, number === 2 ? 30 : 0);
+      expect(report.boundaries).toHaveLength(1);
+      const points: Point[] = report.boundaries[0].points;
+      expect(points.every(point => Math.abs(point[0] - 30) < 1e-6)).toBe(true);
+      close(Math.abs(points[0][1] - points.at(-1)![1]), 20);
+    }
+    await expect(page.getByText(description, { exact: true })).toBeVisible();
+    await expect(page.getByLabel("几何差异三维视口", { exact: true })).toBeVisible();
+  }
+  await reopen(page, id);
+  await button(page, "模型检查").click();
+  await option(page, "检查零件修订", "2");
+  await page.getByText("曲面连续性", { exact: true }).click();
+  await expect(page.getByText("G0 位置连续", { exact: true })).toBeVisible();
+  const mesh = page.waitForResponse(item => item.url().endsWith("/revisions/2/surface-continuity/mesh"));
+  await button(page, "定位接合边").click();
+  expect((await mesh).ok()).toBe(true);
+});

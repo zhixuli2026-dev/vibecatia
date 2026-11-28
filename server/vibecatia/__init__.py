@@ -1,0 +1,1 @@
+"""VibeCATIA server."""

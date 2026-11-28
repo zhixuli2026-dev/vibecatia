@@ -1,0 +1,61 @@
+x-application: &application
+  image: ${VIBECATIA_IMAGE:-vibecatia:local}
+  build:
+    context: .
+    args:
+      PYTHON_IMAGE: ${VIBECATIA_PYTHON_IMAGE:-python:3.14-slim-bookworm}
+      NODE_IMAGE: ${VIBECATIA_NODE_IMAGE:-node:24-alpine}
+      CALCULIX_IMAGE: ${VIBECATIA_CALCULIX_IMAGE:-build-calculix}
+  networks:
+    - shared
+
+x-export-environment: &exports
+  VIBECATIA_DATABASE_URL: ${VIBECATIA_DATABASE_URL:?Set the application database URL}
+  VIBECATIA_REDIS_URL: ${VIBECATIA_REDIS_URL:?Set the Redis URL}
+  VIBECATIA_EXPORT_QUEUE: ${VIBECATIA_EXPORT_QUEUE:-vibecatia:exports}
+  VIBECATIA_S3_ENDPOINT: ${VIBECATIA_S3_ENDPOINT:?Set the S3 endpoint}
+  VIBECATIA_S3_BUCKET: ${VIBECATIA_S3_BUCKET:?Set the VibeCATIA S3 bucket}
+  VIBECATIA_S3_ACCESS_KEY: ${VIBECATIA_S3_ACCESS_KEY:?Set the S3 access key}
+  VIBECATIA_S3_SECRET_KEY: ${VIBECATIA_S3_SECRET_KEY:?Set the S3 secret key}
+
+services:
+  migrate:
+    <<: *application
+    command: ["python", "-m", "vibecatia.migrate"]
+    environment:
+      VIBECATIA_DATABASE_URL: ${VIBECATIA_MIGRATION_DATABASE_URL:-${VIBECATIA_DATABASE_URL:?Set the database URL}}
+
+  api:
+    <<: *application
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *exports
+      VIBECATIA_ACCESS_TOKENS: ${VIBECATIA_ACCESS_TOKENS:?Set the identity map}
+      VIBECATIA_MODEL_BASE_URL: ${VIBECATIA_MODEL_BASE_URL:-}
+      VIBECATIA_MODEL_NAME: ${VIBECATIA_MODEL_NAME:-}
+      VIBECATIA_MODEL_API_KEY: ${VIBECATIA_MODEL_API_KEY:-}
+    ports:
+      - "127.0.0.1:${VIBECATIA_HTTP_PORT:-8100}:8100"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/api/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+  export-worker:
+    <<: *application
+    command: ["python", "-m", "vibecatia.export_worker"]
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment: *exports
+    stop_grace_period: 20s
+
+networks:
+  shared:
+    external: true
+    name: ${VIBECATIA_INFRA_NETWORK:?Set the existing infrastructure network}

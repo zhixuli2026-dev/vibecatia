@@ -1,0 +1,14 @@
+{
+  "X": {
+    "depth_mm": 3,
+    "springback_mm": 0.144344144,
+    "minimum_thickness_mm": 0.577763839,
+    "risk_abs_x_mm": [3.345324, 7.772908]
+  },
+  "Y": {
+    "depth_mm": 1.8,
+    "springback_mm": 0.145838474,
+    "minimum_thickness_mm": 0.591482594,
+    "risk_abs_x_mm": []
+  }
+}

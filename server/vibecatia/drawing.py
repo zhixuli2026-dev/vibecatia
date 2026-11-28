@@ -1,0 +1,458 @@
+"""Regenerate vector sheets from exact OpenCASCADE model revisions."""
+
+import os
+from collections import defaultdict
+from pathlib import Path
+
+import build123d as bd
+
+from . import assembly_context, drawing_annotations, drawing_model as spec, sheet_cutouts
+from .assembly import build as assemble
+from .drawing_annotations import line as _line, text as _text
+from .geometry import GeometryError
+
+
+DIRECTIONS = {
+    "front": ((0, -1, 0), (0, 0, 1)), "top": ((0, 0, 1), (0, 1, 0)),
+    "right": ((1, 0, 0), (0, 0, 1)), "isometric": ((1, -1, 1), (0, 0, 1)),
+}
+VIEW_TITLES = {"front": "主视图", "top": "俯视图", "right": "右视图", "isometric": "等轴测", "section": "剖切截面",
+               "detail": "局部详图", "flat_pattern": "钣金展开"}
+PATTERN_LAYERS = {"BEND_UP", "BEND_DOWN", "FORM_UP", "FORM_DOWN"}
+SCALES = (10, 5, 2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001)
+
+
+def _project(shape, view):
+    if view.kind == "section":
+        cut = bd.section(shape, section_by=bd.Plane.XY, height=view.section_height)
+        return list(cut.edges()), []
+    direction, up = DIRECTIONS[view.kind]
+    bounds = shape.bounding_box()
+    point = bounds.center() + bd.Vector(direction).normalized() * max(bounds.diagonal * 10, 1)
+    visible, hidden = shape.project_to_viewport(point, up, bounds.center())
+    return list(visible), list(hidden)
+
+
+def _projected_origin(view, origin):
+    direction, vertical = map(bd.Vector, DIRECTIONS[view.kind])
+    return origin.dot(vertical.cross(direction)), origin.dot(vertical)
+
+
+def _detail(view, parent, origin, projected):
+    dx, dy = _projected_origin(parent, origin)
+    x, y = view.detail_center[0] - dx, view.detail_center[1] - dy
+    width, height = view.detail_size
+    area = bd.Face.make_rect(width, height, bd.Plane(origin=(x, y, 0)))
+    visible, hidden = projected[parent.id]
+    clipped = tuple([piece for edge in group for piece in (edge.intersect(area) or ()) if isinstance(piece, bd.Edge)]
+                    for group in (visible, hidden))
+    return (*clipped, area.bounding_box())
+
+
+def _developed(profile):
+    length, width = profile["length"], profile["width"]
+    boundary = profile.get("outline", [(0, 0), (length, 0), (length, width), (0, width)])
+    outline = bd.Wire.make_polygon([(x, y, 0) for x, y in boundary])
+    holes = [bd.Edge.make_circle(hole["diameter"] / 2, bd.Plane(origin=(hole["x"], hole["y"], 0))) for hole in profile["holes"]]
+    cutouts = [edge for cut in profile.get("cutouts", ()) for edge in sheet_cutouts.opening_face(cut).edges()]
+    return [*outline.edges(), *holes, *cutouts], [], outline.bounding_box()
+
+
+def _scale_label(scale):
+    if scale >= 1:
+        return f"{scale:g}:1"
+    return f"1:{1 / scale:g}"
+
+
+def _dimension_lines(extent, measured, lines, texts):
+    xmin, ymin, xmax, ymax = extent
+    for index, value in enumerate(measured):
+        if value <= 1e-6:
+            continue
+        if index == 0:
+            ends = [(xmin, ymin), (xmax, ymin)]
+            dim = [(xmin, ymin - 5), (xmax, ymin - 5)]
+            position = ((xmin + xmax) / 2 - 3, ymin - 4)
+        else:
+            ends = [(xmin, ymin), (xmin, ymax)]
+            dim = [(xmin - 5, ymin), (xmin - 5, ymax)]
+            position = (xmin - 16, (ymin + ymax) / 2)
+        lines.append(_line("DIMENSION", dim))
+        for start, tip in zip(ends, dim):
+            lines.append(_line("DIMENSION", [start, tip]))
+            lines.append(_line("DIMENSION", [(tip[0] - 1, tip[1] - 1), (tip[0] + 1, tip[1] + 1)]))
+        texts.append(_text(f"{value:.4f}".rstrip("0").rstrip("."), position, 2.4, "DIMENSION"))
+
+
+def _visible_holes(shape, view, visible):
+    if view.kind not in ("top", "front", "right"):
+        return []
+    direction, vertical = map(bd.Vector, DIRECTIONS[view.kind])
+    x_axis = vertical.cross(direction)
+    origin = shape.bounding_box().center()
+    holes = []
+    for face in shape.faces():
+        if face.geom_type != bd.GeomType.PLANE or face.normal_at().dot(direction) < 1 - 1e-7:
+            continue
+        for wire in face.inner_wires():
+            edges = wire.edges()
+            if len(edges) == 1 and edges[0].geom_type == bd.GeomType.CIRCLE and edges[0].is_closed:
+                vector = edges[0].arc_center - origin
+                holes.append((vector.dot(x_axis), vector.dot(vertical), edges[0].radius))
+    result = []
+    for edge in visible:
+        if edge.geom_type != bd.GeomType.CIRCLE or not edge.is_closed:
+            continue
+        center = edge.arc_center
+        item = (center.X, center.Y, edge.radius)
+        if any(all(abs(a - b) < 1e-5 for a, b in zip(item, hole)) for hole in holes):
+            if not any(all(abs(a - b) < 1e-5 for a, b in zip(item, found)) for found in result):
+                result.append(item)
+    return sorted(result)
+
+
+def _hole_annotations(view, holes, paper, scale, cell, lines, texts):
+    left, bottom, right, top = cell
+    groups = defaultdict(list)
+    for x, y, radius in holes:
+        center = paper(x, y)
+        length = max(radius * scale + 1.5, 2.5)
+        if view.center_marks:
+            px, py = center
+            lines.extend([_line("CENTER", [(px - length, py), (px + length, py)]),
+                          _line("CENTER", [(px, py - length), (px, py + length)])])
+        groups[round(radius * 2, 6)].append(center)
+    if view.hole_callouts:
+        for index, (diameter, centers) in enumerate(groups.items()):
+            text = (f"{len(centers)}×" if len(centers) > 1 else "") + f"Ø{diameter:g}"
+            label_width = max(7, len(text) * 1.55)
+            px, py = max(centers)
+            sign = 1 if right - px >= diameter * scale / 2 + label_width + 12 else -1
+            elbow_x = min(right - label_width - 5, max(left + label_width + 5, px + sign * (diameter * scale / 2 + 5)))
+            elbow_y = min(top - 5, max(bottom + 7, py + 5 + index * 3))
+            end = (elbow_x + sign * 4, elbow_y)
+            lines.append(_line("HOLE", [(px, py), (elbow_x, elbow_y), end]))
+            texts.append(_text(text, (end[0] + 1 if sign == 1 else end[0] - label_width, elbow_y + 0.6), 2.6, "HOLE"))
+    return [{"diameter_mm": diameter, "count": len(centers)} for diameter, centers in groups.items()]
+
+
+def _bill_of_materials(width, rows, lines, texts):
+    columns = (8, 23, width - 56, width - 34, width - 8)
+    bottom = 33
+    top = bottom + 5 * (len(rows) + 1)
+    labels = ["件号", "名称", "修订", "数量"]
+    for index, entries in enumerate([labels, *[[row["item"], row["name"], row["revision"], row["quantity"]] for row in rows]]):
+        height = top - index * 5
+        lines.append(_line("BOM", [(columns[0], height), (columns[-1], height)]))
+        texts.extend(_text(str(value)[:58], (x + 1, height - 3.7), 2.6, "BOM") for x, value in zip(columns, entries))
+    lines.append(_line("BOM", [(columns[0], bottom), (columns[-1], bottom)]))
+    lines.extend(_line("BOM", [(x, bottom), (x, top)]) for x in columns)
+
+
+def _projected_occurrences(occurrences, view, origin, paper):
+    if not occurrences or view.kind not in DIRECTIONS:
+        return {}
+    direction, vertical = map(lambda value: bd.Vector(value).normalized(), DIRECTIONS[view.kind])
+    x_axis = vertical.cross(direction).normalized()
+    vertical = direction.cross(x_axis).normalized()
+    return {path: {"path": path, "name": name, "item": item, "anchor": paper(*coordinates)}
+            for path, name, item, point in occurrences
+            for coordinates in [((point - origin).dot(x_axis), (point - origin).dot(vertical))]}
+
+
+def sheet(shape, drawing: spec.Page, source_name: str, bom=(), occurrences=(), flat_profiles=None, source_revision=None) -> dict:
+    width, height = spec.PAPER_SIZES[drawing.paper]
+    if drawing.include_bom and len(bom) > (12 if drawing.paper == "A4" else 20):
+        raise GeometryError("bom", "明细表超出当前图幅容量，请增大图幅或调整装配分组。")
+    reserve = 8 + 5 * len(bom) if drawing.include_bom else 0
+    sheet_box = (8, 32 + reserve, width - 8, height - 8)
+    columns = max(2, (len(drawing.views) + 1) // 2)
+    cell_width, cell_height = (sheet_box[2] - sheet_box[0]) / columns, (sheet_box[3] - sheet_box[1]) / 2
+    slots = ({"front": (1, 1), "right": (0, 1), "top": (1, 0), "isometric": (0, 0)}
+             if drawing.projection == "first_angle" else
+             {"front": (0, 0), "right": (1, 0), "top": (0, 1), "isometric": (1, 1)})
+    used = {slots[view.kind] for view in drawing.views if view.kind in slots}
+    candidates = iter((col, row) for row in (0, 1) for col in range(columns) if (col, row) not in used)
+    model_origin = shape.bounding_box().center()
+    views = {view.id: view for view in drawing.views}
+    detail_boxes = [view for view in drawing.views if view.kind == "detail"]
+    projected = {view.id: _project(shape, view) for view in drawing.views if view.kind not in ("detail", "flat_pattern")}
+    specs = []
+    fit = 10.0
+    for view in drawing.views:
+        profile = None
+        if view.kind == "detail":
+            visible, hidden, bounds = _detail(view, views[view.detail_from], model_origin, projected)
+        elif view.kind == "flat_pattern":
+            profile = (flat_profiles or {}).get(view.flat_feature)
+            if profile is None:
+                raise GeometryError(view.id, f"模型修订中没有钣金展开特征 {view.flat_feature}，请重新选择。")
+            visible, hidden, bounds = _developed(profile)
+        else:
+            visible, hidden = projected[view.id]
+            bounds = bd.Compound(children=[*visible, *hidden]).bounding_box() if visible else None
+        if not visible:
+            raise GeometryError(view.id, "无法在该位置生成有效视图。")
+        magnification = view.magnification or 1
+        fit = min(fit, (cell_width - 29) / max(bounds.size.X * magnification, 1e-6),
+                  (cell_height - 25) / max(bounds.size.Y * magnification, 1e-6))
+        specs.append((view, visible, hidden, bounds, magnification, profile))
+    sheet_scale = drawing.scale if drawing.scale is not None else next((choice for choice in SCALES if choice <= fit), fit)
+    if sheet_scale > fit + 1e-8:
+        raise GeometryError("sheet", "图框放不下当前比例，请减小比例或改用更大的图纸。")
+
+    lines = [_line("FRAME", [(5, 5), (width - 5, 5), (width - 5, height - 5), (5, height - 5), (5, 5)]),
+             _line("FRAME", [(5, 29), (width - 5, 29)])]
+    texts = [_text(drawing.title, (10, 20), 5),
+             _text(f"{source_name} · 修订 {source_revision if source_revision is not None else drawing.source.revision}", (10, 12), 3),
+             _text(f"{drawing.paper}   {_scale_label(sheet_scale)}   mm   " +
+                   ("第一角法" if drawing.projection == "first_angle" else "第三角法"), (width - 82, 12), 3)]
+    summaries = []
+    annotations = []
+    point_count = 0
+    for view, visible, hidden, bounds, magnification, profile in specs:
+        col, row = slots[view.kind] if view.kind in slots else next(candidates)
+        scale = sheet_scale * magnification
+        center = bounds.center()
+        origin = (sheet_box[0] + (col + 0.5) * cell_width, sheet_box[1] + (row + 0.5) * cell_height + 4)
+
+        def paper(x, y):
+            return origin[0] + (x - center.X) * scale, origin[1] + (y - center.Y) * scale
+
+        groups = [("VISIBLE", visible)]
+        if drawing.hidden_lines:
+            groups.append(("HIDDEN", hidden))
+        outlines = []
+        for layer, edges in groups:
+            for edge in edges:
+                vertices = edge.positions(deflection=0.04 / scale)
+                if len(vertices) < 2:
+                    continue
+                point_count += len(vertices)
+                if point_count > 50_000:
+                    raise GeometryError(view.id, "视图包含过多曲线点，请减少视图或降低比例。")
+                line = _line(layer, [paper(point.X, point.Y) for point in vertices])
+                if layer == "VISIBLE":
+                    outlines.append(line["points"])
+                if edge.geom_type == bd.GeomType.CIRCLE and edge.is_closed:
+                    arc_center = edge.arc_center
+                    line["circle"] = {"center": paper(arc_center.X, arc_center.Y), "radius": edge.radius * scale}
+                lines.append(line)
+        low = paper(bounds.min.X, bounds.min.Y)
+        high = paper(bounds.max.X, bounds.max.Y)
+        measured = (bounds.size.X, bounds.size.Y)
+        summary = {"id": view.id, "kind": view.kind, "size": measured,
+                   "visible_edges": len(visible), "hidden_edges": len(hidden)}
+        if view.kind in ("front", "top", "right"):
+            x, y = _projected_origin(view, model_origin)
+            summary["projection_center_mm"] = (x + center.X, y + center.Y)
+        if profile is None:
+            holes = _visible_holes(shape, view, visible)
+        else:
+            holes = [(hole["x"], hole["y"], hole["diameter"] / 2) for hole in profile["holes"]]
+            for bend in profile["bends"]:
+                layer = "BEND_" + bend["direction"].upper()
+                endpoints = bend.get("points") or ((bend["x"], bend.get("start_y", 0)), (bend["x"], bend.get("end_y", profile["width"])))
+                start, end = (paper(*item) for item in endpoints)
+                lines.append(_line(layer, [start, end]))
+                texts.append(_text(("上折" if bend["direction"] == "up" else "下折") + f" {abs(bend['angle']):g}°",
+                                   (end[0] + 1, end[1] + 1), 2.4, layer))
+            for forming in profile.get("forming_marks", []):
+                layer = "FORM_UP" if forming["height"] > 0 else "FORM_DOWN"
+                anchor = paper(forming["x"], forming["y"])
+                lines.append({"layer": layer, "points": [], "circle": {"center": anchor, "radius": forming["radius"] * scale}})
+                texts.append(_text(f"成形 {forming['height']:+g} mm", anchor, 2.4, layer))
+            summary["flat_feature"] = view.flat_feature
+        if holes:
+            origin_x, origin_y = (0, 0) if profile is not None else _projected_origin(view, model_origin)
+            anchors = [((x + origin_x, y + origin_y), (x, y), radius) for x, y, radius in holes]
+            summary["hole_anchors"] = [{"center_mm": anchor, "diameter_mm": radius * 2} for anchor, _, radius in anchors]
+        else:
+            anchors = []
+        if view.center_marks or view.hole_callouts:
+            left, bottom = sheet_box[0] + col * cell_width, sheet_box[1] + row * cell_height
+            cell = (left, bottom, left + cell_width, bottom + cell_height)
+            summary["holes"] = _hole_annotations(view, holes, paper, scale, cell, lines, texts)
+        view_occurrences = _projected_occurrences(occurrences, view, model_origin, paper)
+        if view_occurrences:
+            summary["occurrences"] = list(view_occurrences.values())
+        origin_x, origin_y = _projected_origin(view, model_origin) if view.kind in DIRECTIONS else (0, 0)
+        edge_anchors = []
+        seen_edges = set()
+        if view.kind not in ("isometric", "detail"):
+            for edge in visible:
+                if edge.geom_type != bd.GeomType.LINE or edge.length <= 1e-5:
+                    continue
+                local = [(point.X, point.Y) for point in (edge.position_at(0), edge.position_at(1))]
+                bounds_mm = [(x + origin_x, y + origin_y) for x, y in local]
+                signature = tuple(sorted(bounds_mm))
+                if signature not in seen_edges:
+                    seen_edges.add(signature)
+                    edge_anchors.append((bounds_mm, local))
+                    if len(edge_anchors) >= 256:
+                        break
+            if edge_anchors:
+                summary["edge_anchors"] = [external for external, _ in edge_anchors]
+        for mark in drawing.annotations:
+            if mark.view == view.id:
+                annotations.append(drawing_annotations.render(
+                    mark, (bounds.min.X, bounds.min.Y, bounds.max.X, bounds.max.Y), paper,
+                    anchors, outlines, view_occurrences, lines, texts, edge_anchors,
+                ))
+        summaries.append(summary)
+        title = VIEW_TITLES[view.kind]
+        if view.kind == "section":
+            title += f" Z={view.section_height:g} mm"
+        if view.kind == "detail":
+            title += f" · {view.id} · {_scale_label(scale)}"
+            summary["scale"] = scale
+        for detail in (item for item in detail_boxes if item.detail_from == view.id):
+            x, y = detail.detail_center
+            dx, dy = _projected_origin(view, model_origin)
+            w, h = (value / 2 for value in detail.detail_size)
+            lx, ly, hx, hy = x - dx - w, y - dy - h, x - dx + w, y - dy + h
+            lines.append(_line("DETAIL", [paper(lx, ly), paper(hx, ly), paper(hx, hy), paper(lx, hy), paper(lx, ly)]))
+            px, py = paper(hx, hy)
+            texts.append(_text(detail.id, (px + 0.8, py + 0.8), 2.4, "DETAIL"))
+        texts.append(_text(title, (origin[0] - 7, sheet_box[1] + row * cell_height + 3), 3))
+        if drawing.dimension_extents and view.kind not in ("isometric", "detail"):
+            _dimension_lines((*low, *high), measured, lines, texts)
+
+    texts.extend(_text(note.text, note.position, layer="NOTE") for note in drawing.notes)
+    if drawing.include_bom:
+        _bill_of_materials(width, bom, lines, texts)
+    return {"width": width, "height": height, "scale": sheet_scale, "scale_label": _scale_label(sheet_scale),
+            "views": summaries, "lines": lines, "texts": texts, **({"bom": bom} if drawing.include_bom else {}),
+            **({"annotations": annotations} if annotations else {})}
+
+
+def _font():
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    name = "VibeCADChinese"
+    if name in pdfmetrics.getRegisteredFontNames():
+        return name
+    candidates = [os.environ.get("VIBECATIA_DRAWING_FONT"), "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                  "C:/Windows/Fonts/NotoSansSC-VF.ttf"]
+    for font in candidates:
+        if font and Path(font).is_file():
+            pdfmetrics.registerFont(TTFont(name, font))
+            return name
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    return "STSong-Light"
+
+
+def _pdf(pages, path):
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen.canvas import Canvas
+
+    canvas = Canvas(str(path))
+    font = _font()
+    for page in pages:
+        canvas.setPageSize((page["width"] * mm, page["height"] * mm))
+        _pdf_page(page, canvas, font, mm)
+        canvas.showPage()
+    canvas.save()
+
+
+def _pdf_page(data, canvas, font, mm):
+    for line in data["lines"]:
+        canvas.setLineWidth((0.28 if line["layer"] in {"VISIBLE", "FRAME"} else 0.14) * mm)
+        if line["layer"] in {"HIDDEN", "CENTER", "DETAIL", *PATTERN_LAYERS}:
+            canvas.setDash([1.5 * mm, 1.1 * mm])
+        else:
+            canvas.setDash()
+        if "circle" in line:
+            circle = line["circle"]
+            canvas.circle(*(value * mm for value in circle["center"]), circle["radius"] * mm)
+            continue
+        vector = canvas.beginPath()
+        first, *remaining = line["points"]
+        vector.moveTo(first[0] * mm, first[1] * mm)
+        for x, y in remaining:
+            vector.lineTo(x * mm, y * mm)
+        canvas.drawPath(vector)
+    for text in data["texts"]:
+        canvas.setFont(font, text["size"] * mm)
+        x, y = text["position"]
+        canvas.drawString(x * mm, y * mm, text["text"])
+
+def _dxf(pages, path):
+    import ezdxf
+    from ezdxf import units
+
+    document = ezdxf.new("R2010", setup=True)
+    document.units = units.MM
+    for name in ("FRAME", "VISIBLE", "HIDDEN", "DIMENSION", "LABEL", "NOTE", "CENTER", "HOLE", "BOM",
+                 "DATUM", "TOLERANCE", "ROUGHNESS", "BALLOON", "DETAIL", *sorted(PATTERN_LAYERS)):
+        document.layers.new(name, dxfattribs={"linetype": "DASHED" if name in {"HIDDEN", "CENTER", "DETAIL", *PATTERN_LAYERS} else "Continuous"})
+    _dxf_page(pages[0], document.modelspace())
+    for index, page in enumerate(pages[1:], 2):
+        layout = document.layouts.new(f"Sheet {index}")
+        layout.page_setup(size=(page["width"], page["height"]), margins=(0, 0, 0, 0), units="mm")
+        _dxf_page(page, layout)
+    document.saveas(path)
+
+
+def _dxf_page(data, space):
+    for line in data["lines"]:
+        attributes = {"layer": line["layer"]}
+        if "circle" in line:
+            circle = line["circle"]
+            space.add_circle(circle["center"], circle["radius"], dxfattribs=attributes)
+        elif len(line["points"]) == 2:
+            start, end = line["points"]
+            space.add_line(start, end, dxfattribs=attributes)
+        else:
+            space.add_lwpolyline(line["points"], dxfattribs=attributes)
+    for text in data["texts"]:
+        space.add_text(text["text"], dxfattribs={"layer": text["layer"], "height": text["size"], "insert": text["position"]})
+
+
+def _occurrences(source, definitions, exported, item_numbers):
+    parts, placements = exported
+    sources = {(item.assembly_id, item.revision): item for item in definitions if hasattr(item, "assembly_id")}
+
+    def read(identifier, revision):
+        current = sources[identifier, revision]
+        return definitions[current][1], {
+            key: {"rotation": pose.rotation.as_euler("xyz", degrees=True, suppress_warnings=True),
+                  "translation": pose.translation} for key, pose in placements[current].items()
+        }
+
+    solved = assembly_context.occurrences(source.assembly_id, source.revision, read)
+    return [(path, " / ".join(names), item_numbers[part], bd.Vector(pose.point(tuple(parts[part].shape.bounding_box().center()))))
+            for path, (names, part, pose) in solved.items()]
+
+
+def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, format=None):
+    try:
+        layouts = [drawing, *drawing.additional_pages]
+        has_flat = any(view.kind == "flat_pattern" for page in layouts for view in page.views)
+        has_bom = any(page.include_bom for page in layouts)
+        exported = ({}, {}) if has_bom or has_flat else None
+        shape, _, _, _, quantities = assemble(root, definitions, assets, exported=exported)
+        bom = [{"item": number, "name": definitions[source][0], "revision": source.revision, "quantity": count}
+               for number, (source, count) in enumerate(quantities.items(), 1)] if has_bom else []
+        occurrences = _occurrences(drawing.source, definitions, exported, dict(zip(quantities, range(1, len(bom) + 1)))) if has_bom else ()
+        flats = exported[0][drawing.source].flat_profiles if has_flat else None
+        pages = []
+        for index, layout in enumerate(layouts, 1):
+            try:
+                pages.append(sheet(shape, layout, definitions[drawing.source][0], bom, occurrences, flats, drawing.source.revision))
+            except (GeometryError, RuntimeError, ValueError) as error:
+                if len(layouts) == 1:
+                    raise
+                raise GeometryError(getattr(error, "feature", "drawing"), f"第 {index} 页 · {error}") from error
+        if output is not None:
+            exporters = {"pdf": _pdf, "dxf": _dxf}
+            exporters[format](pages, output)
+        summaries = [{key: page[key] for key in ("width", "height", "scale", "scale_label", "views", "bom", "annotations") if key in page}
+                     for page in pages]
+        preview = {**pages[0], **({"additional_pages": pages[1:]} if len(pages) > 1 else {})}
+        summary = {**summaries[0], **({"additional_pages": summaries[1:]} if len(pages) > 1 else {})}
+        return {"sheet": preview, "measurements": summary}
+    except (GeometryError, RuntimeError, ValueError) as error:
+        return {"error": {"feature": getattr(error, "feature", "drawing"), "message": str(error)}}

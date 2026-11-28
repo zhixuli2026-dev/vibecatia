@@ -1,0 +1,524 @@
+"""Versioned source references and rigid instances for mechanical assemblies."""
+
+from math import ceil, hypot
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field, FiniteFloat, StringConstraints, model_validator
+
+from .inspection_model import Mechanism
+from .model import (AxisName, DatumMark, EdgeReference, FaceSide, Identifier, OrientationMark, PlanarFaceReference, PositionMark,
+                    PublicationName, Record, SurfaceToleranceMark)
+from .schematic_model import Schematic
+
+
+Revision = Annotated[int, Field(ge=1)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+Vector = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
+Channel = Annotated[FiniteFloat, Field(ge=0, le=1)]
+Color = tuple[Channel, Channel, Channel, Channel]
+
+
+class PartSource(Record):
+    kind: Literal["part"]
+    project_id: UUID
+    revision: Revision
+
+
+class AssemblySource(Record):
+    kind: Literal["assembly"]
+    assembly_id: UUID
+    revision: Revision
+
+
+Source = Annotated[PartSource | AssemblySource, Field(discriminator="kind")]
+
+
+OccurrencePath = Annotated[tuple[Identifier, ...], Field(min_length=1, max_length=8)]
+
+
+class AssemblyFaceReference(Record):
+    path: OccurrencePath
+    part: PartSource
+    geometry: PlanarFaceReference
+
+
+class AssemblyEdgeReference(Record):
+    path: OccurrencePath
+    part: PartSource
+    geometry: EdgeReference
+
+
+class AssemblyDatum(DatumMark):
+    reference: AssemblyFaceReference | AssemblyEdgeReference
+    other_targets: Annotated[list[AssemblyFaceReference], Field(max_length=15)] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def common_plane(self):
+        if self.other_targets and (not isinstance(self.reference, AssemblyFaceReference)
+                                   or len(set((self.reference, *self.other_targets))) != 1 + len(self.other_targets)):
+            raise ValueError("多面基准须引用不同的共面平面。")
+        return self
+
+
+DatumBoundaries = Annotated[dict[Identifier, Literal["MMB", "LMB"]], Field(max_length=3)]
+
+
+class AssemblyFlatness(SurfaceToleranceMark):
+    kind: Literal["flatness"]
+    reference: AssemblyFaceReference
+
+
+class AssemblyOrientation(OrientationMark):
+    reference: AssemblyFaceReference
+    datum_boundaries: DatumBoundaries = Field(default_factory=dict, exclude_if=lambda value: not value)
+
+
+class PositionRefinement(Record):
+    value_mm: Annotated[FiniteFloat, Field(gt=0, le=100)]
+    datums: Annotated[list[Identifier], Field(max_length=3)] = Field(default_factory=list)
+    material: Literal["MMC", "LMC"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    datum_boundaries: DatumBoundaries = Field(default_factory=dict, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def distinct_datums(self):
+        if len(self.datums) != len(set(self.datums)):
+            raise ValueError("复合公差框内同一格的基准引用须各不相同。")
+        return self
+
+
+class AssemblyPosition(PositionMark):
+    reference: AssemblyEdgeReference
+    other_targets: Annotated[list[AssemblyEdgeReference], Field(max_length=15)] = Field(default_factory=list, exclude_if=lambda value: not value)
+    refinements: Annotated[list[PositionRefinement], Field(max_length=2)] = Field(default_factory=list, exclude_if=lambda value: not value)
+    datum_boundaries: DatumBoundaries = Field(default_factory=dict, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def composite_targets(self):
+        if len(set((self.reference, *self.other_targets))) != 1 + len(self.other_targets):
+            raise ValueError("同一组位置度目标须引用不同的孔。")
+        return self
+
+
+AssemblyManufacturingMark = Annotated[AssemblyDatum | AssemblyPosition | AssemblyFlatness | AssemblyOrientation, Field(discriminator="kind")]
+
+
+class Instance(Record):
+    id: Identifier
+    name: Name
+    source: Source
+    translation: Vector = (0, 0, 0)
+    rotation: Vector = (0, 0, 0)
+    fixed: bool = Field(default=False, exclude_if=lambda value: not value)
+    color: Color | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ComponentFace(Record):
+    instance: Identifier
+    side: FaceSide | None = Field(default=None, exclude_if=lambda value: value is None)
+    publication: PublicationName | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def selector(self):
+        if (self.side is None) == (self.publication is None):
+            raise ValueError("Select an outer side or a published plane")
+        return self
+
+
+class ComponentPoint(Record):
+    instance: Identifier
+    point: Vector = (0, 0, 0)
+    publication: PublicationName | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ComponentAxis(Record):
+    instance: Identifier
+    axis: AxisName = "Z"
+    origin: Vector = (0, 0, 0)
+    publication: PublicationName | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class PlaneMate(Record):
+    kind: Literal["plane"]
+    id: Identifier
+    first: ComponentFace
+    second: ComponentFace
+    gap: FiniteFloat = 0
+    opposite: bool = True
+
+
+class PointMate(Record):
+    kind: Literal["coincident"]
+    id: Identifier
+    first: ComponentPoint
+    second: ComponentPoint
+
+
+class AxisMate(Record):
+    kind: Literal["coaxial"]
+    id: Identifier
+    first: ComponentAxis
+    second: ComponentAxis
+    opposite: bool = False
+
+
+class AngleMate(Record):
+    kind: Literal["angle"]
+    id: Identifier
+    first: ComponentAxis
+    second: ComponentAxis
+    angle: Annotated[FiniteFloat, Field(ge=0, le=180)]
+
+
+Mate = Annotated[PlaneMate | PointMate | AxisMate | AngleMate, Field(discriminator="kind")]
+
+
+class MechanismDefinition(Record):
+    id: Identifier
+    name: Name
+    motion: Mechanism
+
+
+class ToleranceTerm(Record):
+    first: ComponentFace
+    second: ComponentFace
+    sign: Literal[-1, 1] = 1
+    lower_mm: Annotated[FiniteFloat, Field(ge=-1000, le=0)] = 0
+    upper_mm: Annotated[FiniteFloat, Field(ge=0, le=1000)] = 0
+
+    @model_validator(mode="after")
+    def distinct_planes(self):
+        if self.first == self.second:
+            raise ValueError("A tolerance term needs two distinct plane references")
+        return self
+
+
+class AngularTolerance(Record):
+    id: Identifier
+    instance: Identifier
+    pivot_mm: Vector = (0, 0, 0)
+    axis_direction: Vector = (0, 0, 1)
+    limits_deg: tuple[Annotated[FiniteFloat, Field(ge=-45, le=0)], Annotated[FiniteFloat, Field(ge=0, le=45)]]
+
+    @model_validator(mode="after")
+    def usable(self):
+        if hypot(*self.axis_direction) < 1e-9 or self.limits_deg[0] >= self.limits_deg[1]:
+            raise ValueError("An angular tolerance needs a nonzero axis and distinct angular limits")
+        return self
+
+
+class ToleranceStack(Record):
+    id: Identifier
+    name: Name
+    axis: AxisName
+    axis_direction: Vector | None = Field(default=None, exclude_if=lambda value: value is None)
+    terms: Annotated[list[ToleranceTerm], Field(min_length=1, max_length=12)]
+    limits_mm: tuple[FiniteFloat, FiniteFloat]
+    angular_sources: Annotated[list[AngularTolerance], Field(max_length=12)] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+
+    @model_validator(mode="after")
+    def ordered_limits(self):
+        if self.limits_mm[0] > self.limits_mm[1]:
+            raise ValueError("Set the acceptance limits from lower to upper")
+        if self.axis_direction is not None and hypot(*self.axis_direction) < 1e-9:
+            raise ValueError("A projected tolerance stack needs a nonzero direction")
+        if len({item.id for item in self.angular_sources}) != len(self.angular_sources) or len({
+                item.instance for item in self.angular_sources}) != len(self.angular_sources):
+            raise ValueError("Specify one independent angular tolerance per affected instance")
+        if any(item.instance not in self.components() for item in self.angular_sources):
+            raise ValueError("Angular tolerances must target instances used by a dimension")
+        return self
+
+    def components(self):
+        return {plane.instance for term in self.terms for plane in (term.first, term.second)}
+
+
+class RoutePort(Record):
+    instance: Identifier
+    publication: PublicationName
+    reversed: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class Route(Record):
+    id: Identifier
+    name: Name
+    first: RoutePort
+    second: RoutePort
+    diameter_mm: Annotated[FiniteFloat, Field(ge=0.001, le=10000)]
+    bend_radius_mm: Annotated[FiniteFloat, Field(ge=0.001, le=100000)]
+    lead_mm: Annotated[FiniteFloat, Field(ge=0.001, le=100000)]
+    clearance_mm: Annotated[FiniteFloat, Field(ge=0, le=10000)] = 1
+    via: Annotated[list[Vector], Field(max_length=12, exclude_if=lambda value: not value)] = Field(default_factory=list)
+    obstacles: Annotated[list[Identifier], Field(max_length=24, exclude_if=lambda value: not value)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def clearances(self):
+        if self.first.instance == self.second.instance:
+            raise ValueError("A route joins two distinct component ports")
+        if self.bend_radius_mm <= self.diameter_mm / 2:
+            raise ValueError("Route bend radius must exceed the outer radius")
+        if len(set(self.obstacles)) != len(self.obstacles) or {self.first.instance, self.second.instance}.intersection(self.obstacles):
+            raise ValueError("Route obstacle checks need distinct components outside the connected pair")
+        return self
+
+    def components(self):
+        return {self.first.instance, self.second.instance, *self.obstacles}
+
+
+class PipeRoute(Route):
+    kind: Literal["pipe"]
+    wall_mm: Annotated[FiniteFloat, Field(gt=0, le=5000)]
+
+    @model_validator(mode="after")
+    def positive_bore(self):
+        if self.wall_mm * 2 >= self.diameter_mm:
+            raise ValueError("Pipe wall thickness must leave a positive bore")
+        return self
+
+
+Pin = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+
+
+class Conductor(Record):
+    id: Identifier
+    first_pin: Pin
+    second_pin: Pin
+    area_mm2: Annotated[FiniteFloat, Field(gt=0, le=5000)]
+    termination_extra_mm: Annotated[FiniteFloat, Field(ge=0, le=10000)] = 0
+
+
+class HarnessRoute(Route):
+    kind: Literal["harness"]
+    wires: Annotated[list[Conductor], Field(min_length=1, max_length=32)]
+
+    @model_validator(mode="after")
+    def unique_wires(self):
+        for name in ("id", "first_pin", "second_pin"):
+            if len({getattr(wire, name) for wire in self.wires}) != len(self.wires):
+                raise ValueError("Harness wire identifiers and terminal pins must be unique within each segment")
+        return self
+
+
+AssemblyRoute = Annotated[PipeRoute | HarnessRoute, Field(discriminator="kind")]
+
+
+class HarnessSegment(Record):
+    route: Identifier
+    wire: Identifier
+
+
+class HarnessCircuit(Record):
+    id: Identifier
+    name: Name
+    segments: Annotated[list[HarnessSegment], Field(min_length=2, max_length=48)]
+
+    def edges(self, routes):
+        for segment in self.segments:
+            route = routes.get(segment.route)
+            wire = next((item for item in route.wires if item.id == segment.wire), None) if isinstance(route, HarnessRoute) else None
+            if wire is None:
+                raise ValueError(f"Circuit {self.name} references missing harness wire {segment.route}/{segment.wire}")
+            yield segment, (route.first.instance, wire.first_pin), (route.second.instance, wire.second_pin)
+
+
+class AnnotationView(Record):
+    id: Identifier
+    name: Name
+    orientation: Literal["iso", "top", "front", "right"]
+    marks: Annotated[list[Identifier], Field(min_length=1, max_length=48)]
+
+
+class Assembly(Record):
+    instances: Annotated[list[Instance], Field(min_length=1, max_length=64)]
+    mates: Annotated[list[Mate], Field(max_length=96)] = Field(default_factory=list, exclude_if=lambda value: not value)
+    mechanisms: Annotated[list[MechanismDefinition], Field(max_length=16)] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+    tolerance_stacks: Annotated[list[ToleranceStack], Field(max_length=16)] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+    routes: Annotated[list[AssemblyRoute], Field(max_length=16)] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+    harness_circuits: Annotated[list[HarnessCircuit], Field(max_length=32)] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+    schematics: Annotated[list[Schematic], Field(max_length=16)] = Field(default_factory=list, exclude_if=lambda value: not value)
+    manufacturing_marks: Annotated[list[AssemblyManufacturingMark], Field(max_length=48)] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+    annotation_views: Annotated[list[AnnotationView], Field(max_length=16)] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def unique_instances(self):
+        identifiers = {instance.id for instance in self.instances}
+        if len(identifiers) != len(self.instances):
+            raise ValueError("Assembly instance identifiers must be unique")
+        if len({mate.id for mate in self.mates}) != len(self.mates):
+            raise ValueError("Assembly mate identifiers must be unique")
+        for mate in self.mates:
+            pair = {mate.first.instance, mate.second.instance}
+            if len(pair) != 2 or not pair <= identifiers:
+                raise ValueError(f"Mate {mate.id} must reference two distinct instances")
+        if len({item.id for item in self.mechanisms}) != len(self.mechanisms):
+            raise ValueError("Mechanism identifiers must be unique")
+        for item in self.mechanisms:
+            missing = item.motion.components() - identifiers
+            if missing:
+                raise ValueError(f"Mechanism {item.id} requires these instances: {', '.join(sorted(missing))}")
+        if len({item.id for item in self.tolerance_stacks}) != len(self.tolerance_stacks):
+            raise ValueError("Tolerance stack identifiers must be unique")
+        for stack in self.tolerance_stacks:
+            if not stack.components() <= identifiers:
+                raise ValueError(f"Tolerance stack {stack.id} references a missing instance")
+        if len({item.id for item in self.routes}) != len(self.routes):
+            raise ValueError("Route identifiers must be unique")
+        for route in self.routes:
+            if not route.components() <= identifiers:
+                raise ValueError(f"Route {route.id} references a missing port or obstacle component")
+        if len({item.id for item in self.harness_circuits}) != len(self.harness_circuits):
+            raise ValueError("Harness circuit identifiers must be unique")
+        route_by_id = {route.id: route for route in self.routes}
+        assigned = set()
+        terminals = {}
+        for circuit in self.harness_circuits:
+            for segment, first, second in circuit.edges(route_by_id):
+                key = segment.route, segment.wire
+                if key in assigned:
+                    raise ValueError(f"Harness wire {segment.route}/{segment.wire} can belong to one circuit only")
+                assigned.add(key)
+                for node in (first, second):
+                    if terminals.setdefault(node, circuit.id) != circuit.id:
+                        raise ValueError(f"Terminal {node[0]}/{node[1]} is joined to distinct harness circuits")
+        if len({item.id for item in self.schematics}) != len(self.schematics):
+            raise ValueError("连接示意图编号须各不相同。")
+        marked = self.manufacturing_marks
+        datums = [item for item in marked if isinstance(item, AssemblyDatum)]
+        datum_ids = {item.id for item in datums}
+        cylindrical = {item.id for item in datums if isinstance(item.reference, AssemblyEdgeReference)}
+        mark_ids = {item.id for item in marked}
+        if len(mark_ids) != len(marked) or len({item.letter for item in datums}) != len(datums):
+            raise ValueError("Assembly marks and datum letters must be unique in the assembly")
+        for item in marked:
+            if item.reference.path[0] not in identifiers:
+                raise ValueError(f"Manufacturing mark {item.id} references a missing occurrence")
+            if isinstance(item, (AssemblyPosition, AssemblyDatum)):
+                if any(target.path[0] not in identifiers for target in item.other_targets):
+                    raise ValueError(f"Manufacturing mark {item.id} references a missing pattern occurrence")
+            if isinstance(item, (AssemblyPosition, AssemblyOrientation)):
+                frames = (item, *item.refinements) if isinstance(item, AssemblyPosition) else (item,)
+                for frame in frames:
+                    if set(frame.datums) - datum_ids:
+                        raise ValueError(f"Manufacturing mark {item.id} references a missing assembly datum")
+                    if not set(frame.datum_boundaries) <= cylindrical.intersection(frame.datums):
+                        raise ValueError(f"总装标注 {item.id} 的材料边界须关联该行有效的圆柱基准。")
+        if (len({item.id for item in self.annotation_views}) != len(self.annotation_views)
+                or len({item.name.casefold() for item in self.annotation_views}) != len(self.annotation_views)):
+            raise ValueError("总装标注视图的编号与名称须各不相同。")
+        for view in self.annotation_views:
+            if len(set(view.marks)) != len(view.marks) or not set(view.marks) <= mark_ids:
+                raise ValueError(f"标注视图 {view.name} 须使用本装配中存在且互不重复的标注。")
+        return self
+
+
+class Candidate(Record):
+    base_revision: Annotated[int, Field(ge=0)]
+    document: Assembly
+
+
+class ManufacturingGeometryPick(Record):
+    kind: Literal["face", "edge"]
+    path: OccurrencePath
+    point: Vector
+    normal: Vector
+    tolerance: Annotated[FiniteFloat, Field(gt=0, le=5)]
+
+
+class ManufacturingPick(Candidate):
+    pick: ManufacturingGeometryPick
+
+
+class ManufacturingOccurrence(Candidate):
+    path: OccurrencePath
+
+
+class Submission(Candidate):
+    command_id: UUID
+
+
+class DragTarget(Record):
+    instance: Identifier
+    translation: Vector
+
+
+class Drag(Candidate):
+    drag: DragTarget
+
+
+class Explosion(Record):
+    axis: AxisName = "X"
+    spacing: Annotated[FiniteFloat, Field(ge=0, le=10000)] = 20
+
+
+class ExplodedCandidate(Candidate):
+    explosion: Explosion
+
+
+class InterferencePair(Record):
+    first: Identifier
+    second: Identifier
+
+    @model_validator(mode="after")
+    def distinct_instances(self):
+        if self.first == self.second:
+            raise ValueError("Select two distinct instances")
+        return self
+
+
+class ContactPlane(Record):
+    instance: Identifier
+    side: FaceSide
+
+
+class ContactMaterial(Record):
+    modulus_mpa: Annotated[FiniteFloat, Field(ge=0.01, le=1000000)]
+    depth_mm: Annotated[FiniteFloat, Field(ge=0.01, le=10000)]
+    heat_capacity_j_k: Annotated[FiniteFloat, Field(ge=0.001, le=10000000)]
+    temperature_c: Annotated[FiniteFloat, Field(ge=-273.15, le=2000)] = 20
+    thermal_cells: Annotated[int, Field(ge=1, le=24)] = Field(default=1, exclude_if=lambda value: value == 1)
+    conductivity_w_m_k: Annotated[FiniteFloat, Field(ge=0.001, le=10000)] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+    @model_validator(mode="after")
+    def heat_in_depth(self):
+        if self.thermal_cells > 1 and self.conductivity_w_m_k is None:
+            raise ValueError("A through-thickness thermal mesh requires a thermal conductivity")
+        return self
+
+
+class ContactRun(Record):
+    moving: ContactPlane
+    stop: ContactPlane
+    moving_material: ContactMaterial
+    stop_material: ContactMaterial
+    mass_kg: Annotated[FiniteFloat, Field(ge=0.001, le=100000)]
+    initial_speed_mm_s: Annotated[FiniteFloat, Field(ge=-100000, le=100000)]
+    force_n: Annotated[FiniteFloat, Field(ge=-1000000, le=1000000)] = 0
+    damping_ns_mm2: Annotated[FiniteFloat, Field(ge=0, le=1000)] = 0
+    guide_friction: Annotated[FiniteFloat, Field(ge=0, le=2)] = 0
+    guide_preload_n: Annotated[FiniteFloat, Field(ge=0, le=1000000)] = 0
+    heat_share_moving: Annotated[FiniteFloat, Field(ge=0, le=1)] = 0.5
+    conductance_w_k: Annotated[FiniteFloat, Field(ge=0, le=100000)] = 0
+    duration_s: Annotated[FiniteFloat, Field(ge=0.00001, le=30)]
+    sample_step_s: Annotated[FiniteFloat, Field(ge=0.000001, le=10)]
+
+    @model_validator(mode="after")
+    def usable(self):
+        if self.moving.instance == self.stop.instance:
+            raise ValueError("Select different moving and stop components")
+        if self.sample_step_s > self.duration_s or ceil(self.duration_s / self.sample_step_s) > 500:
+            raise ValueError("Choose a sampling interval producing between 2 and 501 samples")
+        return self

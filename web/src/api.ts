@@ -1,0 +1,345 @@
+export type Feature = {
+  id: string;
+  kind: string;
+  [key: string]: unknown;
+};
+
+export type SketchPoint = [number, number];
+export type Point3 = [number, number, number];
+export type ParameterUnit = "mm" | "cm" | "m" | "inch" | "deg" | "rad" | "scalar";
+export type ParameterValue = number | { value: number; unit: ParameterUnit } | { expression: string };
+export type FacePick = { point: Point3; normal: Point3; tolerance: number; source?: string };
+export type FaceSide = "+X" | "-X" | "+Y" | "-Y" | "+Z" | "-Z";
+export type PlanarFaceReference = { source: string } & (
+  { side: FaceSide; normal?: never; plane_distance?: never; region_point?: never }
+  | { side?: never; normal: Point3; plane_distance?: number; region_point?: Point3 }
+);
+export type PlaneFrame = { origin: Point3; direction: Point3; x_direction: Point3 };
+export type FramePlacement = { translation?: Point3; rotation?: Point3 };
+type PublicationLink = FramePlacement & { project_id: string; revision: number; publication: string };
+export type LinkedPlane = PublicationLink & { kind: "publication"; frame?: PlaneFrame };
+export type LinkedPoint = PublicationLink & { kind: "point_publication"; frame?: { origin: Point3 } };
+export type LinkedAxis = PublicationLink & { kind: "axis_publication"; frame?: { origin: Point3; direction: Point3 } };
+export type LinkedDatum = LinkedPlane | LinkedPoint | LinkedAxis;
+export type FixedPlane = FramePlacement & { kind: "fixed_plane"; frame: PlaneFrame };
+export type DatumPlaneReference = { kind: "datum_plane"; source: string; plane?: "XY" | "XZ" | "YZ" };
+export type DatumAxisReference = { kind: "datum_axis"; source: string; axis?: "X" | "Y" | "Z" };
+export type DatumPointReference = { kind: "datum_point"; source: string };
+export type PlaneSupport = PlanarFaceReference | LinkedPlane | FixedPlane | DatumPlaneReference;
+export type FaceSelection = { reference: PlanarFaceReference; vertices: Point3[]; triangles: Point3[] };
+export type EdgeReference = { source: string } & (
+  { adjacent: [PlanarFaceReference, PlanarFaceReference] } | { samples: Point3[] } |
+  { rim: { plane: PlanarFaceReference; center: Point3 } }
+);
+export type EdgeSelection = { reference: EdgeReference; vertices: Point3[] };
+export type PortConnector = { kind: "pipe"; standard: string; nominal_mm: number } |
+  { kind: "electrical"; standard: string; pins: string[] };
+export type Publication = { kind: "plane"; reference: PlanarFaceReference } |
+  { kind: "point"; position: [Dimension, Dimension, Dimension] } |
+  { kind: "axis"; origin: [Dimension, Dimension, Dimension]; direction: "X" | "Y" | "Z"; connector?: PortConnector } |
+  { kind: "circular_edge"; component: "point" | "axis"; reference: EdgeReference } |
+  { kind: "feature_hole"; component: "point" | "axis"; source: string; center: string } |
+  { kind: "datum"; source: string; component?: "XY" | "XZ" | "YZ" | "X" | "Y" | "Z" | "origin" | null };
+export type PublishedFrame = { kind: "plane" | "axis" | "point"; origin: Point3; direction?: Point3; x_direction?: Point3; connector?: PortConnector };
+export type DatumFrame = Omit<PublishedFrame, "kind"> & { kind: PublishedFrame["kind"] | "system" };
+export type Dimension = number | { parameter: string };
+export type HoleCenter = [Dimension, Dimension] | { id: string; point: [Dimension, Dimension] };
+export type PointConstraint =
+  | { kind: "fixed"; id: string; point: string; position: [Dimension, Dimension] }
+  | { kind: "horizontal" | "vertical" | "coincident"; id: string; points: [string, string] }
+  | { kind: "distance" | "delta_x" | "delta_y"; id: string; points: [string, string]; value: Dimension; reference?: boolean };
+
+export type SketchEntity = { id: string; construction?: boolean } & (
+  { kind: "line"; points: [string, string] } |
+  { kind: "circle"; center: string; radius: number } |
+  { kind: "arc"; center: string; points: [string, string]; clockwise: boolean } |
+  { kind: "spline"; points: string[]; closed?: boolean }
+);
+
+export type EntityConstraint =
+  | { kind: "radius" | "diameter"; id: string; entity: string; value: Dimension; reference?: boolean }
+  | { kind: "parallel" | "perpendicular" | "equal_length" | "concentric" | "equal_radius" | "tangent";
+    id: string; entities: [string, string]; tangent_mode?: "external" | "internal" }
+  | { kind: "angle"; id: string; entities: [string, string]; value: Dimension; reference?: boolean }
+  | { kind: "point_on"; id: string; point: string; entity: string }
+  | { kind: "symmetric"; id: string; points: [string, string]; entity: string };
+
+export type SketchConstraint = PointConstraint | EntityConstraint;
+export type SketchOperation = { kind: "trim"; entity: string; tool: string; keep: "start" | "end"; near?: SketchPoint }
+  | { kind: "offset"; entities: string[]; distance: Dimension }
+  | { kind: "mirror"; entities: string[]; axis: string }
+  | { kind: "project"; reference: EdgeReference; construction: boolean; entity?: string }
+  | { kind: "drag_point"; point: string; position: SketchPoint };
+
+export type ConstrainedSketch = Feature & {
+  kind: "constrained_sketch";
+  plane: "XY" | "XZ" | "YZ";
+  offset: Dimension;
+  support?: PlaneSupport;
+  points: Record<string, SketchPoint>;
+  outline: string[];
+  constraints: SketchConstraint[];
+  entities?: SketchEntity[];
+  projections?: { entity: string; reference: EdgeReference }[];
+};
+
+export type SketchSolution = {
+  open_points?: string[];
+  points: Record<string, SketchPoint>;
+  degrees_of_freedom: number;
+  status: "fully_constrained" | "underconstrained" | "redundant" | "inconsistent";
+  profile: "closed" | "open" | "invalid" | "unsolved";
+  conflicts: string[];
+  redundant: string[];
+  radii?: Record<string, number>;
+  curves?: Record<string, SketchPoint[]>;
+  reference_dimensions?: Record<string, { value: number; unit: "mm" | "deg" }>;
+};
+
+export type GeometryMeasurement = { kind: "distance" | "angle" | "length" | "radius" | "diameter" | "area" | "thickness" | "hole_clearance" | "curvature_comb";
+  value: number; unit: "mm" | "mm2" | "deg" | "per_mm"; segments: Point3[][] };
+
+export type DesignCheck = { id: string; left: string; relation: "lt" | "le" | "eq" | "ge" | "gt"; right: string;
+  severity: "warning" | "error" };
+export type PartMaterial = { name: string; density_kg_m3: number; young_modulus_mpa?: number | null; poisson_ratio?: number | null };
+export type FeatureTemplate = { name: string; outputs: string[]; parameters: Record<string, string>; planes: Record<string, string> };
+export type TemplateInstance = { template_project_id: string; template_revision: number; template: string; prefix: string;
+  parameters: Record<string, Exclude<ParameterValue, { expression: string }> | { parameter: string }>;
+  planes: Record<string, PlaneSupport> };
+
+export type ManufacturingMark = { id: string } & ({ kind: "diameter"; reference: EdgeReference } |
+  { kind: "datum"; reference: PlanarFaceReference; letter: string } |
+  { kind: "flatness" | "surface_profile"; reference: PlanarFaceReference; value_mm: number } |
+  { kind: "parallelism" | "perpendicularity"; reference: PlanarFaceReference; value_mm: number; datums: string[] } |
+  { kind: "position"; reference: EdgeReference; value_mm: number; datums: string[]; material?: "MMC" | "LMC" });
+export type MeasuredMark = { id: string; kind: ManufacturingMark["kind"]; source: string; value_mm: number | null; position_mm: Point3;
+  letter?: string; datums?: { id: string; letter: string }[]; material?: "MMC" | "LMC" | null };
+type DrapePeak = { value: number; point_mm: Point3; uv?: [number, number] };
+export type LaminateReport = { support: string; ply_count: number; mass_kg: number;
+  drape?: { status: "exceeds_limits" | "within_limits"; failed: { zone: string; ply: string }[];
+    maximum_shear_deg: number; maximum_strain_percent: number; method?: "orthotropic_energy"; guide?: string };
+  zones: { id: string; thickness_mm: number; plies: { id: string; material: string; angle_deg: number; thickness_mm: number;
+    width_mm: number; height_mm: number; mass_kg: number; role?: "ply" | "cut" | "lap";
+    drape?: { within_limits: boolean; maximum_shear: DrapePeak; maximum_yarn_strain: DrapePeak; maximum_fiber_deviation: DrapePeak;
+      maximum_slip?: DrapePeak; wrinkle_amplitude?: DrapePeak } }[];
+    drops?: { axis: string; station: number; span: [number, number]; point_mm: Point3; ply_count_change: number;
+      thickness_step_mm: number; spacing_mm: number | null; within_limits: boolean }[] }[];
+  overlaps?: { id: string; zones: [string, string]; minimum_width_mm: number; maximum_width_mm: number; continuous_solid: boolean }[];
+  transitions: { zones: [string, string]; ply_count_change: number; angle_step_deg: number; thickness_step_mm: number;
+    material_changes: number; point_mm: Point3; within_limits: boolean }[] };
+type MoldStageStatus = "blocked" | "interference" | "sampled_clear" | "continuous_clear" | "indeterminate";
+type MoldTravel = { component: string; from_mm: number; to_mm: number };
+type MoldStage = MoldTravel & { status: MoldStageStatus; co_moves?: MoldTravel[];
+  blocking?: { component: string; minimum_mm: number; actual_mm: number }[];
+  worst?: { moving: string; obstacle: string; overlap_mm3: number; point_mm: Point3; travel_mm: number };
+  continuous?: { status: "interference" | "indeterminate" | "continuous_clear"; pairs_checked: number;
+    intervals: { moving: string; obstacle: string; progress: [number, number]; status: "interference" | "indeterminate";
+      witness?: { progress: number; overlap_mm3: number; point_mm: Point3 } }[] } };
+export type MoldReport = { axis: string; parting_loops: number; parting_length_mm: number; parting_area_mm2: number; parting_point_mm: Point3;
+  parting_surface?: string; parting_faces?: number;
+  core_volume_mm3: number; cavity_volume_mm3: number; minimum_sampled_draft_deg: number | null; maximum_overlap_mm3: number;
+  opening_direction?: Point3;
+  opening_program?: { status: MoldStageStatus; positions_mm: Record<string, number>; stages: MoldStage[] };
+  draft_risks: { face: number; half: "core" | "cavity"; angle_deg: number; point_mm: Point3 }[];
+  opening_samples: { travel_mm: number; core_overlap_mm3: number; cavity_overlap_mm3: number;
+    core_insert_overlap_mm3?: number; cavity_insert_overlap_mm3?: number }[];
+  side_pulls?: { id: string; side: string; direction?: Point3; stroke_mm: number; volume_mm3: number; point_mm: Point3; maximum_overlap_mm3: number;
+    samples: { travel_mm: number; product_overlap_mm3: number; tooling_overlap_mm3: number }[] }[] };
+export type MachiningBox = { origin: Point3; size: Point3 };
+export type MachiningTool = { number: number; diameter_mm: number; gauge_mm: number; holder_diameter_mm: number; holder_length_mm: number;
+  tip?: "flat" | "ball"; length_compensation_mm?: number };
+type MachiningOperationSettings = { id: string; tool: number; bottom_mm: number; feed_mm_min: number; spindle_rpm: number };
+export type DrillOperation = MachiningOperationSettings & { centers: [number, number][] };
+export type MillingOperation = MachiningOperationSettings & { kind: "mill"; path: [number, number][]; step_down_mm: number; plunge_mm_min: number };
+export type PocketMilling = Omit<MachiningOperationSettings, "bottom_mm"> & { kind: "pocket_mill"; floor: PlanarFaceReference;
+  step_down_mm: number; step_over_mm: number; wall_allowance_mm: number; plunge_mm_min: number; finish_feed_mm_min: number };
+export type MachiningOperation = DrillOperation | MillingOperation | PocketMilling;
+export type SurfacePocket = Omit<MachiningOperationSettings, "bottom_mm"> & { kind: "surface_pocket"; support_point: Point3;
+  step_down_mm: number; step_over_mm: number; finishing_clearance_mm: number; roughing_allowance_mm: number;
+  finish_feed_mm_min: number; plunge_mm_min: number };
+export type MachinePose = { point_mm: Point3; a_deg: number; c_deg: number; cutting: boolean };
+export type MultiAxisPath = Omit<MachiningOperationSettings, "bottom_mm"> & { kind: "axis_path"; poses: MachinePose[] };
+export type FiveAxisSetup = { linear_joint_limits: MachiningBox; a_limits_deg: [number, number]; c_limits_deg: [number, number];
+  simulation_grid_mm: number; rotary_feed_deg_min: number; pivot_mm: Point3; g54_machine_mm: Point3; rotary_offsets_mm: [number, number] };
+export type MachiningPlan = { id: string; target: string; stock: MachiningBox; fixtures?: MachiningBox[];
+  work_origin: Point3; travel_wcs?: MachiningBox; safe_z_mm: number; tools: MachiningTool[];
+  operations: (MachiningOperation | SurfacePocket | MultiAxisPath)[]; machine?: FiveAxisSetup; volume_tolerance_mm3: number };
+export type MachiningReport = { postprocessor: string; verified: boolean; residual_mm3?: number; overcut_mm3?: number;
+  removed_mm3?: number; simulation?: { grid_cell_mm: Point3; residual_mm3: number; overcut_mm3: number; removed_mm3: number }[];
+  machine?: { segments_checked: number; certified_joint_ranges: Record<string, [number, number]>; holder_clearance_mm: number | null };
+  issues: { description: string; operation?: string; point_mm: Point3 | null; code?: string; axis?: string }[];
+  work_origin_mm?: Point3; safe_z_mm?: number; operations?: ({ operation: string } & (
+    { positions_mm: Point3[] } | { kind: "mill"; path_mm: [number, number][]; depths_mm: number[]; phase?: "rough" | "finish" }
+    | { kind: "xyzac"; start: MachinePose; poses: MachinePose[]; phase: "rough" | "finish" | "multi_axis"; support_area_mm2?: number }
+  ))[] };
+
+export type Document = {
+  parameters: Record<string, ParameterValue>;
+  features: Feature[];
+  outputs: string[];
+  suppressed?: string[];
+  publications?: Record<string, Publication>;
+  configurations?: Record<string, Record<string, ParameterValue>>;
+  active_configuration?: string | null;
+  design_checks?: DesignCheck[];
+  material?: PartMaterial | null;
+  templates?: Record<string, FeatureTemplate>;
+  manufacturing_marks?: ManufacturingMark[];
+  machining_plans?: MachiningPlan[];
+};
+
+export type Project = { id: string; name: string; current_revision: number; is_template?: boolean;
+  parent_project_id?: string | null; role?: "owner" | "editor" | "viewer" };
+
+export type Measurements = {
+  geometric_checks?: GeometryMeasurement[];
+  unit: string;
+  size: [number, number, number];
+  minimum?: Point3;
+  solid_count: number;
+  volume: number;
+  sketches?: Record<string, SketchSolution>;
+  parameter_values?: Record<string, { value: number; unit: string }>;
+  sheet_metal?: Record<string, FlatPattern>;
+  surface_area?: number;
+  panel_retention?: Record<string, { maximum_deviation_mm: number; maximum_at: Point3; rms_deviation_mm: number; sample_count: number }>;
+  region_deformations?: Record<string, { maximum_upper_bound_mm: number; maximum_at: Point3 | null; face_count: number;
+    inner_loops: number; shared_edges: number; continuity?: "g2" | "g3" }>;
+  curve_length?: number;
+  publications?: Record<string, PublishedFrame>;
+  center_of_volume_mm?: Point3;
+  active_configuration?: string | null;
+  design_checks?: { id: string; passed: boolean; severity: DesignCheck["severity"];
+    left: { value: number; unit: string }; right: { value: number; unit: string } }[];
+  mass_properties?: { material: string; density_kg_m3: number; mass_kg: number; center_mm: Point3 };
+  datums?: Record<string, DatumFrame>;
+  manufacturing_marks?: MeasuredMark[];
+  laminates?: Record<string, LaminateReport>;
+  molds?: Record<string, MoldReport>;
+  machining?: Record<string, MachiningReport>;
+};
+
+export type FlatPattern = {
+  length: number; width: number; thickness: number; k_factor: number;
+  allowance_method?: "table";
+  outline?: [number, number][];
+  bends: { id: string; x: number; angle: number; radius: number; allowance: number; direction: "up" | "down";
+    allowance_row?: string; start_y?: number; end_y?: number; points?: [SketchPoint, SketchPoint];
+    forming?: { strain_direction: string; outer_strain: number; strain_limit: number; crack_risk: boolean;
+      springback_deg: number; released_angle_deg: number } }[];
+  holes: { id: string; panel: string; x: number; y: number; diameter: number }[];
+  cutouts?: { id: string; kind: "rectangle" | "slot"; x: number; y: number; length: number; width: number;
+    direction: "along" | "across" }[];
+  forming_marks?: { id: string; x: number; y: number; radius: number; radius_y?: number; height: number;
+    thickness_samples?: { count: number; minimum_mm: number; maximum_mm: number; minimum_at_mm: Point3 } }[];
+  corner_joints?: { id: string; corner: string; clearance_mm: number; required_mm: number; within_limit: boolean }[];
+  forming_material?: { name: string; rolling_direction: "X" | "Y" };
+};
+
+export type RevisionSummary = {
+  revision: number;
+  base_revision: number;
+  agent_proposal_id: string | null;
+  undo_revision: number | null;
+  redo_revision: number | null;
+  navigation_action: "undo" | "redo" | null;
+  measurements: Measurements;
+};
+
+export type Revision = RevisionSummary & { document: Document };
+
+export type ExportFormat = "step" | "iges" | "stl" | "glb";
+export type SourceFormat = "step" | "iges" | "dxf";
+export type GeometrySource = { id: string; name: string; measurements: Measurements };
+
+export type ExportJob = {
+  id: string;
+  revision: number;
+  format: ExportFormat;
+  document_id?: string;
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  error: string | null;
+};
+
+export type AgentProposal = {
+  id: string;
+  base_revision: number;
+  prompt: string;
+  selected_feature: string | null;
+  plan: {
+    action: "change" | "inspect" | "clarify" | "compare";
+    message: string;
+    selected_face?: PlanarFaceReference;
+    selected_edge?: EdgeReference;
+    commands: { kind: string; name?: string; id?: string; feature?: Feature; outputs?: string[] }[];
+    alternatives?: { id: string; label: string; measurements: Pick<Measurements, "size" | "solid_count" | "volume" | "geometric_checks"> }[];
+    variant_of?: string;
+  };
+  document: Document | null;
+  measurements: Measurements | null;
+};
+
+export class CadRequestError extends Error {
+  constructor(message: string, readonly guideLines: Point3[][]) { super(message); }
+}
+
+export class Api {
+  constructor(private readonly token: string) {}
+
+  async request(path: string, init: RequestInit = {}) {
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", "Bearer " + this.token);
+    if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    const response = await fetch("/api" + path, { ...init, headers });
+    if (!response.ok) {
+      const { detail } = await response.json().catch(() => ({}));
+      if (detail?.code === "stale_revision") {
+        if (detail.document_name) {
+          throw new Error(detail.document_name + "已更新到修订 " + detail.current_revision + "。请基于最新版本重新规划。");
+        }
+        throw new Error("服务器已更新到修订 " + detail.current_revision + "。请重新打开项目。");
+      }
+      if (detail?.feature) throw new CadRequestError(detail.feature + " · " + detail.message,
+        Array.isArray(detail.guide_lines) ? detail.guide_lines : []);
+      if (typeof detail === "string") throw new Error(detail);
+      if (Array.isArray(detail)) throw new Error(detail.map((item) => item.msg).join("。"));
+      throw new Error(detail?.message ?? "请求失败（" + response.status + "）");
+    }
+    return response;
+  }
+
+  async json<T>(path: string, value?: unknown): Promise<T> {
+    const response = await this.request(path, value === undefined ? {} : {
+      method: "POST", body: JSON.stringify(value),
+    });
+    return response.json();
+  }
+
+  async mesh(path: string, candidate?: unknown): Promise<ArrayBuffer> {
+    const response = await this.request(path, candidate === undefined ? {} : {
+      method: "POST", body: JSON.stringify(candidate),
+    });
+    return response.arrayBuffer();
+  }
+
+  async importSource(path: string, file: File): Promise<GeometrySource> {
+    return this.upload<GeometrySource>(path + "?" + new URLSearchParams({ filename: file.name }), file);
+  }
+
+  async upload<T>(path: string, file: File): Promise<T> {
+    const response = await this.request(path, {
+      method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" },
+    });
+    return response.json();
+  }
+
+  async download(path: string, name: string): Promise<void> {
+    const response = await this.request(path);
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
