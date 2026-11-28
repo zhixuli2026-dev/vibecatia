@@ -50,6 +50,22 @@ def recognize_step(document, source, assets=None):
     return recognize(document, source, assets)
 
 
+def export_part_occurrence(document, assets, pose, key, name, color, path):
+    import build123d as bd
+    from .assembly import _place
+    from .geometry import GeometryError, Result, rebuild
+
+    try:
+        shape = _place(rebuild(document, assets).shape, pose)
+        shape.label = name
+        if color is not None:
+            shape.color = bd.Color(*color)
+        Result(shape, {key: shape}, {}, {}, output_shapes=[shape]).export(path, "glb", selectable={key: shape})
+        return {}
+    except (ValueError, RuntimeError) as error:
+        return {"error": error.as_detail() if isinstance(error, GeometryError) else str(error)}
+
+
 def pick_face(document: model.Document, point, normal, source=None, contextual=False, assets=None):
     from .geometry import GeometryError, rebuild
     from .topology import select_face

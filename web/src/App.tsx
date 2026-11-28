@@ -849,8 +849,10 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
       </nav>}
       {workspaceProject && assemblyVisited && <div className="assembly-pane" hidden={workspace !== "assembly"}>
         <AssemblyWorkbench key={workspaceProject} token={token} projectId={workspaceProject} initialAssembly={initialAssembly} editable={canEditProject}
-          queued={queuedExports} visible={workspace === "assembly"} onPreview={announcePreview} onOpened={document => {
-            openedAssembly.current = document.current_revision ? { projectId: workspaceProject,
+          queued={queuedExports} visible={workspace === "assembly"} onPreview={announcePreview}
+          onOpenPart={part => openDesignDocument(workspaceProject, { kind: "part", id: part.id, name: part.name })}
+          onOpened={(document, displayed = document.current_revision, path) => {
+            openedAssembly.current = displayed ? { projectId: workspaceProject, revision: displayed, path,
               destination: { kind: "assembly", id: document.id, name: document.name } } : undefined;
           }} />
       </div>}

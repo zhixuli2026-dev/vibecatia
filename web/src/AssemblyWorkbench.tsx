@@ -5,7 +5,7 @@ import { AssemblyMates } from "./AssemblyMates";
 import { AssemblyMateDrives } from "./AssemblyMateDrives";
 import { AssemblyDrilling, type AssemblyHole, type DrillingReports } from "./AssemblyDrilling";
 import { AssemblyAgent } from "./AssemblyAgent";
-import { AssemblyOccurrences } from "./AssemblyOccurrences";
+import { AssemblyOccurrences, type Leaf } from "./AssemblyOccurrences";
 import { AssemblyManufacturingMarks, manufacturingMarkLabel } from "./AssemblyManufacturingMarks";
 import type { AssemblyMark, AssemblyMarkReport } from "./AssemblyManufacturingMarks";
 import { AssemblyAnnotationViews, type AnnotationView } from "./AssemblyAnnotationViews";
@@ -41,7 +41,7 @@ type Source = AssemblySourceReference;
 type Color = [number, number, number, number];
 type Instance = { id: string; name: string; source: Source; translation: Point3; rotation: Point3; fixed?: boolean; color?: Color;
   mate_drives?: Record<string, number> };
-export type AssemblyDocument = { instances: Instance[]; mates?: Mate[]; mechanisms?: MechanismDefinition[];
+export type AssemblyDocument = { instances: Instance[]; default_representation?: Representation; mates?: Mate[]; mechanisms?: MechanismDefinition[];
   tolerance_stacks?: ToleranceStack[]; routes?: RouteDefinition[]; harness_circuits?: Circuit[]; manufacturing_marks?: AssemblyMark[];
   schematics?: Schematic[]; annotation_views?: AnnotationView[]; drilling?: AssemblyHole[] };
 type Document = AssemblyDocument;
@@ -56,11 +56,15 @@ export type AssemblyMeasurements = Omit<Measurements, "manufacturing_marks"> & {
   manufacturing_marks?: AssemblyMarkReport[];
   bom: { project_id: string; revision: number; name: string; quantity: number }[] };
 type Revision = DocumentRevision & { document: Document; measurements: AssemblyMeasurements };
+type Representation = "exact" | "envelope";
+type Envelope = { boxes: { path: string[]; name: string }[]; leaf_count: number; sum_excess_mm3: number;
+  outward_minus_mm: Point3; outward_plus_mm: Point3; includes_route_bound: boolean };
 type Axis = "X" | "Y" | "Z";
 type DragResult = { document: Document; measurements: AssemblyMeasurements; drag: { distance_mm: number; solved: Point3 } };
 export type Proximity = { components: [string, string]; status: "interference" | "clearance" | "contact";
   overlap_mm3: number; gap_mm: number; points: Point3[] };
 
+const maxDirectInstances = 512;
 const fields = ["X", "Y", "Z"];
 const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
 const proximityStatus = { interference: "干涉", clearance: "有间隙", contact: "接触" };
@@ -75,9 +79,9 @@ function nextInstance(instances: Instance[]) {
   return `component${number}`;
 }
 
-export function AssemblyWorkbench({ token, projectId, initialAssembly, editable = true, queued = false, visible = true, onPreview, onOpened }: {
+export function AssemblyWorkbench({ token, projectId, initialAssembly, editable = true, queued = false, visible = true, onPreview, onOpened, onOpenPart }: {
   token: string; projectId: string; initialAssembly?: string; editable?: boolean; queued?: boolean; visible?: boolean;
-  onPreview?: () => void; onOpened?: (document: Assembly) => void;
+  onPreview?: () => void; onOpened?: (document: Assembly, revision?: number, path?: string) => void; onOpenPart?: (part: Project) => void;
 }) {
   const api = useMemo(() => new Api(token), [token]);
   const root = "/projects/" + projectId + "/assemblies";
@@ -102,6 +106,9 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
   const [locatedLine, setLocatedLine] = useState<SchematicLine | null>(null);
   const [isolated, setIsolated] = useState<ArrayBuffer | null>(null);
   const [currentMesh, setCurrentMesh] = useState<ArrayBuffer | null>(null);
+  const [representation, setRepresentation] = useState<Representation>("exact");
+  const [envelope, setEnvelope] = useState<Envelope | null>(null);
+  const [focusedPath, setFocusedPath] = useState("");
   const [measurements, setMeasurements] = useState<AssemblyMeasurements | null>(null);
   const [committedMeasurements, setCommittedMeasurements] = useState<AssemblyMeasurements | null>(null);
   const [proximity, setProximity] = useState<Proximity | null>(null);
@@ -136,6 +143,7 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
   }, [initialAssembly]);
 
   const destination = active ? root + "/" + active.id : "";
+  const envelopeVisible = representation === "envelope" && !previewed && !isAgentPreview && !exploded && !mechanismView && !isolated;
   const activeHistory = history.find(row => row.revision === revision);
   const instanceIds = draft.instances.map(item => item.id);
   const selectedItems = [...new Set([...sceneSelection.selected, selected])].filter(id => instanceIds.includes(id));
@@ -217,6 +225,18 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
     setLocatedLine(null);
   }
 
+  async function displayRepresentation(path: string, number: number, mode: Representation) {
+    const endpoint = path + "/revisions/" + number;
+    const [data, info] = await Promise.all([
+      api.mesh(endpoint + (mode === "exact" ? "/export/glb" : "/envelope/glb")),
+      mode === "envelope" ? api.json<Envelope>(endpoint + "/envelope") : Promise.resolve(null),
+    ]);
+    setEnvelope(info);
+    setRepresentation(mode);
+    setMesh(data);
+    setCurrentMesh(data);
+  }
+
   async function load(path: string, current: Revision | null, preserveSelection = true) {
     const instances = current?.document.instances ?? [];
     setRevision(current?.revision ?? 0);
@@ -237,11 +257,14 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
     setIsAgentPreview(false);
     setMesh(null);
     setCurrentMesh(null);
+    setEnvelope(null);
+    if (!preserveSelection) setFocusedPath("");
     setHistory(await api.json<DocumentRevision[]>(path + "/revisions"));
     if (current) {
-      const data = await api.mesh(path + `/revisions/${current.revision}/export/glb`);
-      setMesh(data);
-      setCurrentMesh(data);
+      const saved = localStorage.getItem("assembly-representation:" + path + "/" + current.revision);
+      const mode = saved === "exact" || saved === "envelope" ? saved
+        : current.document.default_representation ?? (current.measurements.instance_count >= 256 ? "envelope" : "exact");
+      await displayRepresentation(path, current.revision, mode);
     }
   }
 
@@ -301,7 +324,7 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
   }
 
   function duplicate() {
-    if (draft.instances.length + selectedItems.length > 64) return;
+    if (draft.instances.length + selectedItems.length > maxDirectInstances) return;
     const instances = [...draft.instances];
     const added: string[] = [];
     for (const original of draft.instances) {
@@ -386,11 +409,29 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
   }
 
   function chooseComponents(ids: string[], additive: boolean) {
+    setFocusedPath("");
+    if (active) onOpened?.(active, revision);
     const next = sceneSelection.choose(ids, additive, selectedItems);
     setSelected(next.at(-1) ?? "");
     setDragging(false);
     setDragResult(null);
     if (next.length === 2) { setPair([next[0], next[1]]); setMechanismId(""); }
+  }
+
+  function focusOccurrence(path: string) {
+    setFocusedPath(path);
+    if (path) setSelected(path.split("/")[0]);
+    if (active) onOpened?.(active, revision, path);
+  }
+
+  async function advanceOccurrence(leaf: Leaf, target: number) {
+    const current = await api.json<Revision>(destination + "/revisions/" + revision + "/occurrence/advance", {
+      command_id: crypto.randomUUID(), path: leaf.path, part_id: leaf.project_id, from_revision: leaf.revision, to_revision: target,
+    });
+    if (active) onOpened?.({ ...active, current_revision: current.revision }, current.revision, leaf.path.join("/"));
+    await load(destination, current);
+    setDraftCommit(value => value + 1);
+    setAssemblies(await api.json<Assembly[]>(root));
   }
 
   function queueDelivery(revision: number, format: ExportFormat) {
@@ -428,7 +469,9 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
             <span>{item.name}</span><small>{item.id}{sceneSelection.hidden.includes(item.id) ? " · 已隐藏" : ""}</small>
           </button></li>)}</ul>
         {!!revision && <AssemblyOccurrences key={destination + revision} api={api}
-          endpoint={destination + "/revisions/" + revision} disabled={busy || dirty || previewed} show={setIsolated} />}
+          endpoint={destination + "/revisions/" + revision} disabled={busy || dirty || previewed} show={setIsolated}
+          focused={focusedPath} focus={focusOccurrence} parts={parts} isolated={!!isolated} openSource={onOpenPart}
+          advance={editable ? (leaf, target) => void run(() => advanceOccurrence(leaf, target)) : undefined} />}
         <h2>装配修订</h2>
         <ul className="revision-list">{history.map(item => <li key={item.revision}>
           <span>修订 {item.revision}{item.navigation_action ? ` · ${item.navigation_action === "undo" ? "撤销" : "重做"}` : ""}</span>
@@ -445,6 +488,15 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
       {active ? <>
         <div className="tools">
           <h2>{active.name}</h2>
+          {!!revision && <label>总装表示<select aria-label="总装表示" value={representation} disabled={busy || dirty || previewed || isAgentPreview}
+            onChange={event => {
+              const mode = event.target.value as Representation;
+              void run(async () => {
+                await displayRepresentation(destination, revision, mode);
+                setIsolated(null); setExploded(null); setMechanismView(null);
+                localStorage.setItem("assembly-representation:" + destination + "/" + revision, mode);
+              });
+            }}><option value="exact">精确几何</option><option value="envelope">轻量外包络</option></select></label>}
           <span role="status" className="saved-state">{busy ? "执行中" : exploded ? "爆炸视图" : previewed ? "装配预览" : dirty ? "有未提交修改" :
             revision ? `已保存 · 装配修订 ${revision}` : ""}</span>
           {editable && <>
@@ -467,12 +519,31 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
                   { id: locatedLine.id + "-end", text: locatedLine.id + " 终点", position: locatedLine.second.point_mm },
                 ] : viewMarkers : undefined}
             items={busy || isAgentPreview || isolated ? undefined : {
-            names: Object.fromEntries(draft.instances.map(item => [item.id, item.name])), selected: selectedItems,
-            hidden: sceneSelection.hidden, through: sceneSelection.through, choose: chooseComponents,
+            names: envelopeVisible && envelope ? Object.fromEntries(envelope.boxes.map(box => [box.path.join("/"), box.name]))
+              : Object.fromEntries(draft.instances.map(item => [item.id, item.name])),
+            selected: envelopeVisible && focusedPath ? [focusedPath] : selectedItems,
+            hidden: envelopeVisible && envelope ? envelope.boxes.filter(box => sceneSelection.hidden.includes(box.path[0])).map(box => box.path.join("/"))
+              : sceneSelection.hidden, through: sceneSelection.through, choose: (ids, additive) => {
+                if (envelopeVisible && ids.length === 1) focusOccurrence(ids[0]);
+                else chooseComponents(envelopeVisible ? [...new Set(ids.map(id => id.split("/")[0]))] : ids, additive);
+              },
           }} drag={!isolated && dragging && canDrag && position && !busy ? {
             origin: position, move, hint: "按住主键拖动，松开后按约束求解选中组件。",
           } : undefined} />
           <aside className="inspector">
+            {editable && !!revision && <label>默认打开表示<select aria-label="默认打开表示" value={draft.default_representation ?? "auto"} disabled={busy}
+              onChange={event => update({ ...draft, default_representation: event.target.value === "auto" ? undefined : event.target.value as Representation })}>
+              <option value="auto">按装配规模</option><option value="exact">精确几何</option><option value="envelope">轻量外包络</option>
+            </select></label>}
+            {envelopeVisible && envelope && <section aria-label="外包络量测">
+              <h2>外包络</h2>
+              <p>{envelope.leaf_count} 个叶实例 · 包围盒体积合计超出精确体积 {number.format(envelope.sum_excess_mm3)} mm³</p>
+              <p>负向外扩 X / Y / Z　{envelope.outward_minus_mm.map(value => number.format(value)).join(" / ")} mm</p>
+              <p>正向外扩 X / Y / Z　{envelope.outward_plus_mm.map(value => number.format(value)).join(" / ")} mm</p>
+              {envelope.includes_route_bound && <p>布置件使用总装边界包围盒。</p>}
+              <button disabled={busy} onClick={() => void run(() => api.download(destination + "/revisions/" + revision + "/envelope/step",
+                "assembly-envelope-r" + revision + ".step"))}>下载外包络 STEP</button>
+            </section>}
             {editable && <>
             <h2>组件来源</h2>
             <select aria-label="组件来源" value={chosen} disabled={busy} onChange={event => void chooseSource(event.target.value)}>
@@ -484,12 +555,12 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
               {sourceRevisions.map(item => <option key={item} value={item}>修订 {item}</option>)}
             </select>}
             <div className="history-actions">
-              <button disabled={busy || !sourceRevision || draft.instances.length >= 64} onClick={() => insert(false)}>插入组件</button>
+              <button disabled={busy || !sourceRevision || draft.instances.length >= maxDirectInstances} onClick={() => insert(false)}>插入组件</button>
               <button disabled={busy || !sourceRevision || !selectedItems.length} onClick={() => insert(true)}>替换选中组件</button>
-              <button disabled={busy || !selectedItems.length || draft.instances.length + selectedItems.length > 64}
+              <button disabled={busy || !selectedItems.length || draft.instances.length + selectedItems.length > maxDirectInstances}
                 onClick={duplicate}>复制选中组件</button>
             </div>
-            <StandardParts key={"catalog-" + active.id} api={api} disabled={busy || draft.instances.length >= 64}
+            <StandardParts key={"catalog-" + active.id} api={api} disabled={busy || draft.instances.length >= maxDirectInstances}
               action="插入标准件" apply={selection => run(async () => {
                 const part = await api.json<CatalogPart>("/catalog/standard-parts", selection);
                 setParts(previous => [part, ...previous.filter(item => item.id !== part.id)]);

@@ -67,9 +67,10 @@ test("E29 locates and isolates a repeated leaf in a three-level assembly with 12
   const component = page.locator(".assembly-explorer .feature-list").getByRole("button", { name: /rack1/ });
   await component.click();
   const duplicate = button(page, "复制选中组件");
-  for (let i = 0; i < 3; i++) await duplicate.click();
+  // Each rack expands to one rack, three pods and sixty leaves.
+  for (let racks = 2; racks < 33; racks++) await duplicate.click();
   await button(page, "预览装配").click();
-  await expect(page.getByRole("alert").filter({ hasText: /256/ })).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByRole("alert").filter({ hasText: /2048/ })).toBeVisible({ timeout: 40_000 });
   const original = await request.get(root + "/assemblies/" + top.id + "/revisions/1", { headers, maxRetries: 2 });
   expect((await original.json()).measurements.instance_count).toBe(120);
 });

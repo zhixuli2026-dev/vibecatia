@@ -12,6 +12,11 @@ from .model import (AxisName, DatumMark, EdgeReference, FaceSide, HoleSeat, Iden
 from .schematic_model import Schematic
 
 
+MAX_DIRECT_INSTANCES = 512
+MAX_EXPANDED_INSTANCES = 2048
+MAX_DEPTH = 8
+
+
 Revision = Annotated[int, Field(ge=1)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Vector = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
@@ -366,7 +371,8 @@ class AnnotationView(Record):
 
 
 class Assembly(Record):
-    instances: Annotated[list[Instance], Field(min_length=1, max_length=64)]
+    instances: Annotated[list[Instance], Field(min_length=1, max_length=MAX_DIRECT_INSTANCES)]
+    default_representation: Literal["exact", "envelope"] | None = Field(default=None, exclude_if=lambda value: value is None)
     drilling: Annotated[list[AssemblyHole], Field(max_length=48)] = Field(default_factory=list, exclude_if=lambda value: not value)
     mates: Annotated[list[Mate], Field(max_length=96)] = Field(default_factory=list, exclude_if=lambda value: not value)
     mechanisms: Annotated[list[MechanismDefinition], Field(max_length=16)] = Field(

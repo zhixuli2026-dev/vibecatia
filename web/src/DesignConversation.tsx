@@ -41,7 +41,7 @@ type Measured = Measurements & {
   contact?: ContactSummary;
 };
 export type DesignDestination = { kind: "part" | "assembly" | "drawing"; id: string; name: string };
-export type AssemblyHandoff = { projectId: string; destination: DesignDestination & { kind: "assembly" } };
+export type AssemblyHandoff = { projectId: string; destination: DesignDestination & { kind: "assembly" }; revision: number; path?: string };
 type Candidate = { id: string; label: string; measurements: Measured; destination?: DesignDestination };
 type Result = {
   message: string; action?: "change" | "inspect" | "clarify" | "compare" | "deliver" | "release"; base_revision?: number;
@@ -208,7 +208,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const [sheetPage, setSheetPage] = useState(1);
   const [pickMode, setPickMode] = useState<Selection["kind"] | null>(null);
   const [saveWhenValid, setSaveWhenValid] = useState(false);
-  const [chosenFocus, setChosenFocus] = useState<{ destination: DesignDestination; turnId?: string }>();
+  const [chosenFocus, setChosenFocus] = useState<{ destination: DesignDestination; turnId?: string; revision?: number }>();
   const attachmentInput = useRef<HTMLInputElement>(null);
   const sampleCommand = useRef<string | null>(null);
   const uploadCommand = useRef<{ signature: string; threadId: string; attachmentId: string } | null>(null);
@@ -220,6 +220,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const seenProposal = useRef<string | null>(null);
   const appliedHandoff = useRef<PartHandoff | undefined>(undefined);
   const appliedAssembly = useRef<AssemblyHandoff | undefined>(undefined);
+  const appliedOccurrence = useRef<AssemblyHandoff | undefined>(undefined);
   const current = thread?.id === id ? thread : null;
   const projectId = current ? current.project_id : !id ? project?.parent_project_id ?? project?.id : null;
   const latestTurn = current?.turns.at(-1);
@@ -230,6 +231,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const focusId = chosen?.id ?? lastDestination?.id ?? physicalPart?.id;
   const focusKind = chosen?.kind ?? lastDestination?.kind ?? "part";
   const focusName = chosen?.name ?? lastDestination?.name ?? physicalPart?.name;
+  const focusRevision = chosen && chosenFocus?.revision;
   const changedInWorkbench = !view?.proposal && !view?.inspectionPreview && !!physicalPart && focusKind === "part" && focusId === physicalPart.id &&
     workbenchRevision > (view?.savedNumber ?? 0);
   const switchingDocument = !!chosen && (viewBusy || view?.destination?.id !== chosen.id);
@@ -288,7 +290,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     seenProposal.current = null;
   }
 
-  const showSaved = useCallback(async (source: string, destination?: DesignDestination, reference?: ReferenceView) => {
+  const showSaved = useCallback(async (source: string, destination?: DesignDestination, reference?: ReferenceView, workbenchNumber?: number) => {
     const ticket = ++viewGeneration.current;
     setViewBusy(true);
     setPickMode(null);
@@ -299,7 +301,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     try {
       const root = documentPath(source, destination);
       const item = await api.json<Project>(root);
-      const savedNumber = reference?.number ?? item.current_revision;
+      const savedNumber = reference?.number ?? workbenchNumber ?? item.current_revision;
       if (!savedNumber) {
         if (viewGeneration.current === ticket) setView(null);
         return;
@@ -330,14 +332,24 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   }, [api]);
 
   useEffect(() => {
-    if (projectId && active) void showSaved(projectId, focusId ? { id: focusId, kind: focusKind, name: focusName ?? "" } : undefined);
-  }, [projectId, active, showSaved, focusId, focusKind, focusName]);
+    if (projectId && active) void showSaved(projectId, focusId ? { id: focusId, kind: focusKind, name: focusName ?? "" } : undefined, undefined, focusRevision);
+  }, [projectId, active, showSaved, focusId, focusKind, focusName, focusRevision]);
 
   useEffect(() => {
     if (!active || !assemblyHandoff || projectId !== assemblyHandoff.projectId || appliedAssembly.current === assemblyHandoff) return;
     appliedAssembly.current = assemblyHandoff;
-    setChosenFocus({ destination: assemblyHandoff.destination, turnId: latestTurn?.id });
+    setChosenFocus({ destination: assemblyHandoff.destination, turnId: latestTurn?.id, revision: assemblyHandoff.revision });
   }, [active, assemblyHandoff, id, projectId, latestTurn?.id]);
+
+  useEffect(() => {
+    if (!active || !assemblyHandoff?.path || viewBusy || view?.inspectionPreview || appliedOccurrence.current === assemblyHandoff ||
+        view?.destination?.id !== assemblyHandoff.destination.id || view.savedNumber !== assemblyHandoff.revision) return;
+    const leaf = view.occurrences?.find(item => item.path.join("/") === assemblyHandoff.path);
+    if (leaf) {
+      appliedOccurrence.current = assemblyHandoff;
+      setPicks([{ kind: "component", source: leaf.path[0], path: leaf.path }]);
+    }
+  }, [active, assemblyHandoff, view, viewBusy]);
 
   useEffect(() => {
     if (!active || !handoff || appliedHandoff.current === handoff || viewBusy || !view?.revision || view.inspectionPreview) return;
@@ -717,7 +729,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         </div>}
         {!!picks.length && <div className="conversation-chips" aria-label="本轮参考几何">
           {picks.map((item, index) => <button type="button" key={index} onClick={() => setPicks(existing => existing.filter((_, i) => i !== index))}>
-            移除 {selectionLabels[item.kind]} {item.source ?? index + 1}
+            移除 {selectionLabels[item.kind]} {item.kind === "component" && item.path?.length ? item.path.join(" / ") : item.source ?? index + 1}
           </button>)}
           <button type="button" onClick={clearPicks}>清空选区</button>
         </div>}

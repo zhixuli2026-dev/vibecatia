@@ -8,7 +8,7 @@
 | `docs/product/` | 产品任务、功能需求、现状复核与对标 | [产品形态与功能需求](product/product-review-and-requirements.md) · [CATIA 功能对标](product/catia-benchmark.md) · [V5 原生能力复核与遗漏](product/catia-v5-native-audit.md) |
 | `docs/ux/` | 连续设计对话、工作台、选取、确认与交互验收 | [连续设计对话](ux/design-conversation.md) · [现有工作台交互](ux/workbench.md) |
 | `docs/operations/` | 构建、部署、升级、回滚和运维诊断 | [Linux 部署](operations/linux.md) · [基础设施复用](operations/infrastructure-reuse.md) |
-| `docs/decisions/` | 有长期影响的架构决策与替代关系 | [0001 Linux 优先](decisions/0001-linux-first.md) · [0002 浏览器与服务端架构](decisions/0002-browser-server.md) · [0003 复用 VibeFlow 基础设施](decisions/0003-vibeflow-infrastructure.md) · [0004 固定源修订](decisions/0004-versioned-document-sources.md) · [0005 持久化 CAD 任务](decisions/0005-persistent-cad-tasks.md) · [0007 独立 CAD 和文件交换](decisions/0007-standalone-cad-exchange.md) |
+| `docs/decisions/` | 有长期影响的架构决策与替代关系 | [0001 Linux 优先](decisions/0001-linux-first.md) · [0002 浏览器与服务端架构](decisions/0002-browser-server.md) · [0003 复用 VibeFlow 基础设施](decisions/0003-vibeflow-infrastructure.md) · [0004 固定源修订](decisions/0004-versioned-document-sources.md) · [0005 持久化 CAD 任务](decisions/0005-persistent-cad-tasks.md) · [0007 独立 CAD 和文件交换](decisions/0007-standalone-cad-exchange.md) · [0008 深层装配实例](decisions/0008-assembly-occurrences.md) |
 | `docs/architecture/` | 几何运行时、文档模型、事务和模块依赖 | [文档、几何与任务运行架构](architecture/runtime.md) · [持久化设计对话](decisions/0006-durable-design-conversations.md) |
 | `docs/reference/` | 记录建模命令、项目格式、Web API 和错误码等接入契约 | [建模输入与接口](reference/model-api.md) · [装配与工程图接口](reference/project-documents.md) · [线弹性静力分析](reference/static-analysis.md) · [原生项目包](reference/project-package.md) · [设计对话接口](reference/design-conversations.md) |
 | `docs/guides/` | 将来记录可重复执行的开发流程和用户任务 | [开发环境运行](guides/development.md) |

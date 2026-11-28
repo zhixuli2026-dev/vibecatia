@@ -50,27 +50,33 @@ def catalogue(document, definitions, path=(), names=(), *, include_outputs=False
     return rows
 
 
-def occurrences(identifier, revision, read, driven_placements=None):
+def occurrences(identifier, revision, read, driven_placements=None, *, only=(), details=None):
     """Flatten pinned part occurrences with solved, composed transforms."""
     output = {}
 
     def visit(assembly_id, number, parent, path, names, ancestors):
-        if assembly_id in ancestors or len(path) >= 8 or len(output) >= 256:
+        if assembly_id in ancestors or len(path) >= assembly.MAX_DEPTH:
             raise ValueError("无法解析装配上下文的层级或实例数量。")
         document, positions = read(assembly_id, number)
+        if only and details is not None and any(path + target.path == only for hole in document.drilling for target in hole.targets):
+            details["machined"] = True
         if driven_placements:
             positions = driven_placements.get("/".join(path), positions)
         for item in document.instances:
-            if len(output) >= 256:
-                raise ValueError("装配上下文的零件实例数量超过 256。")
+            current = (*path, item.id)
+            if only and only[:len(current)] != current:
+                continue
+            if len(output) >= assembly.MAX_EXPANDED_INSTANCES:
+                raise ValueError(f"装配上下文的零件实例数量超过 {assembly.MAX_EXPANDED_INSTANCES}。")
             value = positions.get(item.id)
             if value is None:
                 raise ValueError(f"保存的装配位姿缺少实例 {item.id}。")
             pose = parent.compose(Pose(value["translation"], Rotation.from_euler("xyz", value["rotation"], degrees=True)))
-            current = (*path, item.id)
             label = (*names, item.name)
             if isinstance(item.source, assembly.PartSource):
                 output[current] = (label, item.source, pose)
+                if only == current and details is not None:
+                    details["color"] = item.color
             else:
                 visit(item.source.assembly_id, item.source.revision, pose, current, label, (*ancestors, assembly_id))
 

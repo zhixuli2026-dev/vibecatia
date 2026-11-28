@@ -80,7 +80,8 @@ class Plan(model.Record):
 
 
 class Draft(model.Record):
-    instances: Annotated[list[assembly.Instance], Field(max_length=64)] = Field(default_factory=list)
+    instances: Annotated[list[assembly.Instance], Field(max_length=assembly.MAX_DIRECT_INSTANCES)] = Field(default_factory=list)
+    default_representation: Literal["exact", "envelope"] | None = Field(default=None, exclude_if=lambda value: value is None)
     drilling: Annotated[list[assembly.AssemblyHole], Field(max_length=48)] = Field(default_factory=list)
     mates: Annotated[list[assembly.Mate], Field(max_length=96)] = Field(default_factory=list)
     mechanisms: Annotated[list[assembly.MechanismDefinition], Field(max_length=16)] = Field(default_factory=list)
@@ -161,7 +162,8 @@ def apply(draft, plan):
                                      mechanisms=list(mechanisms.values()), tolerance_stacks=list(stacks.values()),
                                      routes=list(routes.values()), harness_circuits=list(circuits.values()),
                                      schematics=list(schematics.values()), manufacturing_marks=list(marks.values()),
-                                     annotation_views=draft.annotation_views, drilling=list(holes.values()))
+                                     annotation_views=draft.annotation_views, drilling=list(holes.values()),
+                                     default_representation=draft.default_representation)
     except ValidationError as error:
         raise agent.InvalidPlan(agent._validation_message(error)) from error
     if (document.instances, document.mates, document.mechanisms, document.tolerance_stacks,

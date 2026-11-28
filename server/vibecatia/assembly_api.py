@@ -12,16 +12,14 @@ from fastapi import APIRouter, Depends, HTTPException, Path as ApiPath, Response
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
-from . import agent, assembly_agent, assembly_context, assembly_model as spec, inspection_model, model, product_variants, schematic
+from . import agent, assembly_agent, assembly_context, assembly_envelope, assembly_model as spec, assembly_revision_update, inspection_model, model, product_variants, schematic
 from .artifacts import MEDIA_TYPES
 from .documents import DocumentStore
 from .repository import MissingDocument, MissingProject, MissingRevision, ProjectAccessDenied, RevisionConflict
-from .worker import evaluate_assembly
+from .worker import evaluate_assembly, export_part_occurrence
 
 
 Revision = Annotated[int, ApiPath(ge=1)]
-MAX_OCCURRENCES = 256
-MAX_DEPTH = 8
 
 
 class NewDocument(model.Record):
@@ -35,6 +33,13 @@ class RestoreDocument(model.Record):
 
 class ConfirmProposal(model.Record):
     command_id: UUID
+
+
+class AdvanceOccurrence(inspection_model.Occurrence):
+    command_id: UUID
+    part_id: UUID
+    from_revision: spec.Revision
+    to_revision: spec.Revision
 
 
 def source_catalogue(repository, owner, project_id, exclude=None):
@@ -83,20 +88,20 @@ def available_drives(store, owner, project_id, instances):
     return drives
 
 
-def load_source_models(repository, owner, project_id, assembly_id, document: spec.Assembly):
-    definitions = {}
+def load_source_models(repository, owner, project_id, assembly_id, document: spec.Assembly, staged=None):
+    definitions = dict(staged or {})
     requirements = defaultdict(set)
     stored_assemblies = DocumentStore(repository, "assembly")
     count = 0
 
     def visit(item: spec.Assembly, ancestors: tuple[UUID, ...]):
         nonlocal count
-        if len(ancestors) > MAX_DEPTH:
+        if len(ancestors) > spec.MAX_DEPTH:
             raise HTTPException(422, "装配层级超过 8 层。")
         for instance in item.instances:
             count += 1
-            if count > MAX_OCCURRENCES:
-                raise HTTPException(422, "展开后的装配组件超过 256 个。")
+            if count > spec.MAX_EXPANDED_INSTANCES:
+                raise HTTPException(422, f"展开后的装配组件超过 {spec.MAX_EXPANDED_INSTANCES} 个。")
             source = instance.source
             if isinstance(source, spec.PartSource):
                 if source not in definitions:
@@ -133,13 +138,16 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
         row.pop("configuration", None)
         return row
 
-    def calculate(owner, project_id, assembly_id, document, output=None, format="step", pair=None):
-        definitions, artifacts = load_source_models(repository(), owner, project_id, assembly_id, document)
+    def materialize(directory, artifacts):
+        try:
+            return artifact_store().materialize_sources(Path(directory), artifacts) if artifacts else {}
+        except (BotoCoreError, ClientError, ValueError) as error:
+            raise HTTPException(503, "无法完整读取装配中的源文件。") from error
+
+    def calculate(owner, project_id, assembly_id, document, output=None, format="step", pair=None, *, staged=None):
+        definitions, artifacts = load_source_models(repository(), owner, project_id, assembly_id, document, staged)
         with TemporaryDirectory(prefix="vibecatia-assembly-sources-") as directory:
-            try:
-                sources = artifact_store().materialize_sources(Path(directory), artifacts) if artifacts else {}
-            except (BotoCoreError, ClientError, ValueError) as error:
-                raise HTTPException(503, "无法完整读取装配中的源文件。") from error
+            sources = materialize(directory, artifacts)
             label = store().get(owner, project_id, assembly_id)["name"] if output and format == "step" else "VibeCATIA Assembly"
             result = workers().submit(evaluate_assembly, document, definitions, sources, output, format, pair, label).result()
         if "error" in result:
@@ -155,7 +163,7 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
         stored = store().revision(owner, project_id, assembly_id, revision)
         return spec.Assembly.model_validate(stored["document"])
 
-    def context(owner, project_id, assembly_id, revision):
+    def context(owner, project_id, assembly_id, revision, routed=None, *, only=(), details=None):
         cache = {}
         root_drives = {}
 
@@ -164,6 +172,8 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
             if key not in cache:
                 row = store().revision(owner, project_id, identifier, number)
                 document = spec.Assembly.model_validate(row["document"])
+                if routed is not None and document.routes:
+                    routed.add(key)
                 positions = row["measurements"].get("placements")
                 if positions is None:
                     positions = calculate(owner, project_id, identifier, document)["measurements"]["placements"]
@@ -173,7 +183,7 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
             return cache[key]
 
         try:
-            return assembly_context.occurrences(assembly_id, revision, read, root_drives)
+            return assembly_context.occurrences(assembly_id, revision, read, root_drives, only=only, details=details)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 
@@ -267,11 +277,55 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
                  "translation": pose.translation.tolist(), "rotation": pose.rotation.as_euler("xyz", degrees=True, suppress_warnings=True).tolist()}
                 for path, (names, source, pose) in output.items()]
 
+    def envelope(owner, project_id, assembly_id, revision):
+        routed = set()
+        leaves = context(owner, project_id, assembly_id, revision, routed)
+        summary = store().revision(owner, project_id, assembly_id, revision)["measurements"]
+        return assembly_envelope.describe(leaves, lambda source: repository().revision(
+            owner, source.project_id, source.revision)["measurements"], summary, bool(routed))
+
+    @api.get("/{assembly_id}/revisions/{revision}/envelope")
+    def envelope_report(project_id: UUID, assembly_id: UUID, revision: Revision, owner: str = Depends(authenticate)):
+        return envelope(owner, project_id, assembly_id, revision)
+
+    @api.get("/{assembly_id}/revisions/{revision}/envelope/{format}")
+    def envelope_file(project_id: UUID, assembly_id: UUID, revision: Revision, format: Literal["step", "glb"],
+                      owner: str = Depends(authenticate)):
+        data = envelope(owner, project_id, assembly_id, revision)
+        with TemporaryDirectory(prefix="vibecatia-envelope-") as directory:
+            name = f"assembly-envelope-r{revision}.{format}"
+            output = Path(directory) / name
+            workers().submit(assembly_envelope.write, data["boxes"], output, format).result()
+            return Response(output.read_bytes(), media_type=MEDIA_TYPES[format],
+                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
     @api.post("/{assembly_id}/revisions/{revision}/occurrence/mesh")
     def occurrence_mesh(project_id: UUID, assembly_id: UUID, revision: Revision, request: inspection_model.Occurrence,
                         owner: str = Depends(authenticate)):
-        subject = revision_document(owner, project_id, assembly_id, revision)
-        return file(owner, project_id, assembly_id, subject, "occurrence", "glb", request)
+        details = {}
+        leaf = context(owner, project_id, assembly_id, revision, only=request.path, details=details).get(request.path)
+        if leaf is None:
+            raise HTTPException(422, "当前装配修订没有这个叶实例。")
+        if details.get("machined"):
+            subject = revision_document(owner, project_id, assembly_id, revision)
+            return file(owner, project_id, assembly_id, subject, "occurrence", "glb", request)
+        names, source, pose = leaf
+        repo = repository()
+        document = model.Document.model_validate(repo.revision(owner, source.project_id, source.revision)["document"])
+        with TemporaryDirectory(prefix="vibecatia-occurrence-") as directory:
+            assets = document.assets()
+            sources = materialize(directory, repo.asset_artifacts(source.project_id, assets) if assets else {})
+            output = Path(directory) / "occurrence.glb"
+            result = workers().submit(export_part_occurrence, document, sources, pose, "/".join(request.path),
+                                      names[-1], details.get("color"), output).result()
+            if "error" in result:
+                raise HTTPException(422, result["error"])
+            return Response(output.read_bytes(), media_type=MEDIA_TYPES["glb"], headers={"X-Vibe-Geometry-Source": "part-occurrence"})
+
+    @api.post("/{assembly_id}/revisions/{revision}/occurrence/advance", status_code=201)
+    def advance_occurrence(project_id: UUID, assembly_id: UUID, revision: Revision, request: AdvanceOccurrence,
+                           owner: str = Depends(authenticate)):
+        return public_revision(assembly_revision_update.advance(repository(), calculate, owner, project_id, assembly_id, revision, request))
 
     @api.post("/{assembly_id}/revisions/{revision}/context-transform")
     def transform(project_id: UUID, assembly_id: UUID, revision: Revision, request: assembly_context.Pair,

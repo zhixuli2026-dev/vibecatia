@@ -94,8 +94,8 @@ def convert(path, filename, directory):
     roots = list(_labels(sequence))
     if not roots or (len(roots) == 1 and not tool.IsAssembly_s(roots[0]) and not tool.IsReference_s(roots[0])):
         raise ValueError("STEP 文件未包含装配结构。请使用零件 STEP 导入入口。")
-    if len(roots) > 64:
-        raise ValueError("STEP 装配包含超过 64 个独立根。")
+    if len(roots) > assembly.MAX_DIRECT_INSTANCES:
+        raise ValueError(f"STEP 装配包含超过 {assembly.MAX_DIRECT_INSTANCES} 个独立根。")
 
     project = uuid4()
     name = Path(filename).stem[:120].strip() or "STEP 装配"
@@ -116,8 +116,8 @@ def convert(path, filename, directory):
         if tool.IsAssembly_s(label):
             children = Sequence_TDF_Label()
             tool.GetComponents_s(label, children)
-            if not 0 < children.Length() <= 64:
-                raise ValueError("STEP 子装配需要 1 到 64 个直接组件。")
+            if not 0 < children.Length() <= assembly.MAX_DIRECT_INSTANCES:
+                raise ValueError(f"STEP 子装配需要 1 到 {assembly.MAX_DIRECT_INSTANCES} 个直接组件。")
             model_document = assembly.Assembly(instances=[occurrence(child, index, (*parents, marker))
                                                            for index, child in enumerate(_labels(children), 1)])
             title = title or f"装配 {len(assemblies) + 1}"
@@ -147,7 +147,7 @@ def convert(path, filename, directory):
     def occurrence(label, index, parents):
         nonlocal visits
         visits += 1
-        if len(parents) >= 8 or visits > 256:
+        if len(parents) >= assembly.MAX_DEPTH or visits > assembly.MAX_EXPANDED_INSTANCES:
             raise ValueError("STEP 装配层级或组件数量超过可导入范围。")
         if tool.IsReference_s(label):
             referred = TDF_Label()

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Api, Project } from "./api";
 
-type Leaf = { path: string[]; names: string[]; project_id: string; revision: number };
+export type Leaf = { path: string[]; names: string[]; project_id: string; revision: number };
 type Branch = { id: string; name: string; leaf?: Leaf; children: Map<string, Branch> };
 
 function tree(leaves: Leaf[]) {
@@ -34,19 +34,23 @@ function OccurrenceBranches({ nodes, expand, select, busy }: {
   </li>)}</ul>;
 }
 
-export function AssemblyOccurrences({ api, endpoint, disabled, show }: {
+export function AssemblyOccurrences({ api, endpoint, disabled, show, focused, focus, parts, isolated, openSource, advance }: {
   api: Api; endpoint: string; disabled: boolean; show: (mesh: ArrayBuffer | null) => void;
+  focused: string; focus: (key: string) => void; parts: Project[]; isolated: boolean;
+  openSource?: (part: Project) => void; advance?: (leaf: Leaf, target: number) => void;
 }) {
   const [visible, setVisible] = useState(false);
   const [leaves, setLeaves] = useState<Leaf[]>([]);
   const [query, setQuery] = useState("");
-  const [selection, setSelection] = useState<{ leaf: Leaf; part: Project } | null>(null);
+  const selection = leaves.find(leaf => leaf.path.join("/") === focused);
+  const part = parts.find(item => item.id === selection?.project_id);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const picking = useRef<AbortController | null>(null);
   const found = leaves.filter(leaf => (leaf.names.join(" / ") + " " + leaf.path.join(" / ")).toLowerCase()
     .includes(query.trim().toLowerCase()));
 
+  useEffect(() => { if (focused) setVisible(true); }, [focused]);
   useEffect(() => {
     if (!visible) return;
     const controller = new AbortController();
@@ -68,14 +72,11 @@ export function AssemblyOccurrences({ api, endpoint, disabled, show }: {
     setLoading(true);
     setError("");
     try {
-      const [mesh, part] = await Promise.all([
-        api.request(endpoint + "/occurrence/mesh", {
+      const mesh = await api.request(endpoint + "/occurrence/mesh", {
           method: "POST", body: JSON.stringify({ path: leaf.path }), signal: controller.signal,
-        }).then(response => response.arrayBuffer()),
-        api.request("/projects/" + leaf.project_id, { signal: controller.signal }).then(response => response.json() as Promise<Project>),
-      ]);
+        }).then(response => response.arrayBuffer());
       if (controller.signal.aborted) return;
-      setSelection({ leaf, part });
+      focus(leaf.path.join("/"));
       show(mesh);
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
@@ -84,15 +85,20 @@ export function AssemblyOccurrences({ api, endpoint, disabled, show }: {
     }
   }
 
-  return <details className="occurrence-inspector" onToggle={event => setVisible(event.currentTarget.open)}>
+  return <details className="occurrence-inspector" open={visible} onToggle={event => setVisible(event.currentTarget.open)}>
     <summary>装配层级</summary>
     <input aria-label="搜索装配层级" placeholder="名称或实例路径" value={query} onChange={event => setQuery(event.target.value)} />
     <p role="status">{found.length} 个叶实例</p>
     {error && <p role="alert" className="error">{error}</p>}
     {selection && <div className="occurrence-source">
-      <p>{selection.leaf.path.join(" / ")}</p>
-      <p>{selection.part.name} · 源修订 {selection.leaf.revision}</p>
-      <button type="button" disabled={loading} onClick={() => { setSelection(null); show(null); }}>返回总装</button>
+      <p>{selection.path.join(" / ")}</p>
+      <p>{part?.name ?? selection.names.at(-1)} · 源修订 {selection.revision}</p>
+      {!isolated && <button type="button" disabled={disabled || loading} onClick={() => void isolate(selection)}>精确查看所选实例</button>}
+      {part && openSource && <button type="button" disabled={disabled || loading}
+        onClick={() => openSource(part)}>打开源零件 · 修订 {part.current_revision}</button>}
+      {part && advance && part.current_revision > selection.revision && <button type="button" disabled={disabled || loading}
+        onClick={() => advance(selection, part.current_revision)}>仅此实例采用修订 {part.current_revision}</button>}
+      <button type="button" disabled={loading} onClick={() => { focus(""); show(null); }}>返回总装</button>
     </div>}
     <OccurrenceBranches nodes={tree(found)} expand={!!query.trim()} select={leaf => void isolate(leaf)} busy={disabled || loading} />
   </details>;
