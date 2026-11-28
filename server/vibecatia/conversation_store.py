@@ -239,7 +239,7 @@ class ConversationStore:
     def finish(self, turn, result, state="ready", *, publish=None):
         options = result.get("candidates", [])
         direct = (publish is not None and turn["context"].get("save_when_valid") and result.get("action") == "change"
-                  and len(options) == 1 and not result.get("group"))
+                  and len(options) == 1 and not result.get("group") and not result.get("confirmation_note"))
         with self.repository._connect() as connection:
             if direct:
                 thread = self._thread(connection, turn["owner"], turn["thread_id"], lock=True)

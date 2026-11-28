@@ -39,7 +39,7 @@ from .repository import (
 from .settings import Settings
 from .source_import import EXTENSIONS, MAX_SOURCE_BYTES, check_source
 from .worker import (evaluate, evaluate_difference, evaluate_inspections, evaluate_measurement, evaluate_section, evaluate_surface_continuity,
-                     evaluate_surface_curvature, export_flat_pattern, pick_edge, pick_face, pick_vertex, sketch_with_history)
+                     evaluate_surface_curvature, export_flat_pattern, pick_edge, pick_face, pick_vertex, recognize_step, sketch_with_history)
 
 RevisionNumber = Annotated[int, ApiPath(ge=1)]
 logger = logging.getLogger(__name__)
@@ -48,6 +48,15 @@ logger = logging.getLogger(__name__)
 class NewExport(model.Record):
     format: model.Format
     command_id: UUID
+
+
+def describe_intersections(plan_trace, report):
+    pairs = (report or {}).get("step_recognition", {}).get("intersections", [])
+    if pairs:
+        detail = "、".join(" / ".join(pair) for pair in pairs)
+        note = f"识别到相交的切除区域（{detail}），请核对重建顺序后确认保存。"
+        plan_trace["confirmation_note"] = note
+        plan_trace["message"] += " " + note
 
 
 def public_export(job: dict) -> dict:
@@ -358,6 +367,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                           owner: str = Depends(authenticate)):
         return repository().navigate(owner, project_id, request.command_id, request.base_revision, action)
 
+    @app.get("/api/projects/{project_id}/revisions/{revision}/recognition/{source}")
+    def recognize_import(project_id: UUID, revision: RevisionNumber, source: model.Identifier, owner: str = Depends(authenticate)):
+        row = repository().revision(owner, project_id, revision)
+        document = model.Document.model_validate(row["document"])
+        return geometry_request(project_id, document, recognize_step, source)
+
     @app.post("/api/projects/{project_id}/revisions/{revision}/selection/face")
     def select_face(project_id: UUID, revision: RevisionNumber, request: PickFace,
                     owner: str = Depends(authenticate)):
@@ -641,6 +656,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 feedback = error.detail
             else:
                 trace = plan.model_dump(mode="json")
+                describe_intersections(trace, measurements)
                 proposal_id = uuid4()
                 if request.selected_face is not None:
                     trace["selected_face"] = request.selected_face.model_dump(mode="json")
@@ -651,6 +667,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if candidates:
                     trace["alternatives"] = []
                     for identifier, option, _, result in candidates:
+                        describe_intersections(option, result)
                         option.update(variant_of=str(proposal_id))
                         for key in ("selected_face", "selected_edge"):
                             if key in trace:
@@ -701,12 +718,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise agent.InvalidPlan("STL 交付需要实体。可以使用 STEP 或 IGES 交付线框和曲面。")
             return result
 
-        candidate = agent.apply_plan(draft, plan)
+        recovery = next((item for item in plan.commands if isinstance(item, agent.RecognizeStepCuts)), None)
+        recognition = None
+        if recovery:
+            if plan.action != "change" or len(plan.commands) != 1:
+                raise agent.InvalidPlan("请在一个识别命令中提交本轮切除尺寸。")
+            if not any(feature.id == recovery.source and feature.kind == "step_import" for feature in draft.features):
+                raise agent.InvalidPlan("请从当前模型树选择 STEP 导入实体。")
+            saved = model.Document.model_validate(draft.model_dump())
+            recognized = geometry_request(project_id, saved, recognize_step, recovery.source)
+            candidate = agent.edit_recognized_cuts(recognized, recovery.edits)
+            recognition = {key: recognized[key] for key in ("candidates", "intersections", "difference_mm3")}
+        else:
+            candidate = agent.apply_plan(draft, plan)
         if candidate is not None:
             if request is not None:
                 agent.check_selected_hole_constraints(draft, candidate, request.selected_feature, request.prompt)
             candidate = resolve_draft_links(owner, project_id, candidate)
             report = measured(candidate)
+            if recognition is not None:
+                report["step_recognition"] = recognition
             expected = expected_size or plan.expected_size_mm
             if expected and any(not isclose(value, target, abs_tol=1e-5, rel_tol=1e-8)
                                 for value, target in zip(report["size"], expected, strict=True)):
@@ -889,6 +920,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "action": plan["action"], "message": plan["message"], "base_revision": proposal["base_revision"],
             "measurements": measured, "candidates": candidates, "destination": destination,
             "formats": list(dict.fromkeys(formats)), "basis": plan.get("basis", []),
+            **({"confirmation_note": plan["confirmation_note"]} if plan.get("confirmation_note") else {}),
         }
 
     def plan_document(turn, project_id, target, context, *, coordinated=False, saved_motion=None):
@@ -1124,7 +1156,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 result = plan_document(turn, project_id, target, context, coordinated=True)
                 if result["action"] != "change" or len(result["candidates"]) != 1:
                     return {"action": "clarify", "message": result["destination"]["name"] + " · " + result["message"]}
-                options.extend({**option, "label": option["destination"]["name"]} for option in result["candidates"])
+                options.extend({**option, "label": option["destination"]["name"] +
+                                (" · " + result["confirmation_note"] if result.get("confirmation_note") else "")}
+                               for option in result["candidates"])
             return {"action": "change", "message": initial.message, "destination": options[-1]["destination"],
                     "candidates": options, "group": str(uuid5(turn["id"], "group")), "basis": basis}
         proposal = plan_part(focused["id"], request, owner, context=context, prepared=initial,

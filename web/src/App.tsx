@@ -16,6 +16,7 @@ import { ProjectTemplates } from "./ProjectTemplates";
 import { CommandSearch } from "./CommandSearch";
 import type { WorkspaceCommand } from "./CommandSearch";
 import { FeatureEditor, editableFeature } from "./FeatureEditor";
+import { FeatureRecognition } from "./FeatureRecognition";
 import { FeatureTemplates } from "./FeatureTemplates";
 import { FlatPatternView } from "./FlatPatternView";
 import { InspectionWorkbench } from "./InspectionWorkbench";
@@ -1036,6 +1037,10 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
               features: draft.features.map(feature => feature.id !== id ? feature : feature.kind === "datum_plane" ?
                 { ...feature, support, through: undefined } : { ...feature, support }),
             })} />
+          {selectedFeature?.kind === "step_import" && revision > 0 && !dirty && !branchMode && draft.outputs.includes(selected) &&
+            <FeatureRecognition key={project.id + "/" + revision + "/" + selected} api={api} busy={isLoading} run={run}
+              path={basePath() + "/revisions/" + revision + "/recognition/" + encodeURIComponent(selected)}
+              apply={next => previewDocument(next, () => updateDraft(next))} />}
           {typeof selectedFeature?.asset_id === "string" && typeof selectedFeature.name === "string" && <button
             disabled={isLoading} onClick={() => void run(() => api.download(
               basePath() + "/assets/" + selectedFeature.asset_id + "/file", String(selectedFeature.name)

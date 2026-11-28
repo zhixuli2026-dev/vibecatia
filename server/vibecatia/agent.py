@@ -100,6 +100,18 @@ class SetOutputs(model.Record):
     outputs: list[model.Identifier]
 
 
+class RecoveredDimension(model.Record):
+    dimension: Literal["hole_diameter", "pocket_depth"]
+    original_mm: Annotated[FiniteFloat, Field(gt=0)]
+    target_mm: Annotated[FiniteFloat, Field(gt=0)]
+
+
+class RecognizeStepCuts(model.Record):
+    kind: Literal["recognize_step_cuts"]
+    source: model.Identifier
+    edits: Annotated[list[RecoveredDimension], Field(max_length=12)] = Field(default_factory=list)
+
+
 class SetSuppression(model.Record):
     kind: Literal["set_suppression"]
     id: model.Identifier
@@ -114,7 +126,7 @@ class SetPublication(model.Record):
 
 Action = Annotated[
     SetParameter | SetConfiguration | SetDesignCheck | SetMaterial | AddFeature | ReplaceFeature | RemoveFeature
-    | SetOutputs | SetSuppression | SetPublication | SetManufacturingMark | SetMachiningPlan,
+    | SetOutputs | SetSuppression | SetPublication | SetManufacturingMark | SetMachiningPlan | RecognizeStepCuts,
     Field(discriminator="kind"),
 ]
 
@@ -465,6 +477,23 @@ def _check_effect(draft: Draft, updated: model.Document, construction_roots):
                 raise InvalidPlan(f"Pattern {identifier} already contains its original {feature.source}.")
 
 
+def edit_recognized_cuts(proposal, edits):
+    features = {item["id"]: item.copy() for item in proposal["document"]["features"]}
+    changed = set()
+    for edit in edits:
+        hole = edit.dimension == "hole_diameter"
+        matches = [entry for entry in proposal["candidates"] if (entry["profile"]["kind"] == "circle") == hole
+                   and abs((entry["profile"]["diameter"] if hole else entry["depth"]) - edit.original_mm) < 1e-5]
+        if len(matches) != 1:
+            raise InvalidPlan(f"原尺寸 {edit.original_mm:g} mm 对应 {len(matches)} 个切除。请先只识别并保存，随后选择具体特征改型。")
+        identifier = matches[0]["id"]
+        if identifier in changed:
+            raise InvalidPlan("同一识别特征有重复的尺寸修改。")
+        features[identifier]["diameter" if hole else "depth"] = edit.target_mm
+        changed.add(identifier)
+    return model.Document.model_validate({**proposal["document"], "features": list(features.values())})
+
+
 def apply_plan(draft: Draft, plan: Plan) -> model.Document | None:
     if plan.action != "change":
         if plan.commands:
@@ -490,6 +519,8 @@ def apply_plan(draft: Draft, plan: Plan) -> model.Document | None:
     marks = {item.id: item for item in draft.manufacturing_marks}
     machining = {item.id: item for item in draft.machining_plans}
     for command in plan.commands:
+        if isinstance(command, RecognizeStepCuts):
+            raise InvalidPlan("识别已有切除需要读取上传的 STEP 几何。")
         if isinstance(command, SetParameter):
             if command.scope == "active" and configuration is not None and command.name in parameters:
                 configurations[configuration][command.name] = command.value
@@ -756,6 +787,11 @@ passes only when that minimum is reached. Read each parameter's dimension from r
 unit "scalar" means a plain number. If the Width parameter is scalar, write comparison left "Width" and
 right "90" for a 90 mm minimum on that implicit-millimeter geometric dimension. If Width is typed in mm,
 write left "Width" and right "90 * mm". Never compare a scalar formula directly with a typed threshold.
+To recognize or resize an existing hole or rectangular blind pocket in a raw STEP solid, use recognize_step_cuts
+as the only command, with source set to the active step_import output. The kernel measures and rebuilds the original cuts.
+For a requested size change include edits with dimension hole_diameter or pocket_depth and original_mm and target_mm.
+Ask for the original dimension when needed to identify the cut. For recognition alone omit edits. For later turns
+on an already recognized native feature, edit the existing holes or pocket feature and preserve its supports and inputs.
 Uploaded geometry is immutable. Reference existing step_import or iges_import IDs as bodies, surfaces or curves
 according to their measured topology. A dxf_import provides an XY sketch for features such as extrusion.
 To temporarily disable or re-enable a feature, use set_suppression. Suppressed machining features pass through

@@ -180,6 +180,93 @@ test("E74B deforms a perforated periodic sleeve locally, gates excessive displac
   expect(revised.measurements.region_deformations[feature]).toMatchObject({ maximum_upper_bound_mm: .75, inner_loops: 1 });
 });
 
+for (const overlap of [false, true]) {
+  test(`E70 recognizes imported ${overlap ? "intersecting" : "separate"} hole and pocket as editable native cuts`, async ({ page, request }) => {
+    test.setTimeout(180_000);
+    await enter(page);
+    const id = await newPart(page, "E70 外部板件 " + randomUUID().slice(0, 8));
+    await button(page, "零件").click();
+    const name = overlap ? "recognized-intersection.step" : "recognized-plate.step";
+    const file = await readFile(new URL("./fixtures/" + name, import.meta.url));
+    await label(page, "STEP 源文件").setInputFiles({ name, mimeType: "application/octet-stream", buffer: file });
+    const original = await save(page, id, 1);
+    await page.locator(".feature-list").getByText("import1", { exact: true }).click();
+    await button(page, "识别孔和型腔").click();
+    const recognition = page.getByRole("region", { name: "STEP 特征识别" });
+    await expect(recognition).toContainText("Ø6 mm 通孔");
+    await expect(recognition).toContainText("18 × 12 mm 矩形盲腔");
+    if (overlap) {
+      await expect(button(page, "采用识别特征")).toBeDisabled();
+      await button(page, "取消识别").click();
+      expect((await data(request, "/api/projects/" + id)).current_revision).toBe(1);
+      await button(page, "识别孔和型腔").click();
+      await label(page, "确认相交切除的重建顺序").check();
+    }
+    await button(page, "采用识别特征").click();
+    const native = await save(page, id, 2);
+    expect(native.measurements.volume).toBeCloseTo(original.measurements.volume, 5);
+    await button(page, "重新打开").click();
+    await page.locator(".feature-list").getByText("recognizedHole1", { exact: true }).click();
+    await button(page, "编辑特征").click();
+    await label(page, "孔径 mm").fill("8");
+    await button(page, "应用特征").click();
+    const edited = await save(page, id, 3);
+    const pocket = edited.document.features.find((item: {id: string}) => item.id === "recognizedPocket1");
+    expect(pocket).toMatchObject({ kind: "pocket", depth: 4 });
+    expect(edited.measurements.volume).toBeLessThan(native.measurements.volume);
+    if (!overlap) expect(native.measurements.volume - edited.measurements.volume).toBeCloseTo(70 * Math.PI, 5);
+    await page.locator(".feature-list").getByText(pocket.id, { exact: true }).click();
+    await button(page, "编辑特征").click();
+    await label(page, "切除深度 mm").fill("3");
+    await button(page, "应用特征").click();
+    const shallow = await save(page, id, 4);
+    expect(shallow.measurements.volume).toBeGreaterThan(edited.measurements.volume);
+    if (!overlap) expect(shallow.measurements.volume - edited.measurements.volume).toBeCloseTo(18 * 12, 5);
+    const restore = page.waitForResponse(response => response.url().endsWith("/revisions/1/restore"));
+    await page.locator(".revision-list li").filter({ hasText: "修订 1" }).getByRole("button", { name: "恢复" }).click();
+    const restored = await (await restore).json();
+    expect(restored.document.outputs).toEqual(["import1"]);
+    expect(restored.measurements.volume).toBeCloseTo(original.measurements.volume, 5);
+  });
+}
+
+test("E70B real conversation recognizes intersecting STEP cuts, waits for approval and edits the recovered pocket", async ({ page, request }) => {
+  test.skip(process.env.VIBE_E2E_REAL_MODEL !== "1", "Requires the isolated real model service");
+  test.setTimeout(360_000);
+  await enter(page);
+  const id = await newPart(page, "E70 对话识别 " + randomUUID().slice(0, 8));
+  await button(page, "零件").click();
+  const name = "recognized-intersection.step";
+  const file = await readFile(new URL("./fixtures/" + name, import.meta.url));
+  await label(page, "STEP 源文件").setInputFiles({ name, mimeType: "application/octet-stream", buffer: file });
+  const original = await save(page, id, 1);
+  await page.locator(".feature-list").getByText("import1", { exact: true }).click();
+  await button(page, "设计对话").click();
+  await label(page, "校验通过后直接保存").check();
+  const latest = designTurns(page).last();
+  await label(page, "设计要求").fill("识别刚导入的这块板中已有的孔和矩形盲腔，转为可编辑特征。把已有的 Ø6 通孔改到 Ø8 mm，保留腔深和孔中心。");
+  await button(page, "发送").click();
+  await expect(latest).toContainText("请核对重建顺序后确认保存", { timeout: 120_000 });
+  expect((await data(request, "/api/projects/" + id)).current_revision).toBe(1);
+  await latest.getByRole("button", { name: "确认并保存" }).click();
+  await expect(latest).toContainText("已保存 · 修订 2");
+  const first = await data(request, "/api/projects/" + id + "/revisions/2");
+  const hole = first.document.features.find((item: {kind: string}) => item.kind === "holes");
+  const pocket = first.document.features.find((item: {kind: string}) => item.kind === "pocket");
+  expect(hole.diameter).toBe(8);
+  expect(pocket.depth).toBe(4);
+  expect(first.measurements.volume).toBeLessThan(original.measurements.volume);
+  await label(page, "校验通过后直接保存").check();
+  await label(page, "设计要求").fill("继续改刚才识别出的矩形盲腔，只把它的深度从 4 mm 改为 3 mm，通孔保持 Ø8 mm。");
+  await button(page, "发送").click();
+  await expect(designTurns(page)).toHaveCount(2);
+  await expect(latest).toContainText("已保存 · 修订 3", { timeout: 120_000 });
+  const next = await data(request, "/api/projects/" + id + "/revisions/3");
+  expect(next.document.features.find((item: {id: string}) => item.id === pocket.id).depth).toBe(3);
+  expect(next.document.features.find((item: {id: string}) => item.id === hole.id)).toEqual(hole);
+  expect(next.measurements.volume).toBeGreaterThan(first.measurements.volume);
+});
+
 test("E69A picks a face, edits a metric tapped hole and restores both the hole and its drawing", async ({ page, request }) => {
   const { project, root } = await seed(request, "E69 螺纹底板", plate(40, 30, 24));
   await open(page, project.id, "零件");

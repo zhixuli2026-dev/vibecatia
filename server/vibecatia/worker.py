@@ -44,6 +44,12 @@ def sketch_with_history(history, feature, parameters, operation, assets=None):
     return edit_sketch(feature, parameters, operation, history, assets)
 
 
+def recognize_step(document, source, assets=None):
+    from .feature_recognition import recognize
+
+    return recognize(document, source, assets)
+
+
 def pick_face(document: model.Document, point, normal, source=None, contextual=False, assets=None):
     from .geometry import GeometryError, rebuild
     from .topology import select_face
