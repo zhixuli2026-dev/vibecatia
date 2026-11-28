@@ -870,6 +870,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             context["manufacturing_marks"] = marks
         if diagrams := stored["document"].get("schematics"):
             context["schematics"] = diagrams
+        boards = {item["id"]: item["formboard"] for item in stored["document"].get("harness_circuits", [])
+                  if item.get("formboard")}
+        if boards:
+            context["formboards"] = boards
         return {"assembly": context}
 
     def snapshot_references(owner, project_id, documents, edit_target):
@@ -1064,6 +1068,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 entry["mold_equipment"] = tooling
             if placement := ply_summary(verified):
                 entry["ply_placement"] = placement
+            if circuit_boards := {key:{"status":board["status"],"issues":board["issues"][:12]}
+                                  for key,c in verified.get("harness_circuits",{}).items() if (board:=c.get("formboard"))}:
+                entry["formboards"] = circuit_boards
             if contact := verified.get("contact"):
                 entry["checked_revision"] = result.get("base_revision")
                 entry["contact"] = contact
@@ -1091,8 +1098,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if references:
                     raise StaleSelection(focused["current_revision"], focused["name"])
                 raise RevisionConflict(focused["current_revision"])
-            context["focused_part"] = {"id": str(focused["id"]), "name": focused["name"], "revision": revision}
-            if revision:
+            has_part_focus = bool(snapshot) or not (context.get("focused_assembly") or context.get("focused_drawing"))
+            if has_part_focus:
+                context["focused_part"] = {"id": str(focused["id"]), "name": focused["name"], "revision": revision}
+            if has_part_focus and revision:
                 document = repository().revision(owner, focused["id"], revision)
                 draft = agent.Draft.model_validate(document["document"])
                 measured = document["measurements"] or {}
@@ -1174,6 +1183,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 feedback = str(error)
                 continue
             targets = [initial.target] if initial.target else initial.targets
+            if not targets and initial.action == "change" and project_id and "focused_part" not in context:
+                feedback = "当前工作文档在 focused_assembly 或 focused_drawing 中。修改它请以 delegate 指定该文档 ID。修改其他文档请从 catalog 选择目标。"
+                continue
             if all(item.id is None or (item.kind, str(item.id)) in available for item in targets):
                 break
             feedback = "指定的目标文档不在当前工程目录。现有对象请精确选择 catalog 的 kind 和 id，新建文档请只提供名称。"

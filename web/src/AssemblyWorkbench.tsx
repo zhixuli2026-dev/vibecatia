@@ -654,6 +654,8 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
               items={draft.routes ?? []} reports={previewed || !dirty ? measurements?.routes : undefined} disabled={busy || !editable}
               circuits={draft.harness_circuits ?? []} circuitReports={previewed || !dirty ? measurements?.harness_circuits : undefined}
               changeCircuits={harness_circuits => update({ ...draft, harness_circuits })}
+              downloadBoard={!revision || dirty || previewed ? undefined : id=>void run(()=>api.download(
+                destination+"/revisions/"+revision+"/harness/"+id+"/formboard.dxf",id+"-r"+revision+"-formboard.dxf"))}
               change={routes => update({ ...draft, routes })} assembly={active.id} revision={revision} dirty={dirty} />}
             {((draft.routes?.length ?? 0) > 0 || (draft.schematics?.length ?? 0) > 0) &&
               <RoutingSchematic key={destination} api={api} path={destination} revision={revision}

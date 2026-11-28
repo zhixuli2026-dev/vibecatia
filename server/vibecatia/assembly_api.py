@@ -423,6 +423,20 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
                                  "diagram": diagram.model_dump(mode="json"), "measurements": report}, headers=headers)
         return Response(schematic.svg(report, revision), media_type="image/svg+xml", headers=headers)
 
+    @api.get("/{assembly_id}/revisions/{revision}/harness/{circuit_id}/formboard.dxf")
+    def export_formboard(project_id: UUID, assembly_id: UUID, revision: Revision, circuit_id: model.Identifier,
+                         owner: str = Depends(authenticate)):
+        from .formboard import board_dxf
+        row = store().revision(owner, project_id, assembly_id, revision)
+        report = (row["measurements"] or {}).get("harness_circuits", {}).get(circuit_id, {}).get("formboard")
+        if not report:
+            raise HTTPException(404, "此修订没有该回路的钉板。")
+        load_source_models(repository(), owner, project_id, assembly_id, spec.Assembly.model_validate(row["document"]))
+        if report["status"] == "overlap":
+            raise HTTPException(409, "分支在钉板上重叠，请调整朝向后再发放。")
+        return Response(board_dxf(report,assembly_id,revision,circuit_id),media_type="image/vnd.dxf",
+                        headers={"Content-Disposition":f'attachment; filename="{circuit_id}-r{revision}-formboard.dxf"'})
+
     @api.post("/{assembly_id}/revisions/{revision}/proximity")
     def proximity(project_id: UUID, assembly_id: UUID, revision: Revision, request: spec.InterferencePair,
                   owner: str = Depends(authenticate)):

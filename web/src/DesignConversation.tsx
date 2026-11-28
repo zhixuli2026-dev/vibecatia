@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TrialTable } from "./DesignExperiments";
 import { MoldEquipmentReport } from "./MoldEquipmentReport";
 import { PlyPlacement } from "./PlyPlacement";
+import { Formboard, type BoardReport } from "./HarnessFormboard";
 import type { FormEvent } from "react";
 import type { ExportJob, FacePick, Measurements, Point3, Project, Revision } from "./api";
 import { Api } from "./api";
@@ -39,6 +40,7 @@ type Proximity = { status: "interference" | "contact" | "clearance"; gap_mm: num
 type Measured = Measurements & {
   service_paths?:Record<string,ServiceReport>;
   surface_checks?: Check[]; instance_count?: number; constraints?: { degrees_of_freedom: number };
+  harness_circuits?:Record<string,{formboard?:BoardReport}>;
   bom?: { name: string; quantity: number; project_id: string; revision: number }[]; proximity?: Proximity;
   motion?: { axis: string; unit: "deg" | "mm"; moving_path: string[]; obstacle_path: string[];
     request?: object; samples: (Proximity & { position: number; points: Point3[] })[] };
@@ -173,6 +175,7 @@ function Quantities({ value, locateMotion, locateMechanism }: {
   {Object.entries(value.molds ?? {}).map(([id,mold])=>mold.equipment && <MoldEquipmentReport key={id} report={mold.equipment}/>)}
   {Object.entries(value.laminates ?? {}).map(([id,laminate])=>laminate.placement && <PlyPlacement key={id} report={laminate.placement}/>)}
   {Object.entries(value.service_paths ?? {}).map(([id,report])=><ServicePathReport key={id} report={report}/>)}
+  {Object.entries(value.harness_circuits ?? {}).map(([id,circuit])=>circuit.formboard && <Formboard key={id} board={circuit.formboard}/>)}
   {Object.entries(value.experiments ?? {}).map(([id,report])=><TrialTable key={id} report={report}/>)}
   {value.motion && <section className="conversation-measurements" aria-label="装配行程测量">
     <h2>{value.motion.moving_path.join(" / ")} 与 {value.motion.obstacle_path.join(" / ")}</h2>

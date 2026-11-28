@@ -59,7 +59,7 @@ def _rounded(points, radius):
         edges.append(bd.Edge.make_line(start, end))
         if index + 1 in corners:
             edges.append(bd.Edge.make_three_point_arc(*corners[index + 1][:3]))
-    return bd.Wire(edges), len(corners)
+    return bd.Wire(edges), len(corners), edges
 
 
 def _candidates(start, end, obstacles, padding):
@@ -76,7 +76,7 @@ def _candidates(start, end, obstacles, padding):
             yield [bd.Vector(a), bd.Vector(b)]
 
 
-def resolve(route, geometries, publications, poses, placed):
+def resolve(route, geometries, publications, poses, placed, *, include_centerline=False):
     start, outgoing = _end(route.first, geometries, publications, poses)
     end, incoming = _end(route.second, geometries, publications, poses)
     begin, finish = start + outgoing * route.lead_mm, end + incoming * route.lead_mm
@@ -88,21 +88,25 @@ def resolve(route, geometries, publications, poses, placed):
     fits = []
     for via in candidates:
         try:
-            spine, turns = _rounded([start, begin, *via, finish, end], route.bend_radius_mm)
+            spine, turns, edges = _rounded([start, begin, *via, finish, end], route.bend_radius_mm)
         except ValueError:
             if route.via:
                 raise
             continue
         if all(spine.distance_to(shape) + TOLERANCE >= margin for shape in obstacles):
-            fits.append((spine.length, spine, via, turns))
+            fits.append((spine.length, spine, via, turns, edges))
     if not fits:
         raise ValueError("未找到满足端口方向、最小弯曲半径和避让要求的路线，请修改导入长度或指定经过点。")
-    length, spine, via, turns = min(fits, key=lambda item: item[0])
+    length, spine, via, turns, edges = min(fits, key=lambda item: item[0])
     frame = bd.Plane(origin=start, z_dir=outgoing)
     outer = bd.Wire(bd.Edge.make_circle(radius, frame))
     base = {"length_mm": length, "start_mm": tuple(start), "end_mm": tuple(end), "via_mm": [tuple(point) for point in via],
             "minimum_bend_radius_mm": route.bend_radius_mm if turns else None, "bend_count": turns, "diameter_mm": route.diameter_mm}
     inner_wires = []
+    if include_centerline:
+        base["centerline"] = [{"length_mm":edge.length, "tangent_start":tuple(edge.tangent_at(0)),
+            "tangent_end":tuple(edge.tangent_at(1)),
+            **({"radius_mm":edge.radius} if edge.geom_type == bd.GeomType.CIRCLE else {})} for edge in edges]
     if isinstance(route, PipeRoute):
         bore = route.diameter_mm - 2 * route.wall_mm
         inner_wires = [bd.Wire(bd.Edge.make_circle(bore / 2, frame))]

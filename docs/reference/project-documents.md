@@ -199,6 +199,10 @@
 
 `harness_circuits` 将各段线芯按组件标识和针脚连接。至少两段，每段线芯只能属于一个回路。校验连通性及针脚归属，三段及以上连接到同一针脚形成分支。装配重新定位端口后重新计算每段长度和总切长，线束连接 JSON 包含回路定义、各段及其结果。
 
+在回路设置 `formboard` 可生成制造钉板。用 `root_instance`、`root_pin` 选定原点，用 `branches[].route`、`heading_deg` 设置某条分支相对板上 X 轴的逆时针角度，并可设置 `mirrored` 翻转弯曲方向。每一段保留三维中心线中的真实直段长度、圆弧长度和半径，从公共针脚向外展开；后续接头跟随已放置分支的终点。修改三维接头位姿会重建该修订的钉板。每根导线的切长包含两端余量。
+
+`clearance_mm` 为板上分支外表面间所需净距。对共享针脚，`junction_mm` 指定自该针脚沿各分支允许并束的长度。其余区域按实际二维直线和圆弧检查，间距不足时报告两条路线和板上位置。弯头内侧的圆钉按 `peg_diameter_mm` 贴合线束外圆。校核通过后，`GET /api/projects/{project}/assemblies/{assembly}/revisions/{revision}/harness/{circuit}/formboard.dxf` 发放 1:1 毫米图。DXF 含 LINE、ARC、圆钉、端子和含切长的接线表。回路闭环、多线芯共用同一段的整束排布和连接器外壳的物理尺寸需要独立建模。 [展平原理](../../server/vibecatia/formboard.py) · [线束制造能力对标](../product/catia-v5-native-audit.md)
+
 `schematics` 保存连接示意图、独立线号及逻辑端口规格。每条管路或线芯映射到实体路线，端口引用包含实例和零件发布轴。管路校验接头标准、公称尺寸、外径、弯曲半径和净距。线芯校验接头标准、针脚存在性、线芯走向、截面积和切长。变更实体端口或针脚导致映射失效时，保存错误含受影响线号。已有线束回路继续验证实际分支的连通性。
 
 `GET /api/projects/{project}/assemblies/{id}/revisions/{revision}/schematics/{diagram_id}/export/{format}` 支持 `svg` 或 `json`。SVG 使用连接图布局并标记线号。JSON 含逻辑约束、几何端口坐标、接头规格、线路尺寸和来源修订。下载复核固定零件与装配来源的读取权限。 [达索管路原理图到三维](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/3d-piping-3d-design-from-2d-schematic_0VnXEZwXTgSHKHmmKpIAxA)

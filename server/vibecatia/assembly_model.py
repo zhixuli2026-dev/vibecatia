@@ -395,10 +395,32 @@ class HarnessSegment(Record):
     wire: Identifier
 
 
+class BoardBranch(Record):
+    route: Identifier
+    heading_deg: Annotated[FiniteFloat, Field(ge=-360, le=360)]
+    mirrored: bool = False
+
+
+class HarnessFormboard(Record):
+    root_instance: Identifier
+    root_pin: Pin
+    clearance_mm: Annotated[FiniteFloat, Field(ge=0, le=1000)] = 1
+    junction_mm: Annotated[FiniteFloat, Field(ge=0, le=1000)] = 5
+    peg_diameter_mm: Annotated[FiniteFloat, Field(gt=0, le=100)] = 2
+    branches: Annotated[list[BoardBranch], Field(max_length=48)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def distinct_settings(self):
+        if len({item.route for item in self.branches}) != len(self.branches):
+            raise ValueError("钉板的每一条分支只应设置一次板上朝向。")
+        return self
+
+
 class HarnessCircuit(Record):
     id: Identifier
     name: Name
     segments: Annotated[list[HarnessSegment], Field(min_length=2, max_length=48)]
+    formboard: HarnessFormboard | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def edges(self, routes):
         for segment in self.segments:

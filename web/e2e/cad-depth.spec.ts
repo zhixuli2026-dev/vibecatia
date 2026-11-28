@@ -3336,6 +3336,96 @@ test("E65A makes two mold halves, checks opening travel, and finds reversed draf
   await expect(page.locator(".viewport-marks")).toContainText("拔模风险 -5°");
 });
 
+async function harnessAssembly(request:APIRequestContext,board=false) {
+  const plug={...plate(2,2,2),publications:{ax:{kind:"axis",origin:[0,0,1],direction:"X"},ay:{kind:"axis",origin:[0,0,1],direction:"Y"}}};
+  const {project,root}=await seed(request,"E86 钉板工装",plug);
+  const asm=await data(request,root+"/assemblies",{name:"三支路线束"});
+  const path=root+"/assemblies/"+asm.id;
+  const coordinates={left:[0,0,0],hub:[40,0,0],right:[80,0,0],top:[40,50,12]};
+  const instances=Object.entries(coordinates).map(([id,translation])=>({id,name:id,fixed:true,translation,source:{kind:"part",revision:1,project_id:project.id}}));
+  const routes=[["incoming","left","hub","ax","P","C"],["main","hub","right","ax","C","R"],["top","hub","top","ay","C","T"]]
+    .map(([id,first,second,publication,first_pin,second_pin])=>({kind:"harness",id,name:id,first:{instance:first,publication},
+      second:{instance:second,publication,reversed:true},diameter_mm:2,lead_mm:7,bend_radius_mm:4,wires:[{id:"core",first_pin,second_pin,area_mm2:.25,termination_extra_mm:2}]}));
+  const circuit={id:"power",name:"供电",segments:routes.map(r=>({route:r.id,wire:"core"})),
+    ...(board?{formboard:{root_instance:"hub",root_pin:"C",branches:[{route:"incoming",heading_deg:0},{route:"main",heading_deg:0}]}}:{})};
+  await data(request,path+"/revisions",{base_revision:0,command_id:randomUUID(),document:{instances,routes,harness_circuits:[circuit]}});
+  return {project,path,id:asm.id};
+}
+
+test("E86 unrolls a spatial harness onto a nailboard, pivots a crossing branch and resynchronizes a rotated connector",async({page,request})=>{
+  test.setTimeout(160_000);
+  const {project,path,id}=await harnessAssembly(request);
+  await open(page,project.id,"装配");
+  await label(page,"打开装配").selectOption(id);
+  await page.getByText("管路与线束",{exact:true}).click();
+  async function commit(revision:number) {
+    await button(page,"保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 "+revision,{exact:true})).toBeVisible({timeout:30_000});
+    return (await data(request,path+"/revisions/"+revision)).measurements.harness_circuits.power;
+  }
+  await button(page,"编辑回路 供电").click();
+  await label(page,"生成等长钉板").check();
+  await label(page,"incoming 指定板上朝向").check();
+  await label(page,"main 指定板上朝向").check();
+  await button(page,"采用接线回路").click();
+  const bad=await commit(2);
+  expect(bad.formboard.status).toBe("overlap");
+  const panel=page.getByRole("region",{name:"线束钉板",exact:true});
+  await expect(panel.getByRole("img",{name:"等长钉板图"})).toBeVisible();
+  await expect(panel).toContainText("incoming / main");
+  await expect(button(page,"下载等长钉板 DXF")).toBeDisabled();
+  await button(page,"编辑回路 供电").click();
+  await label(page,"main 朝向 °").fill("120");
+  await button(page,"采用接线回路").click();
+  const clear=await commit(3);
+  expect(clear.formboard.status).toBe("clear");
+  const top=clear.formboard.branches.find((b:{route:string})=>b.route==="top");
+  expect(top.minimum_bend_radius_mm).toBe(4);
+  expect(top.curves.filter((c:{kind:string})=>c.kind==="arc")).toHaveLength(2);
+  expect(top.cut_length_mm-top.centerline_mm).toBeCloseTo(4,7);
+  expect(clear.formboard.pegs).toHaveLength(2);
+  await page.locator(".feature-list").getByRole("button",{name:"top top",exact:true}).click();
+  for(const [name,value] of Object.entries({"位移 X mm":46,"位移 Y mm":60,"位移 Z mm":14,"转角 Z °":20})) await label(page,name).fill(String(value));
+  const fixed=await commit(4);
+  const changed=fixed.formboard.branches.find((b:{route:string})=>b.route==="top");
+  expect(changed.centerline_mm).toBeGreaterThan(top.centerline_mm+5);
+  expect(changed.to).toEqual(["top","T"]);
+  expect(changed.from).toEqual(["hub","C"]);
+  expect(fixed.formboard.status).toBe("clear");
+  const pending=page.waitForEvent("download");
+  await button(page,"下载等长钉板 DXF").click();
+  const content=await readFile((await (await pending).path())!,"utf8");
+  expect(content).toContain("R4");
+  expect(content).toContain("top/T");
+  expect(content.match(/^ARC\r?$/gm)?.length).toBeGreaterThan(0);
+  expect((await data(request,path+"/revisions/2")).measurements.harness_circuits.power.formboard).toEqual(bad.formboard);
+});
+
+test("E86B real conversation untangles the board without altering its 3D wire lengths",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const {project,id,path}=await harnessAssembly(request,true);
+  const initial=await data(request,path+"/revisions/1");
+  await open(page,project.id,"装配");
+  await label(page,"打开装配").selectOption(id);
+  await page.locator(".feature-list").getByRole("button",{name:"hub hub",exact:true}).click();
+  await button(page,"设计对话").click();
+  async function say(message:string,n:number) {
+    await label(page,"校验通过后直接保存").check();
+    await label(page,"设计要求").fill(message);
+    await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:120_000});
+    return data(request,path+"/revisions/"+n);
+  }
+  const clear=await say("请修改本装配的供电回路 power 钉板，保持所有三维路线和针脚，把板上 main 分支朝向调到 120°，校核重叠并保存。",2);
+  expect(clear.measurements.harness_circuits.power.formboard.status).toBe("clear");
+  await expect(designTurns(page).last().getByRole("region",{name:"线束钉板"})).toContainText("钉板净距通过");
+  const cross=await say("把刚才那条分支的板上朝向改回 0°，其余保持，保存并看它和入线是否重叠。",3);
+  expect(cross.document.routes).toEqual(initial.document.routes);
+  expect(cross.measurements.harness_circuits.power.cut_length_mm).toBeCloseTo(initial.measurements.harness_circuits.power.cut_length_mm);
+  expect(cross.measurements.harness_circuits.power.formboard.status).toBe("overlap");
+});
+
 function quarterMold() {
   const marks=[[0,0,0],[32,0,0],[0,44,0]];
   return {features:[...marks.map((position,i)=>({id:"target"+(i+1),kind:"datum_point",position})),

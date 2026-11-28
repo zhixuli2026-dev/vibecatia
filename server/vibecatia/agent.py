@@ -256,6 +256,15 @@ class Plan(model.Record):
             raise ValueError("List each document in a group once")
         return self
 
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_single_delegation(cls, value):
+        if isinstance(value, dict) and value.get("action") == "delegate" and value.get("target") is None:
+            targets = value.get("targets")
+            if isinstance(targets, list) and len(targets) == 1:
+                return {**value, "target": targets[0], "targets": []}
+        return value
+
 
 class PartPlan(Plan):
     action: Literal["change", "inspect", "clarify", "compare", "deliver"]
@@ -701,6 +710,10 @@ when the user specifies a listed standard. The requested native catalog part is 
 planner. Keep the selected standard part and dimensions in the instruction and ask for missing dimensions.
 For a clicked assembly occurrence, focused_assembly carries the document ID, revision and exact path; delegate
 the placement or assembly inspection to that document. Carry its source revision and target references in the request.
+When focused_assembly is the open document and no part is focused, continue edits there with action delegate,
+including follow-ups to the last change such as reversing a harness branch heading on its formboard.
+Use its saved formboards and conversation history to resolve the branch. A project root part in the catalog
+does not change the current document. Switch documents only when the user requests a different target.
 Delegate general mechanisms with closure joints and follower limits to the assembly specialist for the saved assembly.
 Delegate slider impact, contact with thermal response, and contact reruns to the assembly specialist for the saved
 assembly. Use the current assembly context or the assembly document from the previous contact result.

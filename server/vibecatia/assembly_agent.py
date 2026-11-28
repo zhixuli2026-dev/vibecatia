@@ -266,6 +266,9 @@ bypass when via is omitted. Copy diameters, radius and lead lengths from the use
 for missing port, wall or wire details. Use remove_route for explicit removal.
 Use set_harness_circuit for a multi-branch electrical circuit. Copy its terminal instance and pin IDs and supply
 the exact route and wire IDs for its legs. Ask for missing connections. Use remove_harness_circuit on explicit removal.
+For a manufacturing nailboard set formboard on that circuit. Use an existing terminal instance/pin
+as the rooted junction. Adjust branches by route ID and board heading_deg (degrees anticlockwise
+from board X); preserve pins, circuit segments and 3D routes when rotating only the flat layout.
 Use set_schematic to define a logical piping line or conductor line against exact saved part ports and physical route IDs.
 Keep each line number unique and retain its expected connector, pins and geometry limits when revising another line.
 For composite position tolerance, put additional picked circular rims in other_targets. Specify each lower frame in

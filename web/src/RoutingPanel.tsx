@@ -35,10 +35,11 @@ function download(id: string, revision: number, routes: RouteDefinition[], repor
 }
 
 export function RoutingPanel({ components, items, reports, disabled, change, assembly, revision, dirty,
-  circuits, circuitReports, changeCircuits }: {
+  circuits, circuitReports, changeCircuits, downloadBoard }: {
   components: { id: string; name: string }[]; items: RouteDefinition[]; reports?: Record<string, RouteReport>;
   disabled: boolean; change: (items: RouteDefinition[]) => void; assembly: string; revision: number; dirty: boolean;
   circuits: Circuit[]; circuitReports?: Record<string, CircuitReport>; changeCircuits: (circuits: Circuit[]) => void;
+  downloadBoard?:(id:string)=>void;
 }) {
   const [draft, setDraft] = useState<RouteDefinition | null>(null);
 
@@ -92,7 +93,7 @@ export function RoutingPanel({ components, items, reports, disabled, change, ass
         }}>删除 {item.name}</button>
       </section>;
     })}
-    <HarnessCircuits routes={items} circuits={circuits} reports={circuitReports} disabled={disabled} change={changeCircuits} />
+    <HarnessCircuits routes={items} circuits={circuits} reports={circuitReports} disabled={disabled} change={changeCircuits} downloadBoard={downloadBoard}/>
     {draft && <form className="inspection-form" onSubmit={apply}>
       <fieldset disabled={disabled}>
         <label>路线名称<input aria-label="路线名称" required maxLength={120} value={draft.name}

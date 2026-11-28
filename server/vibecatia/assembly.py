@@ -79,9 +79,10 @@ def build(document: spec.Assembly, definitions, assets: dict[UUID, Path], drag=N
                 else:
                     leaves[(instance.id,)] = shape
         routed, measured_routes = {}, {}
+        board_routes = {leg.route for circuit in assembly.harness_circuits if circuit.formboard for leg in circuit.segments}
         for route in assembly.routes:
             try:
-                shape, report = routing.resolve(route, unplaced, published, poses, children)
+                shape, report = routing.resolve(route, unplaced, published, poses, children, include_centerline=route.id in board_routes)
             except (RuntimeError, ValueError) as error:
                 lines = [line.id for diagram in assembly.schematics for line in diagram.lines if line.route == route.id]
                 impact = " · 受影响线号 " + "、".join(lines) if lines else ""
@@ -104,6 +105,9 @@ def build(document: spec.Assembly, definitions, assets: dict[UUID, Path], drag=N
         for circuit in assembly.harness_circuits:
             try:
                 report = routing.measure_circuit(circuit, routes_by_id, measured_routes)
+                if circuit.formboard:
+                    from . import formboard
+                    report["formboard"] = formboard.flatten(circuit, report, measured_routes)
             except ValueError as error:
                 raise GeometryError(circuit.id, f"回路 {circuit.name} · {error}") from error
             if assembly_source is None and circuit_reports is not None:
