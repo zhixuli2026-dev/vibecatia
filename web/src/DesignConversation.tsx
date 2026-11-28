@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TrialTable } from "./DesignExperiments";
 import { MoldEquipmentReport } from "./MoldEquipmentReport";
+import { PlyPlacement } from "./PlyPlacement";
 import type { FormEvent } from "react";
 import type { ExportJob, FacePick, Measurements, Point3, Project, Revision } from "./api";
 import { Api } from "./api";
@@ -170,6 +171,7 @@ function Quantities({ value, locateMotion, locateMechanism }: {
   </dl></details>}
   {value.proximity && <p>{proximity(value.proximity)}</p>}
   {Object.entries(value.molds ?? {}).map(([id,mold])=>mold.equipment && <MoldEquipmentReport key={id} report={mold.equipment}/>)}
+  {Object.entries(value.laminates ?? {}).map(([id,laminate])=>laminate.placement && <PlyPlacement key={id} report={laminate.placement}/>)}
   {Object.entries(value.service_paths ?? {}).map(([id,report])=><ServicePathReport key={id} report={report}/>)}
   {Object.entries(value.experiments ?? {}).map(([id,report])=><TrialTable key={id} report={report}/>)}
   {value.motion && <section className="conversation-measurements" aria-label="装配行程测量">

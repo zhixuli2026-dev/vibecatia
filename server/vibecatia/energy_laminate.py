@@ -123,9 +123,14 @@ def build(feature, source, guide, dim):
                     within_limits=data["converged"] and data["maximum_shear"]["value"] <= choices.lock_angle_deg and
                     data["maximum_yarn_strain"]["value"] <= choices.maximum_strain_percent and
                     data["wrinkle_amplitude"]["value"] < 0.01)
-        return {"id": identifier.split("/", 1)[1], "source_ply": ply.id, "role": role, "material": ply.material, "angle_deg": ply.angle,
+        item = {"id": identifier.split("/", 1)[1], "source_ply": ply.id, "role": role, "material": ply.material, "angle_deg": ply.angle,
                 "thickness_mm": thickness, "width_mm": float(width), "height_mm": float(height), "bounds": bounds,
                 "mass_kg": solid.volume * ply.density_kg_m3 * 1e-9, "drape": data}
+        if feature.placement:
+            from .ply_delivery import contact_path
+            center_warp = min(data["fiber_samples"],key=lambda item:np.linalg.norm(item["point_mm"]-center))["warp"]
+            item["contact_path"] = contact_path(start, here, ply.angle, feature.placement.chord_mm, center_warp)
+        return item
 
     for zone in feature.zones:
         cuts = [cut for cut in choices.cuts if cut.zone == zone.id]

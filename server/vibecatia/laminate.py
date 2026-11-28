@@ -11,6 +11,7 @@ from OCP.BRep import BRep_Tool
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
 from OCP.BRepTools import BRepTools
 from OCP.Geom import Geom_CylindricalSurface, Geom_Plane, Geom_SphericalSurface
+from OCP.gp import gp_Vec
 
 from . import spherical_drape
 from .surface_editing import select_face
@@ -189,6 +190,20 @@ def build(feature, source, dim, guide=None):
             item = {"id": ply.id, "material": ply.material, "angle_deg": ply.angle,
                     "thickness_mm": thickness, "width_mm": width, "height_mm": height, "mass_kg": mass,
                     "coverage": ply.coverage, "bounds": fractions}
+            if feature.placement:
+                from .ply_delivery import contact_path
+                fiber = None
+                if sphere:
+                    contact = Geom_SphericalSurface(placement, radius + sign*depth)
+                    contact_radius = radius + sign*depth
+                    center, _ = projection.project([(a+b)/2], [(c+d)/2], contact_radius)
+                    du, dv = projection.tangents(center, contact_radius)
+                    fiber = cos(radians(ply.angle))*du[0] + sin(radians(ply.angle))*dv[0]
+                elif isinstance(surface, Geom_CylindricalSurface):
+                    contact = Geom_CylindricalSurface(placement, radius + sign*depth)
+                else:
+                    contact = surface.Translated(gp_Vec(*tuple(normal*(sign*depth))))
+                item["contact_path"] = contact_path(contact, bounds, ply.angle, feature.placement.chord_mm, fiber)
             if drape:
                 item["drape"] = drape
             items.append(item)

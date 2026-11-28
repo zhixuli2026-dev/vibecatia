@@ -3336,6 +3336,103 @@ test("E65A makes two mold halves, checks opening travel, and finds reversed draf
   await expect(page.locator(".viewport-marks")).toContainText("拔模风险 -5°");
 });
 
+function quarterMold() {
+  const marks=[[0,0,0],[32,0,0],[0,44,0]];
+  return {features:[...marks.map((position,i)=>({id:"target"+(i+1),kind:"datum_point",position})),
+    {id:"rail",kind:"curve",points:[[20,0,0],[20,0,30]]},
+    {id:"skin",kind:"surface_revolve",curve:"rail",angle:90}],outputs:["skin"]};
+}
+
+test("E85 releases three curved plies, registers the fixture, and detects outdated shop-floor contours",async({page,request})=>{
+  test.setTimeout(210_000);
+  const {project,root}=await seed(request,"E85 三层铺贴",quarterMold());
+  await open(page,project.id,"零件");
+  await button(page,"线框与曲面").click();
+  await label(page,"线框或曲面命令").selectOption("composite_laminate");
+  await label(page,"铺层支撑面").selectOption("skin");
+  await button(page,"给铺层区 1添加一层").click();
+  await button(page,"给铺层区 1添加一层").click();
+  for(const [index,angle,coverage] of [[2,45,[.15,.9,.1,.9]],[3,90,[.35,.7,.3,.7]]] as const) {
+    const prefix="铺层区 1 第 "+index+" 层";
+    await label(page,prefix+" 铺设角 °").fill(String(angle));
+    await label(page,prefix+" 局部覆盖").check();
+    for(const [i,axis] of ["U 下界","U 上界","V 下界","V 上界"].entries())
+      await label(page,prefix+" 覆盖 "+axis).fill(String(coverage[i]));
+  }
+  await label(page,"设置铺贴工装").check();
+  await label(page,"工装编号").fill("bench");
+  const xyz=[[100,20,10],[100,52,10],[56,20,10]];
+  for(const [i,p] of xyz.entries()) {
+    await page.getByRole("combobox",{name:"靶标 "+(i+1)+" 名义来源",exact:true}).selectOption("target"+(i+1));
+    for(const [j,axis] of ["X","Y","Z"].entries()) await label(page,"靶标 "+(i+1)+" 实测 "+axis+" mm").fill(String(p[j]));
+  }
+  await button(page,"应用曲面命令").click();
+  const saved=await save(page,project.id,2), id=saved.document.outputs[0];
+  const bench=page.getByRole("region",{name:"铺贴工装与交付"});
+  await bench.getByRole("button",{name:"查看第 2 步投影"}).click();
+  await expect(page.locator(".viewport-marks")).toContainText("zone1 / ply2");
+  async function download(name:string) {
+    const pending=page.waitForEvent("download");
+    await button(page,name).click();
+    return readFile((await (await pending).path())!);
+  }
+  const old=await download("下载投影数据 JSON");
+  const manifest=JSON.parse(old.toString());
+  expect(manifest.revision).toBe(2);
+  expect(manifest.pieces.map((p:{angle_deg:number})=>p.angle_deg)).toEqual([0,45,90]);
+  for(const [i,p] of manifest.pieces.entries())
+    for(const [x,y] of p.outline_mm) expect(Math.hypot(y-20,100-x)).toBeCloseTo(20+.25*i,5);
+  const pdf=await download("下载铺贴手册 PDF");
+  expect(pdf.subarray(0,5).toString()).toBe("%PDF-");
+  const dxf=await download("下载三维投影 DXF");
+  expect(dxf.toString().match(/^POLYLINE\r?$/gm)).toHaveLength(3);
+  await label(page,"核对车间投影数据").setInputFiles({name:"shop.json",mimeType:"application/json",buffer:old});
+  await expect(bench.getByRole("status")).toContainText("当前有效");
+  await button(page,"编辑曲面特征").click();
+  for(const [i,p] of xyz.entries()) await label(page,"靶标 "+(i+1)+" 实测 X mm").fill(String(p[0]+5));
+  await label(page,"铺层区 1 第 2 层 覆盖 U 下界").fill(".25");
+  await button(page,"应用曲面命令").click();
+  await save(page,project.id,3);
+  await label(page,"核对车间投影数据").setInputFiles({name:"shop.json",mimeType:"application/json",buffer:old});
+  await expect(bench.getByRole("status")).toContainText("文件已过期");
+  await expect(bench.getByRole("status")).toContainText("工装配准已改变 · 改动裁片 zone1/ply2");
+  const latest=JSON.parse((await download("下载投影数据 JSON")).toString());
+  expect(latest.pieces[0].piece_sha256).toBe(manifest.pieces[0].piece_sha256);
+  expect(latest.pieces[1].piece_sha256).not.toBe(manifest.pieces[1].piece_sha256);
+  expect(latest.pieces[2].piece_sha256).toBe(manifest.pieces[2].piece_sha256);
+  expect(await data(request,root+"/revisions/2/laminates/"+id+"/placement/placement.json")).toEqual(manifest);
+});
+
+test("E85B real conversation relocates the layup tool and edits only the named ply",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const measurements=[[100,20,10],[100,52,10],[56,20,10]];
+  const plies=[0,45,90].map((angle,i)=>({id:"L"+(i+1),material:"CFRP",angle,thickness:.25,density_kg_m3:1550,
+    coverage:[[0,1,0,1],[.15,.9,.1,.9],[.35,.7,.3,.7]][i]}));
+  const {project,root}=await seed(request,"E85 铺贴对话",{features:[...quarterMold().features,
+    {id:"cover",kind:"composite_laminate",surface:"skin",zones:[{id:"panel",bounds:[0,1,0,1],plies}],
+      placement:{tool:"bench",targets:measurements.map((measured_mm,i)=>({id:"T"+(i+1),nominal:{kind:"datum_point",source:"target"+(i+1)},measured_mm}))}}],
+    outputs:["cover"]});
+  await open(page,project.id,"零件");
+  await button(page,"设计对话").click();
+  async function say(s:string,revision:number) {
+    await label(page,"校验通过后直接保存").check();
+    await label(page,"设计要求").fill(s);
+    await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+revision,{timeout:120_000});
+    return (await data(request,root+"/revisions/"+revision)).measurements.laminates.cover.placement;
+  }
+  const old=(await data(request,root+"/revisions/1")).measurements.laminates.cover.placement;
+  const placed=await say("将当前铺层工装 bench 的三个靶标实测 X 坐标统一加 5 mm，保留模型基准与裁片，重新配准后保存。",2);
+  expect(placed.registration.translation_mm[0]).toBeCloseTo(old.registration.translation_mm[0]+5);
+  expect(placed.pieces.map((p:{piece_sha256:string})=>p.piece_sha256)).toEqual(old.pieces.map((p:{piece_sha256:string})=>p.piece_sha256));
+  const next=await say("保持刚才的工装位置，只把第二层裁片的 U 覆盖下界从 0.15 改为 0.25；保存。",3);
+  expect(next.registration).toEqual(placed.registration);
+  for(const i of [0,2]) expect(next.pieces[i]).toEqual(placed.pieces[i]);
+  expect(next.pieces[1].piece_sha256).not.toBe(placed.pieces[1].piece_sha256);
+  await expect(designTurns(page).last().getByRole("region",{name:"铺贴工装与交付"})).toContainText("panel / L2");
+});
+
 function ribbedHousing() {
   return {features:[...plate(40,26,12).features,{id:"housing",kind:"shell",body:"solid",opening:"-Z",thickness:2},
     {id:"web",kind:"rib",body:"housing",plane:"XY",offset:6,points:[[-12,0],[12,0]],thickness:4,height:4}],outputs:["web"]};

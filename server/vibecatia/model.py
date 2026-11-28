@@ -1623,6 +1623,25 @@ class EnergyDrape(Record):
     laps: Annotated[list[LaminateLap], Field(max_length=8)] = Field(default_factory=list)
 
 
+class ToolTarget(Record):
+    id: Identifier
+    nominal: PointSelection
+    measured_mm: Vector
+
+
+class PlyPlacement(Record):
+    tool: Identifier
+    tolerance_mm: Annotated[FiniteFloat, Field(gt=0, le=10)] = .1
+    chord_mm: Annotated[FiniteFloat, Field(ge=.001, le=2)] = .05
+    targets: Annotated[list[ToolTarget], Field(min_length=3, max_length=16)]
+
+    @model_validator(mode="after")
+    def distinct_targets(self):
+        if len({item.id for item in self.targets}) != len(self.targets):
+            raise ValueError("工装配准靶标的标识必须唯一。")
+        return self
+
+
 class CompositeLaminate(Record):
     kind: Literal["composite_laminate"]
     id: Identifier
@@ -1635,6 +1654,7 @@ class CompositeLaminate(Record):
     inward: bool = Field(default=False, exclude_if=lambda value: not value)
     spherical_drape: SphericalDrape | None = Field(default=None, exclude_if=lambda value: value is None)
     energy_drape: EnergyDrape | None = Field(default=None, exclude_if=lambda value: value is None)
+    placement: PlyPlacement | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def unique_zones(self):
@@ -1852,10 +1872,12 @@ def references(feature: Feature) -> tuple[str, ...]:
         return tuple(feature.surfaces)
     if isinstance(feature, SurfaceTrim) and feature.tool:
         return (feature.surface, feature.tool)
-    if isinstance(feature, CompositeLaminate) and feature.energy_drape:
-        return (feature.surface, feature.energy_drape.guide)
+    if isinstance(feature, CompositeLaminate):
+        targets = feature.placement.targets if feature.placement else ()
+        return (feature.surface, *((feature.energy_drape.guide,) if feature.energy_drape else ()),
+                *(t.nominal.source for t in targets if isinstance(t.nominal, DatumPointReference)))
     if isinstance(feature, (SurfaceTrim, SurfaceExtend, SurfaceOffset, SurfaceThicken, SurfaceClose, SurfaceExtract, SurfaceSimplify,
-                            SurfacePoleEdit, SurfaceRemoveFaces, SurfaceCorner, SurfaceRegionDeform, CompositeLaminate)):
+                            SurfacePoleEdit, SurfaceRemoveFaces, SurfaceCorner, SurfaceRegionDeform)):
         return (feature.surface,)
     return ()
 

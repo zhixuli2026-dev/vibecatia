@@ -20,7 +20,9 @@ E82 已比较两种矩形截面宽度、三种厚度的六个支架，在应力�
 
 E83 已验证零件的圆柱轴线基准、圆跳动、全跳动和圆柱度，以及语义 AP242、工程图关联提取和失效引用修复。组合基准轴、锥面跳动和斜视图提取仍需用例。 [阶梯轴实测](../quality/implementation-status.md#阶梯轴的三维和二维制造标注)
 
-E84 已验证带加强筋的薄壁壳体、双板模架、两根顶针、导柱、转弯冷却孔和浇注通路。首件含 13 个可在 STEP 中单独识别的实体。模架可以按指定件号输出，工程图明细关联零件修订。E68–E84 累计 17 组首件通过，E85–E94 共 10 组待验收。 [模架实测](../quality/implementation-status.md#薄壁壳体模架与顶出校核)
+E84 已验证带加强筋的薄壁壳体、双板模架、两根顶针、导柱、转弯冷却孔和浇注通路。首件含 13 个可在 STEP 中单独识别的实体。模架可以按指定件号输出，工程图明细关联零件修订。 [模架实测](../quality/implementation-status.md#薄壁壳体模架与顶出校核)
+
+E85 已验证三层曲面铺贴的逐层 PDF、带纤维方向和靶标的三维 DXF，以及车间投影数据校验。工装重新定位后，可以区分整体配准变更和单层裁片改动。E68–E85 累计 18 组首件通过，E86–E94 共 9 组待验收。 [铺贴交付实测](../quality/implementation-status.md#三层铺贴手册与工装配准)
 
 本轮从达索公开的 V5 产品目录反查七个领域，核对本地文档模型、内核操作、浏览器入口、对话选区、测试源码及运行中服务的 OpenAPI。P1/P2/P3 在官方目录里是产品层级，本文的“优先”只表示对 VibeCATIA 用户主流程的影响。各版本、配置和选件的命令集合不同，本轮按工程任务对标，未计算整个品牌的功能覆盖率。产品继续独立部署在 Linux 上，全部验收使用自建样件、自有项目包及中性文件。 [V5 产品范围](https://www.3ds.com/products/catia/catia-v5) · [独立产品边界](../decisions/0007-standalone-cad-exchange.md)
 
@@ -70,7 +72,7 @@ E70 已通过无历史板件的孔与矩形盲腔识别。双浏览器完成分�
 | E82 知识工程 | 部分。有单位公式、检查、配置和可复用模板 | 跨对象的专家规则集、设计试验和按目标优化，需保存可复查的输入、可行域与结果。 [知识工程实现](../../server/vibecatia/knowledge.py) · [Knowledge Expert][kwe] · [Product Engineering Optimizer][peo] |
 | E83 三维制造标注 | 部分。支持多种 PMI、总装复合位置度及 AP242 | 未见圆跳动、全跳动、圆柱度的语义类型，也缺对应的三维到二维提取与交换回读验收。 [零件标注](../../server/vibecatia/model.py) · [总装标注](../../server/vibecatia/assembly_model.py) · [达索 FTA][fta] |
 | E84 成型件和模具 | 首件通过。壳体与功能筋、公制双板模架、平头顶针、冷却孔、浇道与版本明细已验证 | 供应商标准件库、导套/回程机构、多级顶出、热流道和叠层模具仍需专门样件。 [模架的可用范围](../reference/model-api.md#双板模架顶出与冷却) · [机械产品目录][mechanical] · [Mold Tooling Design][mold] |
-| E85 复材制造 | 部分。已有双曲率铺放、剪切与起皱评估、裁片及搭接 | 车间用逐层铺贴手册与激光投影准备、投影坐标和铺层版本的回溯。 [复材实现](../../server/vibecatia/energy_laminate.py) · [Composites Laser Projection][laser] |
+| E85 复材制造 | 首件通过。已生成与修订关联的贴合轮廓、铺贴手册和工装坐标，能检查旧车间文件 | 多台投影仪拼接、设备专有格式和实机光学误差仍需独立验收。 [中性交付契约](../reference/model-api.md#铺贴手册与工装坐标下的三维轮廓) · [Composites Laser Projection][laser] |
 | E86 设备与系统 | 部分。已有管道、分支线束和逻辑线号 | 缺等长线束制造展平、钉板图、风管、线槽、PCB 布置和工厂空间预留等专门对象；现有连线示意图可作输入。 [示意图模型](../../server/vibecatia/schematic_model.py) · [设备目录][systems] · [Harness Flattening][harness] |
 | E87 工程分析 | 部分。已有静力及特定装配接触/传热样件 | 未见通用壳网格建模、模态和谐响应求解的浏览器任务。 [静力输入](../../server/vibecatia/analysis_model.py) · [专项接触](../../server/vibecatia/nonlinear_contact_model.py) · [分析目录][analysis] |
 | E88 制造加工 | 部分。已有钻铣、指定机型的曲面五轴程序及回读 | 缺车削、多滑板协同、机床运动链定义和跨机型验证。 [加工模型](../../server/vibecatia/model.py) · [加工目录][machining] |

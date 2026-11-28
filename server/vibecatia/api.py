@@ -1029,6 +1029,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                       "min_opened_cavity_gap_mm":details["min_opened_cavity_gap_mm"]}
                 for key, mold in measured.get("molds", {}).items() if (details := mold.get("equipment"))}
 
+    def ply_summary(measured):
+        return {key: {"tool":details["registration"]["tool"],
+                      "targets":details["registration"]["targets"],
+                      "plies":[{k:p[k] for k in ("sequence","zone","id","source_ply","angle_deg")} for p in details["pieces"]]}
+                for key, skin in measured.get("laminates", {}).items() if (details := skin.get("placement"))}
+
     def plan_turn(turn):
         service = app.state.settings.model_service
         store = ConversationStore(repository())
@@ -1056,6 +1062,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     ("status", "interfering_steps", "minimum_gap_mm")} for key, report in paths.items()}
             if tooling := tooling_summary(verified):
                 entry["mold_equipment"] = tooling
+            if placement := ply_summary(verified):
+                entry["ply_placement"] = placement
             if contact := verified.get("contact"):
                 entry["checked_revision"] = result.get("base_revision")
                 entry["contact"] = contact
@@ -1090,6 +1098,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 measured = document["measurements"] or {}
                 if tool_reports := tooling_summary(measured):
                     context["focused_part"]["mold_equipment"] = tool_reports
+                if placement := ply_summary(measured):
+                    context["focused_part"]["ply_placement"] = placement
                 if studies := measured.get("experiments"):
                     context["focused_part"]["experiments"] = studies
                 if clouds := measured.get("point_clouds"):
@@ -1538,6 +1548,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return Response(flat_dxf(report), media_type="image/vnd.dxf", headers={
             "Content-Disposition": f'attachment; filename="{feature_id}-r{revision}-plies.dxf"',
         })
+
+    @app.get("/api/projects/{project_id}/revisions/{revision}/laminates/{feature_id}/placement/{artifact}")
+    def layup_artifact(project_id: UUID, revision: RevisionNumber, feature_id: model.Identifier,
+                       artifact: Literal["placement.json","projection.dxf","book.pdf"], owner: str = Depends(authenticate)):
+        from . import ply_delivery
+        source = repository().revision(owner, project_id, revision)
+        report = source["measurements"].get("laminates", {}).get(feature_id, {})
+        if not report.get("placement"):
+            raise HTTPException(404, "此修订没有为该铺层设置工装靶标。")
+        if report.get("drape", {}).get("status") == "exceeds_limits":
+            raise HTTPException(409, "铺放超出材料限值，请修正后再发放铺贴数据。")
+        manifest = ply_delivery.release(project_id, revision, feature_id, report)
+        headers = {"Content-Disposition":f'attachment; filename="{feature_id}-r{revision}-{artifact}"'}
+        if artifact == "placement.json":
+            return JSONResponse(manifest, headers=headers)
+        if artifact == "projection.dxf":
+            return Response(ply_delivery.projection_dxf(manifest), media_type="image/vnd.dxf", headers=headers)
+        return Response(ply_delivery.ply_book(manifest), media_type="application/pdf", headers=headers)
+
+    @app.post("/api/projects/{project_id}/laminates/{feature_id}/placement/check")
+    def check_layup_file(project_id: UUID, feature_id: model.Identifier, manifest: dict, owner: str = Depends(authenticate)):
+        from . import ply_delivery
+        repo = repository()
+        current = repo.project(owner, project_id)["current_revision"]
+        revision = manifest.get("revision")
+        if (type(revision) is not int or not 1 <= revision <= current or
+                manifest.get("project_id") != str(project_id) or manifest.get("feature") != feature_id):
+            raise HTTPException(422, "投影文件与所选零件、铺层或修订不匹配。")
+        original = repo.revision(owner, project_id, revision)["measurements"].get("laminates", {}).get(feature_id, {})
+        if not original.get("placement") or original.get("drape", {}).get("status") == "exceeds_limits":
+            raise HTTPException(422, "该修订没有可发放的铺贴数据。")
+        return ply_delivery.check_release(manifest, project_id, feature_id, original, current,
+            repo.revision(owner, project_id, current)["measurements"].get("laminates", {}).get(feature_id, {}))
 
     @app.get("/api/projects/{project_id}/revisions/{revision}/machining/{plan_id}.nc")
     def machining_program(project_id: UUID, revision: RevisionNumber, plan_id: model.Identifier,

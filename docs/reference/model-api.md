@@ -287,6 +287,16 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 
 `circular_runout`、`total_runout` 和 `cylindricity` 引用目标圆边所邻接的实际圆柱面。`value_mm` 保存公差值，前两者通过 `datums` 指定单个圆柱轴线基准，圆柱度独立定义。结果保留圆柱半径、轴原点和单位方向。AP242 交付中公差类型、公差值、目标圆柱面和基准要素可由接收端分别读取。 [OCCT STEP 交换](https://occt3d.com/dev/doc/overview/html/occt_user_guides__step.html) · [工程图提取](project-documents.md#引用零件的三维制造标注)
 
+### 铺贴手册与工装坐标下的三维轮廓
+
+`composite_laminate.placement` 将当前铺层与工装关联。输入工装标识 `tool`、毫米配准容差 `tolerance_mm`、三维轮廓弦高 `chord_mm` 和 3 至 16 个具名靶标 `targets`。每个靶标的 `nominal` 可以是模型毫米坐标，也可以引用原生基准点或坐标系原点。实测工装坐标填入 `measured_mm`。按最小二乘求解刚体旋转和平移，测点共线或任一靶标残差超限时会返回建模诊断。
+
+发放轮廓取裁片贴向工装或前一层的接触面。内核先在累计层厚对应的接触面上取出真实四边，再按指定弦高离散。能量铺放会逐件处理分片、搭接与纤维方向。平面展开尺寸用于裁切，三维接触边用于工装定位。文件按分区中保存的铺贴顺序标注裁片、材料、厚度、名义纤维角和坐标。 [主模型](../../server/vibecatia/laminate.py) · [配准和交付实现](../../server/vibecatia/ply_delivery.py)
+
+在 `GET /api/projects/{id}/revisions/{revision}/laminates/{feature}/placement/{artifact}` 中，`book.pdf` 每步一页，含展开图、工装轮廓、起点与纤维方向。`projection.dxf` 在 PLACEMENT 图层写入闭合三维折线，WARP、NORMAL 和 TOOL_TARGET 图层分别记录纤维方向、接触面法向和标靶，图元扩展数据记录版本与件号。`placement.json` 保存同一组轮廓、配准矩阵和内容指纹，可供独立程序读取。材料检查超限时拒绝发放。
+
+把已有的完整 JSON 文件提交到 `POST /api/projects/{id}/laminates/{feature}/placement/check`。服务器与发放修订核对文件内容，再与当前工装位置、裁片顺序及裁片指纹比较。响应区分当前有效、过期、当前撤回以及文件不符；过期结果列出发生变化的裁片。文件中声明的摘要独立于服务器保存的发放依据。当前提供中性交付格式，设备指令适配与实机光学标定分别验收。 [工程样件](../quality/product-e2e-requirements.md)
+
 ### 双板模架、顶出与冷却
 
 `mold_tooling.equipment` 可选。选择项目自带的公制夹板系列 `M80-63`、`M100-80`、`M125-100`，或用 `custom` 和 `custom_size_mm` 指定夹板宽深。前两块模仁来自制件与毛坯的布尔运算。夹板、两侧垫块、顶出板、四根导柱及每根平头顶针均为带件号的独立实体。选填 `equipment_member` 可将单件作为该特征的输出。规格的采购料号、供应商公差与互换性需另行确定。

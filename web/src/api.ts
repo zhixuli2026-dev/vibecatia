@@ -130,6 +130,7 @@ export type MeasuredMark = { id: string; kind: ManufacturingMark["kind"]; source
   letter?: string; datums?: { id: string; letter: string }[]; material?: "MMC" | "LMC" | null };
 type DrapePeak = { value: number; point_mm: Point3; uv?: [number, number] };
 export type LaminateReport = { support: string; ply_count: number; mass_kg: number;
+  placement?:PlyPlacementReport;
   drape?: { status: "exceeds_limits" | "within_limits"; failed: { zone: string; ply: string }[];
     maximum_shear_deg: number; maximum_strain_percent: number; method?: "orthotropic_energy"; guide?: string };
   zones: { id: string; thickness_mm: number; plies: { id: string; material: string; angle_deg: number; thickness_mm: number;
@@ -214,6 +215,11 @@ export type Document = {
 
 export type Project = { id: string; name: string; current_revision: number; is_template?: boolean;
   parent_project_id?: string | null; role?: "owner" | "editor" | "viewer" };
+
+export type PlyPlacementReport = {registration:{tool:string;rotation:Point3[];translation_mm:Point3;
+  max_residual_mm:number;tolerance_mm:number;targets:{id:string;nominal_mm:Point3;measured_mm:Point3;residual_mm:number}[]};
+  pieces:{zone:string;id:string;source_ply:string;sequence:number;material:string;angle_deg:number;thickness_mm:number;
+    piece_sha256:string;outline_mm:Point3[];warp:Point3;anchor_mm:Point3}[]};
 
 export type Measurements = {
   experiments?: Record<string, ExperimentReport>;

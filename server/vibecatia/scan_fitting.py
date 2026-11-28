@@ -41,16 +41,20 @@ def registration(placement, tolerance):
         return rotation.as_matrix(), np.asarray(placement.translation), 0.
     local = np.array([pair.local for pair in placement.landmarks])
     target = np.array([pair.reference for pair in placement.landmarks])
+    return rigid_registration(local, target, tolerance, placement.source)
+
+
+def rigid_registration(local, target, tolerance, name):
     a, b = local-local.mean(axis=0), target-target.mean(axis=0)
     if min(np.linalg.matrix_rank(a), np.linalg.matrix_rank(b)) < 2:
-        raise ValueError(f"{placement.source} 的配准标志点共线。")
+        raise ValueError(f"{name} 的配准标志点共线。")
     u, _, vt = np.linalg.svd(a.T @ b)
     handed = np.linalg.det(vt.T @ u.T)
     rotation = vt.T @ np.diag([1., 1., np.sign(handed)]) @ u.T
     translation = target.mean(axis=0) - rotation @ local.mean(axis=0)
     errors = np.linalg.norm(local @ rotation.T + translation - target, axis=1)
     if errors.max() > tolerance:
-        raise ValueError(f"{placement.source} 标志点 {errors.argmax()+1} 配准偏差 {errors.max():.4g} mm 超出容差。")
+        raise ValueError(f"{name} 标志点 {errors.argmax()+1} 配准偏差 {errors.max():.4g} mm 超出容差。")
     return rotation, translation, float(np.sqrt(np.mean(errors**2)))
 
 

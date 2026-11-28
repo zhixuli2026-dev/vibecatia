@@ -751,6 +751,11 @@ For a sheet_tray corner joint, specify the shared corner, setback on both flange
 A forming process uses the given elastic modulus, yield stress, rolling direction and the two strain limits.
 For composite_laminate use a planar or cylindrical support, ordered zones on [u_min,u_max,v_min,v_max]
 normalized to [0,1], and each zone's ordered plies with material, thickness, fiber angle and density.
+For shop-floor layup deliverables add placement to composite_laminate. Each target has a nominal
+point (coordinates or an existing datum_point source) and measured_mm in the fixture frame.
+When relocating the fixture, edit the measured targets together and retain their nominal
+references and the stack. When editing one cut piece preserve other plies, fiber angles,
+the fixture and the feature ID. Coverage is normalized within the zone, in U-min,U-max,V-min,V-max order.
 For an explicitly spherical patch enable spherical_drape with the supplied seed, maximum_shear_deg and
 maximum_strain_percent. The conformance report contains the geometric shear, yarn strain and fiber deviation.
 For a freeform spline mold use energy_drape with the exact earlier guide curve ID, requested locking

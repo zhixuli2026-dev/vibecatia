@@ -565,6 +565,11 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
             elif isinstance(feature, model.CompositeLaminate):
                 guide = shapes[feature.energy_drape.guide] if feature.energy_drape else None
                 shape, laminates[feature.id] = laminate.build(feature, shapes[feature.surface], dim, guide)
+                if feature.placement:
+                    from . import ply_delivery
+                    measured = laminates[feature.id]
+                    alignment = ply_delivery.register(feature.placement, datums, dim)
+                    measured["placement"] = ply_delivery.instructions(measured, alignment, feature.placement.chord_mm)
             elif isinstance(feature, model.MoldTooling):
                 parting = shapes[feature.parting_surface] if feature.parting_surface else None
                 shape, molds[feature.id] = mold_tooling.build(feature, shapes[feature.body], dim, parting_source=parting)

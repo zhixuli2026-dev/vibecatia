@@ -57,18 +57,22 @@ class Projection:
         xy = radius * np.sqrt(2 / (1 + cosine))[:, None] * (normals @ np.column_stack((self.primary, self.cross)))
         return xy, normals
 
-    def ply(self, bounds, radius, angle):
-        u0, u1, v0, v1 = bounds
-        axis = np.linspace(u0, u1, self.config.samples)
-        meridian = np.linspace(v0, v1, self.config.samples)
-        u, v = np.meshgrid(axis, meridian, indexing="ij")
-        xy, normals = self.project(u.ravel(), v.ravel(), radius)
+    def tangents(self, xy, radius):
         x, y = xy.T
         # Analytical Jacobian of the inverse Lambert azimuthal equal-area map.
         k = np.sqrt(1 - (x*x + y*y) / (4 * radius**2))
         tangent = x[:, None] * self.primary + y[:, None] * self.cross
         derivative_u = k[:, None] * self.primary - (x / (4 * radius**2 * k))[:, None] * tangent - (x / radius)[:, None] * self.normal
         derivative_v = k[:, None] * self.cross - (y / (4 * radius**2 * k))[:, None] * tangent - (y / radius)[:, None] * self.normal
+        return derivative_u, derivative_v
+
+    def ply(self, bounds, radius, angle):
+        u0, u1, v0, v1 = bounds
+        axis = np.linspace(u0, u1, self.config.samples)
+        meridian = np.linspace(v0, v1, self.config.samples)
+        u, v = np.meshgrid(axis, meridian, indexing="ij")
+        xy, normals = self.project(u.ravel(), v.ravel(), radius)
+        derivative_u, derivative_v = self.tangents(xy, radius)
         warp = cos(angle) * derivative_u + sin(angle) * derivative_v
         weft = -sin(angle) * derivative_u + cos(angle) * derivative_v
         warp_length = np.linalg.norm(warp, axis=1)

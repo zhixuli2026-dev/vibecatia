@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MoldEquipmentReport } from "./MoldEquipmentReport";
+import { PlyPlacement } from "./PlyPlacement";
 import { ScanInspection } from "./ScanCylinderEditor";
 import type { FormEvent } from "react";
 import { Api, CadRequestError } from "./api";
@@ -140,7 +141,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const [error, setError] = useState("");
   const [diagnosticEdges, setDiagnosticEdges] = useState<Point3[][]>([]);
   const [showCage, setShowCage] = useState(false);
-  const [featureMarker, setFeatureMarker] = useState<{ project: string; feature: string; revision: number; point: Point3; text: string } | null>(null);
+  const [featureMarker, setFeatureMarker] = useState<{ project: string; feature: string; revision: number; point: Point3; text: string; paths?:Point3[][] } | null>(null);
   const [definition, setDefinition] = useState("");
   const [listRequested, setListRequested] = useState(false);
   const [panel, setPanel] = useState<"parameters" | "agent">("parameters");
@@ -527,12 +528,13 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const cage = measurements?.subdivision_cages?.[selected];
   const marks = measurements?.manufacturing_marks?.filter(mark => !sceneSelection.hidden.includes(mark.source))
     .map(mark => ({ id: mark.id, position: mark.position_mm, text: formatMark(mark) })) ?? [];
-  if (featureMarker?.project === project?.id && featureMarker?.feature === selected && featureMarker.revision === revision && !isPreview) {
-    marks.push({ id: "feature-witness", position: featureMarker.point, text: featureMarker.text });
+  const activeMarker = featureMarker?.project === project?.id && featureMarker?.feature === selected && featureMarker.revision === revision && !isPreview ? featureMarker : null;
+  if (activeMarker) {
+    marks.push({ id: "feature-witness", position: activeMarker.point, text: activeMarker.text });
   }
 
-  function markFeature(point: Point3, text: string) {
-    if (project) setFeatureMarker({ project: project.id, feature: selected, revision, point, text });
+  function markFeature(point: Point3, text: string, paths?:Point3[][]) {
+    if (project) setFeatureMarker({ project: project.id, feature: selected, revision, point, text, paths });
   }
   const hasSketch = draft.features.some(item => !suppressed.has(item.id) && isSketch(item));
   const hasBodies = draft.features.some(feature => draft.outputs.includes(feature.id) && canSupplySolid(feature));
@@ -954,7 +956,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
             { face: selectFace, edge: selectEdge, machining: pickMachiningSurface }[picking] : undefined}
             pickLines={picking === "edge"}
             items={isLoading || previewedProposal ? undefined : viewportItems}
-            guideLines={diagnosticEdges.length ? diagnosticEdges : (showCage ? cage?.cage_lines : undefined)}
+            guideLines={diagnosticEdges.length ? diagnosticEdges : activeMarker?.paths ?? (showCage ? cage?.cage_lines : undefined)}
             selection={faceSelection ?? edgeSelection} pickHint={picking === "edge" ? "在目标几何边的中段点击。" :
               picking === "machining" ? "在曲面型腔底部点击。" : undefined}
             twoSided={(measurements?.surface_area ?? 0) > 0} datum={activeDatum}
@@ -1123,6 +1125,10 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           </section>}
           {laminate && <section className="measurements" aria-label="复材铺层结果">
             <h2>复材铺层</h2>
+            {laminate.placement && <PlyPlacement key={project.id+"/"+selected+"/"+revision} report={laminate.placement}
+              show={isPreview ? undefined : (paths,p,label)=>markFeature(p,label,paths)}
+              actions={branchMode || !revision || dirty || isPreview ? undefined : {api,root:basePath(),feature:selected,revision,
+                canExport:laminate.drape?.status!=="exceeds_limits",busy:isLoading,run}}/>}
             <p>{laminate.ply_count} 层 · {number.format(laminate.mass_kg)} kg</p>
             {laminate.drape && <p role="status">{laminate.drape.status === "within_limits" ? `${layupMethod}样点通过` :
               `${layupMethod}超限 · ${laminate.drape.failed.map(item => `${item.zone}/${item.ply}`).join("、")}`}</p>}

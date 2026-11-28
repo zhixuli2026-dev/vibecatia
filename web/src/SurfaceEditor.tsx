@@ -4,6 +4,7 @@ import type { DatumAxisReference, Dimension, Document, EdgeReference, Feature, P
 import { DatumAxisSelect } from "./DatumSelection";
 import type { Axis } from "./DatumSelection";
 import { QuantityField } from "./FeatureEditor";
+import { PlacementEditor, type Placement } from "./PlyPlacement";
 import { initialEnergyDrape, initialLaminateZones, LaminateEditor, LaminateEnergyEditor } from "./LaminateEditor";
 import type { EnergyDrape, LaminateZone } from "./LaminateEditor";
 import { curveKinds, isDatum, kinds, nextFeatureId, sheetSurfaceKinds } from "./model";
@@ -459,6 +460,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
           onChange={event => setFeature({ ...feature, spherical_drape: undefined,
             energy_drape: event.target.checked ? initialEnergyDrape(curves[0]) : undefined })} />启用能量铺放</label>
         {energy && <LaminateEnergyEditor value={energy} guides={curves} zones={zones} change={value => change("energy_drape", value)} />}
+        <PlacementEditor value={feature.placement as Placement|undefined} prior={inputs} parameters={parameters} change={v=>change("placement",v)}/>
         <LaminateEditor zones={zones} parameters={parameters} change={next => {
           const ids = new Set(next.map(zone => zone.id));
           setFeature({ ...feature, zones: next, energy_drape: energy && { ...energy,
