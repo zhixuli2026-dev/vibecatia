@@ -174,9 +174,14 @@ def _mirror(edit, operation, dim):
         return shared_points[identifier]
 
     for item in selected:
-        if isinstance(item, model.SketchSpline):
+        if isinstance(item, (model.SketchSpline, model.SketchSlot, model.SketchEllipse)):
             identifier = _identifier("e", edit.entities)
-            edit.entities[identifier] = item.model_copy(update={"id": identifier, "points": list(map(reflect, item.points))})
+            mirrored = {"id": identifier, "points": list(map(reflect, item.points))}
+            if isinstance(item, model.SketchEllipse):
+                mirrored["minor_radius"] = edit.radii[item.id]
+            elif isinstance(item, model.SketchSlot):
+                mirrored["radius"] = edit.radii[item.id]
+            edit.entities[identifier] = type(item).model_validate({**item.model_dump(), **mirrored})
         else:
             edit.add_edge(edit.edge(item.id).mirror(plane), item.construction)
 
@@ -193,8 +198,10 @@ def apply(feature, report, operation, dim):
         edit.points[operation.point] = operation.position
         for identifier, radius in edit.radii.items():
             item = edit.entities[identifier]
-            if isinstance(item, model.SketchCircle):
+            if isinstance(item, (model.SketchCircle, model.SketchSlot)):
                 edit.entities[identifier] = item.model_copy(update={"radius": radius})
+            elif isinstance(item, model.SketchEllipse):
+                edit.entities[identifier] = item.model_copy(update={"minor_radius": radius})
         return edit.finish()
     handlers = {"trim": _trim, "offset": _offset, "mirror": _mirror}
     handlers[operation.kind](edit, operation, dim)

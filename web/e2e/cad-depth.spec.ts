@@ -37,6 +37,59 @@ async function open(page: Page, id: string, workspace: string) {
   if (workspace !== "零件") await button(page, workspace).click();
 }
 
+for (const shape of ["slot", "ellipse"] as const) {
+  test(`E68 ${shape} builds an inclined profile, dimensions it and preserves its analytic size after editing`, async ({ page, request }) => {
+    const stock = plate(10, 10, 2);
+    const { project } = await seed(request, "E68 定位量规", { ...stock, features: [...stock.features,
+      { id: "slope", kind: "datum_plane", tilt: 30, about: "X" }] });
+    await open(page, project.id, "零件");
+    await button(page, "约束草图").click();
+    await label(page, "草图基准").selectOption("slope/XY");
+    await label(page, "平面偏移 mm").fill("4");
+    await button(page, "添加轮廓点").click();
+    await button(page, "添加轮廓点").click();
+    await page.getByText("点坐标（mm）", { exact: true }).click();
+    await label(page, "p1 X").fill("2");
+    await label(page, "p1 Y").fill("3");
+    await label(page, "p2 X").fill(shape === "slot" ? "32" : "12");
+    await label(page, "p2 Y").fill("3");
+    await page.getByText("曲线与构造几何", { exact: true }).click();
+    await label(page, "图元类型").selectOption(shape);
+    await label(page, shape === "slot" ? "初始半径 mm" : "初始短半轴 mm").fill(shape === "slot" ? "5" : "4");
+    await button(page, "添加图元").click();
+    await page.getByText("草图编辑工具", { exact: true }).click();
+    await label(page, "草图操作").selectOption("auto_dimension");
+    await label(page, "操作图元").selectOption(shape + "1");
+    await button(page, "执行草图操作").click();
+    await expect(page.getByText(/完全约束 · 自由度 0 · 轮廓闭合/)).toBeVisible();
+    await button(page, "应用草图").click();
+    await button(page, "拉伸").click();
+    const first = await save(page, project.id, 2);
+    const sketch = first.document.features.find((item: {kind: string}) => item.kind === "constrained_sketch");
+    const expectedArea = (axis: number) => shape === "slot" ? 10 * axis + 25 * Math.PI : axis * 4 * Math.PI;
+    expect(first.measurements.volume).toBeCloseTo(200 + 6 * expectedArea(shape === "slot" ? 30 : 10), 4);
+    expect(sketch).toMatchObject({ offset: 4, support: { kind: "datum_plane", source: "slope" } });
+    await page.locator(".feature-list").getByText(sketch.id, { exact: true }).click();
+    await button(page, "编辑约束草图").click();
+    if (shape === "ellipse") {
+      await page.getByText("曲线与构造几何", { exact: true }).click();
+      await label(page, "图元约束").selectOption("semi_minor");
+      await button(page, "添加图元约束").click();
+      await button(page, "求解草图").click();
+      await expect(page.getByText(/存在冗余约束 · 自由度 0/)).toBeVisible();
+      await button(page, "删除约束 c1").click();
+    }
+    const active = sketch.constraints.find((item: {kind: string}) => item.kind === (shape === "slot" ? "distance" : "semi_major"));
+    await label(page, active.id + " 尺寸 mm").fill(shape === "slot" ? "42" : "12");
+    await button(page, "求解草图").click();
+    await expect(page.getByText(/完全约束 · 自由度 0 · 轮廓闭合/)).toBeVisible();
+    await button(page, "应用草图").click();
+    const second = await save(page, project.id, 3);
+    expect(second.measurements.volume).toBeCloseTo(200 + 6 * expectedArea(shape === "slot" ? 42 : 12), 4);
+    expect(second.measurements.sketches[sketch.id]).toMatchObject({ degrees_of_freedom: 0, conflicts: [], redundant: [] });
+  });
+}
+
 test("E69A picks a face, edits a metric tapped hole and restores both the hole and its drawing", async ({ page, request }) => {
   const { project, root } = await seed(request, "E69 螺纹底板", plate(40, 30, 24));
   await open(page, project.id, "零件");

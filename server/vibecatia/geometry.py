@@ -13,7 +13,7 @@ from . import (constrained_profiles, datum_geometry as datum, dxf_sketch, geomet
                part_operations as part, pmi, sheet_metal, sketch_edit, sketch_projection, surface_operations, surface_region_deform)
 from .parameters import ANGLE, LENGTH, SCALAR, Quantity, report as parameter_report, resolve
 from .hole_threads import Tap
-from .sketch_solver import solve
+from .sketch_solver import auto_dimensions, solve
 from .topology import outward_face, resolve_edge, support_plane
 
 
@@ -296,7 +296,10 @@ def solve_sketch(feature: model.ConstrainedSketch, parameters, history=None, ass
 
 def edit_sketch(feature, parameters, operation, history=None, assets=None):
     dimensions, plane, shapes = _sketch_context(feature, parameters, history, assets)
-    if isinstance(operation, model.SketchProject) and operation.entity:
+    if isinstance(operation, model.SketchAutoDimension):
+        prepared, report = _solve_with_projections(feature, dimensions, plane, shapes)
+        updated = auto_dimensions(feature, prepared, report, operation.entities, dimensions, lambda value: dimensions(value, ANGLE))
+    elif isinstance(operation, model.SketchProject) and operation.entity:
         updated = sketch_projection.rebind(feature, operation, shapes, plane)
     else:
         solved = _sketch_report(feature, dimensions, plane, shapes)

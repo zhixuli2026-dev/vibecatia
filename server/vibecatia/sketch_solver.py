@@ -41,10 +41,10 @@ class Variables:
     def __init__(self, feature):
         self.points = {identifier: index * 2 for index, identifier in enumerate(sorted(feature.points))}
         self.entities = {entity.id: entity for entity in feature.entities}
-        self.circles = {entity.id: len(self.points) * 2 + index for index, entity in
-                        enumerate(item for item in feature.entities if isinstance(item, model.SketchCircle))}
+        sized = [item for item in feature.entities if isinstance(item, (model.SketchCircle, model.SketchSlot, model.SketchEllipse))]
+        self.sizes = {entity.id: len(self.points) * 2 + index for index, entity in enumerate(sized)}
         self.seed = np.array([value for identifier in self.points for value in feature.points[identifier]] +
-                             [self.entities[identifier].radius for identifier in self.circles], dtype=float)
+                             [item.minor_radius if isinstance(item, model.SketchEllipse) else item.radius for item in sized], dtype=float)
 
     def point(self, variables, identifier):
         offset = self.points[identifier]
@@ -60,14 +60,14 @@ class Variables:
     def circle(self, variables, entity):
         center = self.point(variables, entity.center)
         if isinstance(entity, model.SketchCircle):
-            radius = variables[self.circles[entity.id]]
+            radius = variables[self.sizes[entity.id]]
         else:
             radius = _norm(self.point(variables, entity.points[0]) - center)
         return center, radius
 
     def bounds(self):
         lower = np.full(self.seed.shape, -np.inf)
-        for offset in self.circles.values():
+        for offset in self.sizes.values():
             lower[offset] = min(1e-8, self.seed[offset] / 2)
         return lower, np.full(self.seed.shape, np.inf)
 
@@ -82,6 +82,9 @@ def _dimension(constraint, measure, dim, unit="mm", bounded=False):
 
 
 def _point_constraint(constraint, state, dim):
+    if isinstance(constraint, model.SketchCoordinate):
+        axis = 0 if constraint.kind == "coordinate_x" else 1
+        return _dimension(constraint, lambda x: (state.point(x, constraint.point)[axis],), dim)
     if isinstance(constraint, model.SketchAnchor):
         return Equation(constraint.id, lambda variables: state.point(variables, constraint.point),
                         tuple(map(dim, constraint.position)))
@@ -115,7 +118,20 @@ def _entity_constraint(constraint, state, dim, angle_dim):
     references = [state.entities[identifier] for identifier in model.constraint_entities(constraint)]
     first = references[0]
 
+    if isinstance(constraint, model.SketchDirection):
+        def direction(x):
+            dx, dy = state.delta(x, first.points)
+            return degrees(atan2(dy, dx))
+        if constraint.reference:
+            return Equation(constraint.id, lambda x: (direction(x),), reference="deg")
+        desired = angle_dim(constraint.value)
+        return Equation(constraint.id, lambda x: ((direction(x) - desired + 180) % 360 - 180,))
     if isinstance(constraint, model.SketchRadius):
+        if constraint.kind == "semi_major":
+            return _dimension(constraint, lambda x: (_norm(state.delta(x, first.points)),), dim, bounded=True)
+        if constraint.kind == "semi_minor" or isinstance(first, model.SketchSlot):
+            factor = 2 if constraint.kind == "diameter" else 1
+            return _dimension(constraint, lambda x: (factor * x[state.sizes[first.id]],), dim, bounded=True)
         factor = 2 if constraint.kind == "diameter" else 1
         return _dimension(constraint, lambda x: (factor * state.circle(x, first)[1],), dim, bounded=True)
     if isinstance(constraint, model.SketchPointOn):
@@ -180,6 +196,80 @@ def _arc_constraint(arc, state):
     return Equation("arc-" + arc.id, equal_radii)
 
 
+def auto_dimensions(feature, prepared, report, entities, dim, angle_dim):
+    if report["status"] in {"inconsistent", "redundant"}:
+        raise ValueError("请先移除冗余或冲突的草图约束。")
+    state = Variables(prepared)
+    x = state.seed.copy()
+    for point, position in report["points"].items():
+        state.point(x, point)[:] = position
+    for identifier, offset in state.sizes.items():
+        x[offset] = report["radii"][identifier]
+
+    def equation(item):
+        return (_entity_constraint(item, state, dim, angle_dim) if model.constraint_entities(item)
+                else _point_constraint(item, state, dim))
+
+    equations = [equation(item) for item in prepared.constraints if not getattr(item, "reference", False)]
+    equations.extend(_arc_constraint(item, state) for item in prepared.entities if isinstance(item, model.SketchArc))
+    gradients = [np.atleast_2d(approx_fprime(x, item.measure, epsilon=1e-7)) for item in equations]
+    if gradients:
+        _, singular, right = np.linalg.svd(np.vstack(gradients), full_matrices=False)
+        basis = list(right[singular > RANK_TOLERANCE])
+    else:
+        basis = []
+    result = list(feature.constraints)
+    used = {item.id for item in prepared.constraints}
+    sequence = 1
+
+    def add(kind, **fields):
+        nonlocal sequence
+        while f"auto{sequence}" in used:
+            sequence += 1
+        identifier = f"auto{sequence}"
+        if kind == "axis_angle":
+            typ = model.SketchDirection
+        elif "entity" in fields:
+            typ = model.SketchRadius
+        elif "points" in fields:
+            typ = model.SketchDimension
+        else:
+            typ = model.SketchCoordinate
+        item = typ(kind=kind, id=identifier, **fields)
+        gradient = approx_fprime(x, equation(item).measure, epsilon=1e-7).ravel()
+        for vector in basis:
+            gradient -= (gradient @ vector) * vector
+        length = _norm(gradient)
+        if length <= RANK_TOLERANCE:
+            return
+        if len(result) >= 96:
+            raise ValueError("自动标注超出草图约束数上限，请缩小选区。")
+        basis.append(gradient / length)
+        result.append(item)
+        used.add(identifier)
+
+    for identifier in dict.fromkeys(entities):
+        item = state.entities.get(identifier)
+        if item is None:
+            raise ValueError(f"草图中找不到待标注的图元 {identifier}。")
+        points = model.entity_points(item)
+        if item.kind == "ellipse":
+            add("semi_major", entity=identifier, value=float(_norm(state.delta(x, item.points))))
+            add("semi_minor", entity=identifier, value=report["radii"][identifier])
+        elif item.kind in {"circle", "arc", "slot"}:
+            add("radius", entity=identifier, value=report["radii"][identifier])
+        if item.kind in {"line", "slot", "ellipse"}:
+            dx, dy = state.delta(x, item.points)
+            if item.kind != "ellipse":
+                add("distance", points=item.points, value=float(np.hypot(dx, dy)))
+            add("axis_angle", entity=identifier, value=degrees(atan2(dy, dx)))
+        for point in points:
+            u, v = report["points"][point]
+            add("coordinate_x", point=point, value=u)
+            add("coordinate_y", point=point, value=v)
+    return feature.model_copy(update={"constraints": result})
+
+
 def solve(feature: model.ConstrainedSketch, dim, angle_dim=None, *, priority_point=None) -> dict:
     state = Variables(feature)
     inspect = [
@@ -235,6 +325,8 @@ def solve(feature: model.ConstrainedSketch, dim, angle_dim=None, *, priority_poi
     if feature.entities:
         report["radii"] = {entity.id: float(state.circle(coordinates, entity)[1]) for entity in feature.entities
                            if isinstance(entity, (model.SketchCircle, model.SketchArc))}
+        report["radii"].update({entity.id: float(coordinates[state.sizes[entity.id]]) for entity in feature.entities
+                                if isinstance(entity, (model.SketchEllipse, model.SketchSlot))})
     references = {item.id: {"value": float(item.measure(coordinates)[0]), "unit": item.reference}
                   for item in inspect if item.reference}
     if references:

@@ -1,12 +1,42 @@
 """Check reference scope, atomic confirmation and replay through the public design API."""
 
+import os
 from dataclasses import replace
 from time import monotonic, sleep
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
-from test_api import client
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from psycopg import sql
+
 from test_geometry import plate
 from vibecatia import agent
+from vibecatia.api import create_app
+from vibecatia.migrate import upgrade
+from vibecatia.settings import Settings
+
+
+@pytest.fixture
+def client():
+    database = os.environ.get("VIBECATIA_TEST_DATABASE_URL")
+    if not database:
+        pytest.skip("Requires the dedicated PostgreSQL test database")
+    # Other API processes polling the test database must not claim this fixture's model requests.
+    schema = "design_test_" + uuid4().hex
+    url = urlsplit(database)
+    options = dict(parse_qsl(url.query))
+    options["options"] = (options.get("options", "") + " -csearch_path=" + schema).strip()
+    isolated = urlunsplit(url._replace(query=urlencode(options)))
+    with psycopg.connect(database, autocommit=True) as connection:
+        connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        try:
+            upgrade(isolated)
+            with TestClient(create_app(Settings(isolated, {"designer": "a" * 40}))) as session:
+                yield session
+        finally:
+            connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
 
 def test_referenced_candidates_guard_the_other_part_and_replay_committed_commands(client):
@@ -47,7 +77,7 @@ def test_referenced_candidates_guard_the_other_part_and_replay_committed_command
         while monotonic() < end:
             row = client.get(path, headers=auth).json()["turns"][-1]
             if row["state"] not in ("queued", "running"):
-                assert row["state"] == "ready", row
+                assert row["state"] == "ready", row["result"]
                 return row["result"]["candidates"][0]["id"]
             sleep(.15)
         raise AssertionError("design turn did not finish")

@@ -24,13 +24,15 @@ export function SketchTools({ draft, sourceEdge, edit, unlink, undo }: {
   const axes = entities.filter(item => item.kind === "line" && !selected.includes(item.id)).map(item => item.id);
   const chosenAxis = axes.includes(axis) ? axis : axes[0] ?? "";
   const options = (items: string[]) => items.map(id => <option key={id}>{id}</option>);
-  const eligible = kind === "trim" ? !!target && !!blade : kind === "mirror" ? !!selected.length && !!chosenAxis : kind === "project" ? !!sourceEdge :
+  const eligible = kind === "auto_dimension" ? !!selected.length :
+    kind === "trim" ? !!target && !!blade : kind === "mirror" ? !!selected.length && !!chosenAxis : kind === "project" ? !!sourceEdge :
     (!!selected.length || draft.outline.length >= 3) && Number.isFinite(distance) && distance !== 0;
 
   function apply() {
     if (kind === "trim") edit({ kind, entity: target, tool: blade, keep, ...(pickNear ? { near } : {}) });
     else if (kind === "offset") edit({ kind, entities: selected, distance });
     else if (kind === "mirror") edit({ kind, entities: selected, axis: chosenAxis });
+    else if (kind === "auto_dimension") edit({ kind, entities: selected });
     else if (sourceEdge) edit({ kind, reference: sourceEdge, construction });
   }
 
@@ -38,6 +40,7 @@ export function SketchTools({ draft, sourceEdge, edit, unlink, undo }: {
     <label>草图操作<select aria-label="草图操作" value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
       <option value="trim">修剪</option><option value="offset">偏移</option><option value="mirror">镜像</option>
       <option value="project">关联投影</option>
+      <option value="auto_dimension">自动标注选中图元</option>
     </select></label>
     {kind === "trim" ? <>
       <label>修剪对象<select value={target} onChange={event => setEntity(event.target.value)}>{options(trims)}</select></label>
@@ -73,7 +76,7 @@ export function SketchTools({ draft, sourceEdge, edit, unlink, undo }: {
         <label>有符号偏移 mm<input type="number" step="any" value={distance} onChange={event => {
           if (Number.isFinite(event.target.valueAsNumber)) setDistance(event.target.valueAsNumber);
         }} /></label>
-      </> : <label>镜像基准线<select value={chosenAxis} onChange={event => setAxis(event.target.value)}>{options(axes)}</select></label>}
+      </> : kind === "mirror" && <label>镜像基准线<select value={chosenAxis} onChange={event => setAxis(event.target.value)}>{options(axes)}</select></label>}
     </>}
     <div className="history-actions">
       <button type="button" disabled={!eligible} onClick={apply}>执行草图操作</button>

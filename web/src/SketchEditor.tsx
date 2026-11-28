@@ -10,6 +10,7 @@ import { SketchTools } from "./SketchTools";
 const constraintLabels = {
   fixed: "固定点", horizontal: "水平", vertical: "垂直", coincident: "重合",
   distance: "距离", delta_x: "X 向距离", delta_y: "Y 向距离",
+  coordinate_x: "X 坐标", coordinate_y: "Y 坐标",
 };
 const statusLabels = {
   fully_constrained: "完全约束", underconstrained: "欠约束", redundant: "存在冗余约束", inconsistent: "约束冲突",
@@ -51,6 +52,7 @@ export function SketchEditor({ initial, parameters, features, sourceEdge, solve,
   const [error, setError] = useState("");
   const [previousEdit, setPreviousEdit] = useState<ConstrainedSketch | null>(null);
   const [kind, setKind] = useState<PointConstraint["kind"]>("fixed");
+  const singlePoint = kind === "fixed" || kind === "coordinate_x" || kind === "coordinate_y";
   const [first, setFirst] = useState("");
   const [second, setSecond] = useState("");
   const [drawing, setDrawing] = useState(false);
@@ -189,11 +191,13 @@ export function SketchEditor({ initial, parameters, features, sourceEdge, solve,
   }
 
   function addConstraint() {
-    if (!start || (kind !== "fixed" && !end)) return;
+    if (!start || (!singlePoint && !end)) return;
     const id = nextId(draft.constraints.map(item => item.id), "c");
     let next: PointConstraint;
     if (kind === "fixed") {
       next = { kind, id, point: start, position: [...draft.points[start]] };
+    } else if (kind === "coordinate_x" || kind === "coordinate_y") {
+      next = { kind, id, point: start, value: draft.points[start][kind === "coordinate_x" ? 0 : 1] };
     } else {
       const endpoints: [string, string] = [start, end!];
       const [x, y] = draft.points[start];
@@ -310,9 +314,9 @@ export function SketchEditor({ initial, parameters, features, sourceEdge, solve,
           {Object.entries(constraintLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select></label>
         <label>第一个点<select aria-label="第一个点" value={start} onChange={event => setFirst(event.target.value)}>{pairs(pointIds)}</select></label>
-        {kind !== "fixed" && <label>第二个点<select aria-label="第二个点" disabled={!end} value={end ?? ""}
+        {!singlePoint && <label>第二个点<select aria-label="第二个点" disabled={!end} value={end ?? ""}
           onChange={event => setSecond(event.target.value)}>{pairs(pointIds.filter(id => id !== start))}</select></label>}
-        <button disabled={draft.constraints.length === 96 || (kind !== "fixed" && !end)} onClick={addConstraint}>添加约束</button>
+        <button disabled={draft.constraints.length === 96 || (!singlePoint && !end)} onClick={addConstraint}>添加约束</button>
       </div>}
       {draft.constraints.map(constraint => <div className="sketch-row" key={constraint.id} id={`constraint-${constraint.id}`}>
         <span>{constraint.id} · {allConstraintLabels[constraint.kind]} · {[
@@ -328,7 +332,7 @@ export function SketchEditor({ initial, parameters, features, sourceEdge, solve,
             changeConstraint({ ...constraint, position });
           }} />)}
         {"value" in constraint && <>
-          {!constraint.reference && <DimensionField label={constraint.id + " 尺寸 " + (constraint.kind === "angle" ? "°" : "mm")}
+          {!constraint.reference && <DimensionField label={constraint.id + " 尺寸 " + (constraint.kind === "angle" || constraint.kind === "axis_angle" ? "°" : "mm")}
             value={constraint.value} parameters={parameters} update={value => changeConstraint({ ...constraint, value })} />}
           <label><input type="checkbox" aria-label={constraint.id + " 参考尺寸"} checked={!!constraint.reference}
             onChange={event => changeConstraint({ ...constraint, reference: event.target.checked })} />参考尺寸</label>

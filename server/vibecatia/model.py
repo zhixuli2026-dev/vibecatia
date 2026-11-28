@@ -341,6 +341,14 @@ class SketchDimension(Record):
     reference: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
+class SketchCoordinate(Record):
+    kind: Literal["coordinate_x", "coordinate_y"]
+    id: Identifier
+    point: Identifier
+    value: Dimension
+    reference: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
 class SketchLine(Record):
     kind: Literal["line"]
     id: Identifier
@@ -373,7 +381,24 @@ class SketchSpline(Record):
     construction: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
-SketchEntity = Annotated[SketchLine | SketchCircle | SketchArc | SketchSpline, Field(discriminator="kind")]
+class SketchSlot(Record):
+    kind: Literal["slot"]
+    id: Identifier
+    points: tuple[Identifier, Identifier]
+    radius: Annotated[FiniteFloat, Field(gt=0)]
+    construction: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class SketchEllipse(Record):
+    kind: Literal["ellipse"]
+    id: Identifier
+    points: tuple[Identifier, Identifier]
+    minor_radius: Annotated[FiniteFloat, Field(gt=0)]
+    construction: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+SketchEntity = Annotated[SketchLine | SketchCircle | SketchArc | SketchSpline | SketchSlot | SketchEllipse,
+                         Field(discriminator="kind")]
 
 
 def entity_points(entity: SketchEntity):
@@ -392,7 +417,15 @@ class SketchEntityRelation(Record):
 
 
 class SketchRadius(Record):
-    kind: Literal["radius", "diameter"]
+    kind: Literal["radius", "diameter", "semi_major", "semi_minor"]
+    id: Identifier
+    entity: Identifier
+    value: Dimension
+    reference: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class SketchDirection(Record):
+    kind: Literal["axis_angle"]
     id: Identifier
     entity: Identifier
     value: Dimension
@@ -422,14 +455,14 @@ class SketchSymmetry(Record):
 
 
 SketchConstraint = Annotated[
-    SketchAnchor | SketchAlignment | SketchDimension | SketchEntityRelation | SketchRadius
-    | SketchAngle | SketchPointOn | SketchSymmetry,
+    SketchAnchor | SketchCoordinate | SketchAlignment | SketchDimension | SketchEntityRelation | SketchRadius
+    | SketchAngle | SketchDirection | SketchPointOn | SketchSymmetry,
     Field(discriminator="kind"),
 ]
 
 
 def constraint_points(constraint: SketchConstraint):
-    if isinstance(constraint, (SketchAnchor, SketchPointOn)):
+    if isinstance(constraint, (SketchAnchor, SketchCoordinate, SketchPointOn)):
         return (constraint.point,)
     if isinstance(constraint, (SketchAlignment, SketchDimension, SketchSymmetry)):
         return constraint.points
@@ -439,7 +472,7 @@ def constraint_points(constraint: SketchConstraint):
 def constraint_entities(constraint: SketchConstraint):
     if isinstance(constraint, (SketchEntityRelation, SketchAngle)):
         return constraint.entities
-    if isinstance(constraint, (SketchRadius, SketchPointOn, SketchSymmetry)):
+    if isinstance(constraint, (SketchRadius, SketchDirection, SketchPointOn, SketchSymmetry)):
         return (constraint.entity,)
     return ()
 
@@ -475,7 +508,7 @@ class ConstrainedSketch(Record):
         projected_points = set()
         for projection in self.projections:
             entity = entities.get(projection.entity)
-            if entity is None or isinstance(entity, SketchSpline):
+            if not isinstance(entity, (SketchLine, SketchCircle, SketchArc)):
                 raise ValueError(f"Projection {projection.entity} requires a native line, circle or arc")
             points = set(entity_points(entity))
             if projected_points & points:
@@ -492,10 +525,13 @@ class ConstrainedSketch(Record):
                 raise ValueError(f"Constraint {constraint.id} must reference distinct entities in the sketch")
             kinds = {entities[name].kind for name in references}
             lines = {"parallel", "perpendicular", "equal_length", "angle", "symmetric"}
-            circles = {"radius", "diameter", "concentric", "equal_radius"}
+            circles = {"concentric", "equal_radius"}
             circular = {"arc", "circle"}
             if ((constraint.kind in lines and kinds != {"line"})
                 or (constraint.kind in circles and not kinds <= circular)
+                or (constraint.kind in {"radius", "diameter"} and not kinds <= circular | {"slot"})
+                or (constraint.kind in {"semi_minor", "semi_major"} and kinds != {"ellipse"})
+                or (constraint.kind == "axis_angle" and not kinds <= {"line", "slot", "ellipse"})
                 or (constraint.kind == "point_on" and not kinds <= circular | {"line"})
                 or (constraint.kind == "tangent" and (not kinds <= circular | {"line"} or not kinds & circular))):
                 raise ValueError(f"Constraint {constraint.id} is incompatible with its entity types")
@@ -535,7 +571,13 @@ class SketchDragPoint(Record):
     position: tuple[FiniteFloat, FiniteFloat]
 
 
-SketchOperation = Annotated[SketchTrim | SketchOffset | SketchMirror | SketchProject | SketchDragPoint, Field(discriminator="kind")]
+class SketchAutoDimension(Record):
+    kind: Literal["auto_dimension"]
+    entities: Annotated[list[Identifier], Field(min_length=1, max_length=48)]
+
+
+SketchOperation = Annotated[SketchTrim | SketchOffset | SketchMirror | SketchProject | SketchDragPoint | SketchAutoDimension,
+                            Field(discriminator="kind")]
 
 
 class Extrude(Record):

@@ -13,6 +13,23 @@ class OpenProfile(ValueError):
 
 
 def edge(entity, points, radii):
+    if isinstance(entity, (model.SketchEllipse, model.SketchSlot)):
+        start, end = (bd.Vector(*points[name], 0) for name in entity.points)
+        axis = end - start
+        if axis.length <= 1e-7:
+            raise ValueError(f"草图实体 {entity.id} 的轴线两端重合。")
+        radius = radii[entity.id]
+        if isinstance(entity, model.SketchEllipse):
+            if radius > axis.length + 1e-7:
+                raise ValueError(f"椭圆 {entity.id} 的短半轴超出长半轴。")
+            plane = bd.Plane(origin=start, x_dir=axis, z_dir=(0, 0, 1))
+            return bd.Edge.make_ellipse(axis.length, min(radius, axis.length), plane=plane)
+        forward = axis.normalized() * radius
+        left = bd.Vector(-forward.Y, forward.X, 0)
+        return bd.Wire([bd.Edge.make_line(start + left, end + left),
+                        bd.Edge.make_three_point_arc(end + left, end + forward, end - left),
+                        bd.Edge.make_line(end - left, start - left),
+                        bd.Edge.make_three_point_arc(start - left, start - forward, start + left)])
     if isinstance(entity, (model.SketchArc, model.SketchCircle)):
         center_x, center_y = points[entity.center]
         radius = radii[entity.id]
@@ -69,7 +86,9 @@ def samples(feature, solution):
 def open_points(feature, solution):
     endpoints = []
     for item in feature.entities:
-        if item.construction or isinstance(item, model.SketchCircle) or isinstance(item, model.SketchSpline) and item.closed:
+        if item.construction or isinstance(item, (model.SketchCircle, model.SketchSlot, model.SketchEllipse)) or (
+            isinstance(item, model.SketchSpline) and item.closed
+        ):
             continue
         endpoints.extend((item.points[0], item.points[-1]))
     if not endpoints and not feature.outline:

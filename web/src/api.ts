@@ -46,18 +46,21 @@ export type Dimension = number | { parameter: string };
 export type HoleCenter = [Dimension, Dimension] | { id: string; point: [Dimension, Dimension] };
 export type PointConstraint =
   | { kind: "fixed"; id: string; point: string; position: [Dimension, Dimension] }
+  | { kind: "coordinate_x" | "coordinate_y"; id: string; point: string; value: Dimension; reference?: boolean }
   | { kind: "horizontal" | "vertical" | "coincident"; id: string; points: [string, string] }
   | { kind: "distance" | "delta_x" | "delta_y"; id: string; points: [string, string]; value: Dimension; reference?: boolean };
 
 export type SketchEntity = { id: string; construction?: boolean } & (
   { kind: "line"; points: [string, string] } |
   { kind: "circle"; center: string; radius: number } |
+  { kind: "slot"; points: [string, string]; radius: number } |
+  { kind: "ellipse"; points: [string, string]; minor_radius: number } |
   { kind: "arc"; center: string; points: [string, string]; clockwise: boolean } |
   { kind: "spline"; points: string[]; closed?: boolean }
 );
 
 export type EntityConstraint =
-  | { kind: "radius" | "diameter"; id: string; entity: string; value: Dimension; reference?: boolean }
+  | { kind: "radius" | "diameter" | "semi_major" | "semi_minor" | "axis_angle"; id: string; entity: string; value: Dimension; reference?: boolean }
   | { kind: "parallel" | "perpendicular" | "equal_length" | "concentric" | "equal_radius" | "tangent";
     id: string; entities: [string, string]; tangent_mode?: "external" | "internal" }
   | { kind: "angle"; id: string; entities: [string, string]; value: Dimension; reference?: boolean }
@@ -66,6 +69,7 @@ export type EntityConstraint =
 
 export type SketchConstraint = PointConstraint | EntityConstraint;
 export type SketchOperation = { kind: "trim"; entity: string; tool: string; keep: "start" | "end"; near?: SketchPoint }
+  | { kind: "auto_dimension"; entities: string[] }
   | { kind: "offset"; entities: string[]; distance: Dimension }
   | { kind: "mirror"; entities: string[]; axis: string }
   | { kind: "project"; reference: EdgeReference; construction: boolean; entity?: string }
