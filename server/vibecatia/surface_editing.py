@@ -452,22 +452,34 @@ def _end_poles(jet, degree, direction):
     return poles
 
 
-def _closing_fraction(edge, witness, tolerance):
-    if witness is None:
-        return 0.
+def _edge_fraction(edge, witness, tolerance):
     curve = edge.geom_adaptor()
     start, end = curve.FirstParameter(), curve.LastParameter()
     projection = GeomAPI_ProjectPointOnCurve(gp_Pnt(*witness), BRep_Tool.Curve_s(edge.wrapped, 0., 0.), start, end)
-    if not projection.NbPoints() or projection.LowerDistance() > tolerance:
-        raise ValueError("起缝点不在所选闭合边上，请在该边重新拾取。")
+    target = gp_Pnt(*witness)
+    candidates = [(curve.Value(u).Distance(target), u) for u in (start, end)]
+    if projection.NbPoints():
+        candidates.append((projection.LowerDistance(), projection.LowerDistanceParameter()))
+    error, parameter = min(candidates)
+    if error > tolerance:
+        return None
     length = GCPnts_AbscissaPoint.Length_s(curve, start, end, 1e-10)
-    distance = GCPnts_AbscissaPoint.Length_s(curve, start, projection.LowerDistanceParameter(), 1e-10)
-    return (distance / length if edge.is_forward else 1 - distance / length) % 1.
+    distance = GCPnts_AbscissaPoint.Length_s(curve, start, parameter, 1e-10)
+    return distance / length if edge.is_forward else 1 - distance / length
 
 
-def _loop_direction(starts, samplers, requested):
-    rings = [np.array([tuple(sample((s+t) % 1)[0]) for t in np.arange(24)/24])
-             for s, sample in zip(starts, samplers)]
+def _closing_fraction(edge, witness, tolerance):
+    if witness is None:
+        return 0.
+    fraction = _edge_fraction(edge, witness, tolerance)
+    if fraction is None:
+        raise ValueError("起缝点不在所选闭合边上，请在该边重新拾取。")
+    return fraction % 1.
+
+
+def _loop_direction(starts, point_functions, requested):
+    rings = [np.array([tuple(point((s+t) % 1)) for t in np.arange(24)/24])
+             for s, point in zip(starts, point_functions)]
     a, b = (r - r.mean(axis=0) for r in rings)
     normals = [np.cross(r, np.roll(r,-1,axis=0)).sum(axis=0) for r in (a,b)]
     if all(np.linalg.norm(n) > 1e-9 for n in normals):
@@ -512,7 +524,7 @@ def _bridge_poles(first, second, feature, fractions, closed=False):
         points = feature.closing_points
         starts = [_closing_fraction(e,p,feature.position_tolerance) for e,p in
                   zip(edges, (points.first,points.second) if points else (None,None))]
-        reverse = _loop_direction(starts, (sample_first,sample_second), reverse)
+        reverse = _loop_direction(starts, (lambda t: sample_first(t)[0], lambda t: sample_second(t)[0]), reverse)
     elif reverse is None:
         start, end = edges[0].position_at(0), edges[0].position_at(1)
         same = (start - edges[1].position_at(0)).length + (end - edges[1].position_at(1)).length
@@ -588,15 +600,19 @@ def coupling_report(face, feature, shapes=None):
     return {"stations":result, **({"periodic":True} if periodic else {})}
 
 
-def _bridge(first, second, feature):
-    closed = first[0].is_closed
-    if closed != second[0].is_closed:
-        raise ValueError("桥接两侧须同时为闭合边或同时为开放边。")
+def _validate_seam(feature, closed):
     if feature.closing_points and not closed:
         raise ValueError("起缝点仅适用于两条闭合边。")
     if closed and any(law and law.kind != "cosine_cycle" and law.end != start for law, start in
                       ((feature.first_law,feature.tension_first),(feature.second_law,feature.tension_second))):
         raise ValueError("闭合桥接的张力须在起缝处连续，请选择恒定或周期张力。")
+
+
+def _bridge(first, second, feature):
+    closed = first[0].is_closed
+    if closed != second[0].is_closed:
+        raise ValueError("桥接两侧须同时为闭合边或同时为开放边。")
+    _validate_seam(feature, closed)
     request = inspection_model.SurfaceContinuity(first=feature.id, position_tolerance=feature.position_tolerance,
                                                  angle_tolerance=feature.angle_tolerance, curvature_tolerance=feature.curvature_tolerance,
                                                  curvature_gradient_tolerance=feature.curvature_gradient_tolerance
@@ -621,7 +637,8 @@ def _bridge(first, second, feature):
 
 def _check_periodic_span(patch, tolerance):
     geometry = BRep_Tool.Surface_s(patch.wrapped)
-    for v in np.arange(16)/16:
+    low, high = geometry.Bounds()[2:]
+    for v in low + (high - low) * np.arange(16)/16:
         def speed(u):
             p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
             geometry.D1(u,v,p,du,dv)

@@ -659,6 +659,113 @@ test("E74K shifts a periodic spine seam in real conversation and restores the or
   expect(back.measurements.coupled_blends[strip]).toEqual(original.measurements.coupled_blends[strip]);
 });
 
+async function segmentedCollars(page:Page) {
+  await enter(page);
+  const id=await part(page,"分瓣接管");
+  const features: Array<Record<string,unknown>>=[], outputs:string[]=[];
+  for(const [prefix,r,x,z,angles] of [
+    ["lower",10,0,0,[0,110,230,360]],["upper",12,1,12,[0,145,360]],
+  ] as const){
+    for(const [i,a] of angles.slice(0,-1).entries()){
+      const name=prefix+i, rad=a*Math.PI/180, xx=x+r*Math.cos(rad), yy=r*Math.sin(rad);
+      features.push({id:name+"rail",kind:"curve",points:[[xx,yy,z],[xx,yy,z+4]]},
+        {id:name,kind:"surface_revolve",curve:name+"rail",axis:"Z",origin:[x,0,0],angle:angles[i+1]-a});
+      outputs.push(name);
+    }
+  }
+  const seeded=await page.request.post(`/api/projects/${id}/revisions`,{
+    headers:{Authorization:"Bearer "+requireTestDeployment()},
+    data:{base_revision:0,command_id:randomUUID(),document:{features,outputs}}});
+  expect(seeded.ok(),await seeded.text()).toBe(true);
+  await reopen(page,id);
+  return {id,outputs,original:await revision(page.request,id,1)};
+}
+
+test("E74O picks a closing point on a continuation of each segmented rim and delivers one sewn duct",async({page,request})=>{
+  test.setTimeout(360_000);
+  const {id,outputs,original}=await segmentedCollars(page);
+  const picks: number[][]=[];
+  const strip=await command(page,"surface_blend",async()=>{
+    await label(page,"指定起缝点").check();
+    for(const [title,prefix,count,side] of [["第一边","lower",3,"z_max"],["第二边","upper",2,"z_min"]] as const){
+      for(let i=0;i<count;i++){
+        if(i) await button(page,"添加"+title+"续段").click();
+        const field=i ? title+"续段 "+i : title;
+        await option(page,field+"来源",prefix+i);
+        await option(page,field+"定位",side);await option(page,field+"连续性","g2");
+      }
+    }
+    for(const [title,x,z,radius,segment] of [["第一边",0,4,10,"lower2"],["第二边",1,12,12,"upper1"]] as const){
+      await button(page,"拾取"+title+"起缝点").click();
+      await button(page,"前视").click();
+      const view=label(page,"曲面选取三维视口");
+      await expect(view).toHaveAttribute("aria-busy","false");
+      const {width,height}=(await view.boundingBox())!,tan=Math.tan(19*Math.PI/180);
+      const camera=Math.hypot(...original.measurements.size)/2/Math.sin(Math.atan(tan*Math.min(1,width/height)))*1.15;
+      const px=height/(2*tan*(camera-radius));
+      const result=page.waitForResponse(r=>r.url().endsWith("/selection/edge"));
+      await view.click({position:{x:width/2+(x-1)*px,y:height/2-(z+(z===4?-.16:.16)-8)*px}});
+      const response=await result;
+      expect(response.ok(),await response.text()).toBe(true);
+      const pick=await response.json();
+      expect(pick.reference.source).toBe(segment);
+      picks.push(pick.point_on_edge);
+      close(Number(await label(page,title+"起缝点 Z mm").inputValue()),z);
+    }
+  },true);
+  const first=await save(page,id,2);
+  const feature=first.document.features.at(-1), report=first.measurements.coupled_blends[strip];
+  expect(feature.first.source).toBe("lower0");expect(feature.second.source).toBe("upper0");
+  expect(feature.first_chain.map((b:{source:string})=>b.source)).toEqual(["lower1","lower2"]);
+  expect(feature.closing_points).toEqual({first:picks[0],second:picks[1]});
+  expect(report.periodic).toBe(true);expect(report.patch_ranges.length).toBeGreaterThanOrEqual(5);
+  await button(page,"定位截面 起缝").click();
+  await edit(page,strip,async()=>{await fill(page,"第二边起缝点 Z mm",17);});
+  await button(page,"预览").click();
+  await expect(page.getByRole("alert")).toContainText("起缝点不在",{timeout:90_000});
+  expect((await revision(request,id,2)).document).toEqual(first.document);
+  await edit(page,strip,async()=>{await fill(page,"第二边起缝点 Z mm",12);});
+  await command(page,"surface_join",async()=>{
+    for(const [i,name] of [...outputs,strip].entries()){
+      if(i>=2) await button(page,"添加曲面").click();
+      await option(page,"曲面 "+(i+1),name);
+    }
+    await fill(page,"缝合容差 mm",.001);
+  });
+  await save(page,id,3);
+  const file=await request.get(`/api/projects/${id}/revisions/3/export/step`,{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(file.ok()).toBe(true);
+  const bytes=await file.text();
+  expect(bytes.match(/= OPEN_SHELL/g)).toHaveLength(1);
+  expect(bytes.match(/= ADVANCED_FACE/g)).toHaveLength(outputs.length+report.patch_ranges.length);
+});
+
+test("E74P real conversation builds a five-panel closed collar then moves just the upper seam",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires an isolated real model deployment");
+  test.setTimeout(330_000);
+  const {id,outputs}=await segmentedCollars(page);
+  await button(page,"设计对话").click();
+  async function ask(message:string,number:number){
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(message);
+    await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+number,{timeout:140_000});
+    return revision(request,id,number);
+  }
+  const first=await ask("在已有的五张圆柱支撑面之间建一个名叫 ring 的整圈桥接。下圈依次取 lower0、lower1、lower2 的 Z 最大边，上圈依次取 upper0、upper1 的 Z 最小边。每段都要求 G2，按整圈弧长对应，起缝分别在 (0,10,4) 和 (1,12,12) mm。保留五张支撑面可见。",2);
+  const ring=first.document.features.at(-1);
+  expect(ring).toMatchObject({id:"ring",first:{source:"lower0",side:"z_max",continuity:"g2"},
+    first_chain:[{source:"lower1",continuity:"g2"},{source:"lower2",continuity:"g2"}],
+    second:{source:"upper0",side:"z_min",continuity:"g2"},second_chain:[{source:"upper1",continuity:"g2"}],
+    closing_points:{first:[0,10,4],second:[1,12,12]}});
+  expect(first.document.outputs.toSorted()).toEqual([...outputs,"ring"].toSorted());
+  const next=await ask("还是刚才那圈桥接，只把上圈起缝换到 (13,0,12) mm，其他支撑、起缝、G2 和可见输出都沿用。",3);
+  expect(next.document.features.at(-1)).toEqual({...ring,closing_points:{...ring.closing_points,second:[13,0,12]}});
+  expect(next.document.outputs).toEqual(first.document.outputs);
+  const row=next.measurements.coupled_blends.ring.stations[0];
+  for(const [axis,value] of [13,0,12].entries()) close(row.section_mm[16][axis],value);
+  expect((await revision(request,id,2)).document).toEqual(first.document);
+});
+
 async function panelRails(page:Page) {
   await enter(page);
   const id=await part(page,"E74 分段面板");

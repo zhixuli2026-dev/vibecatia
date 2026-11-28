@@ -422,7 +422,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         }
         return <>{boundary(matching ? "固定边" : "第一边", feature.first as Boundary, value => change("first", value), candidates)}
         {boundary(matching ? "待匹配边" : "第二边", feature.second as Boundary, value => change("second", value), candidates)}
-        {!matching && !spine && !closing && <>{extraEdges("first","第一边")}{extraEdges("second","第二边")}</>}
+        {!matching && !spine && <>{extraEdges("first","第一边")}{extraEdges("second","第二边")}</>}
         {!matching && <label>截面配对<select aria-label="截面配对" value={spine?"spine":"arc"}
           onChange={e=>e.target.value==="arc" ? change("spine",undefined) :
             setFeature({...feature,spine:{use:"first"},coupling_points:undefined,
@@ -439,7 +439,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
             onChange={e=>change("spine",{use:"curve",source:e.target.value})}>{options(curves)}</select></label>}
           <p>每个截面连接法平面与两条边的交点。开放边须覆盖两端。闭合边可指定同一法平面内的两个起缝点。</p>
         </fieldset>}
-        {!matching && !hasChain && <fieldset><legend>闭合轮廓起缝</legend>
+        {!matching && <fieldset><legend>闭合轮廓起缝</legend>
           <label><input type="checkbox" checked={!!closing} onChange={e=>change("closing_points",
             e.target.checked ? {first:[0,0,0],second:[0,0,0]} : undefined)}/>指定起缝点</label>
           {closing && (["first","second"] as const).map((side,i)=>{
@@ -447,6 +447,10 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
             return <div key={side}>
               {capture && <button type="button" onClick={()=>capture({kind:"closing",receive:(edge,p)=>{
                 if (!candidates.includes(edge.source)) return;
+                if (hasChain) {
+                  change("closing_points",{...closing,[side]:p});
+                  return;
+                }
                 const previous=feature[side] as Boundary;
                 setFeature({...feature,[side]:{...previous,source:edge.source,edge,side:undefined,
                   support_point:previous.source===edge.source ? previous.support_point : undefined},

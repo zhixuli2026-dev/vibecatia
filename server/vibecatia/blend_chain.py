@@ -1,4 +1,4 @@
-"""Bridge ordered open edge chains while retaining the support face of each segment."""
+"""Bridge ordered edge chains while retaining the support face of each segment."""
 
 from bisect import bisect_left
 from dataclasses import dataclass
@@ -13,7 +13,11 @@ from scipy.optimize import brentq
 
 from .inspection_model import SurfaceContinuity
 from .surface_editing import (
+    _check_periodic_span,
     _coupling_map,
+    _edge_fraction,
+    _loop_direction,
+    _validate_seam,
     _section_poles,
     _endpoint,
     _meets,
@@ -78,9 +82,10 @@ class Segment:
 class Chain:
     def __init__(self, shapes, boundaries, tol):
         self.segments = []
+        self.origin = 0.0
         for b in boundaries:
             e, s = one_edge(shapes, b)
-            if e.is_closed or any(e.is_same(part.edge) for part in self.segments):
+            if (e.is_closed and len(boundaries) > 1) or any(e.is_same(part.edge) for part in self.segments):
                 raise ValueError(f"边链 {b.source} 含闭边或重复边，请按顺序选择不同的开放段。")
             self.segments.append(Segment(e, s, b.source, b.continuity, boundary_length(e)))
         for n, (previous, following) in enumerate(zip(self.segments, self.segments[1:])):
@@ -91,6 +96,11 @@ class Chain:
                 for j in (0, 1)
                 if (previous.point(i) - following.point(j)).length <= tol
             ]
+            if len(self.segments) == 2 and len(matches) == 2 and len(set(j for _, j in matches)) == 2:
+                # Two complementary arcs share both endpoints. Retain the first edge's own direction.
+                if all(following.edge.distance_to(previous.point(t)) <= tol for t in (.25, .5, .75)):
+                    raise ValueError("两个边链段几何重合，请重新选取轮廓的另一侧。")
+                matches = [(i, j) for i, j in matches if i == 1]
             if len(matches) != 1:
                 raise ValueError(
                     f"边链 {previous.source} 与 {following.source} 之间需要唯一的相接端点，请调整段顺序或拾取。"
@@ -99,13 +109,13 @@ class Chain:
             if n == 0:
                 previous.reversed = i == 0
             following.reversed = j == 1
-        if (self.segments[0].point(0) - self.segments[-1].point(1)).length <= tol:
-            raise ValueError("首末相接的复合边链需要闭合轮廓模式。")
+        self.closed = (self.segments[0].point(0) - self.segments[-1].point(1)).length <= tol
         joints = [self.segments[0].point(0)]
-        for segment in self.segments:
+        for index, segment in enumerate(self.segments):
             end = segment.point(1)
-            if any((end - prior).length <= tol for prior in joints[:-1]):
-                raise ValueError(f"边链 {segment.source} 返回先前的接头，无法确定单一的开放路径。")
+            earlier = joints[1:-1] if self.closed and index == len(self.segments) - 1 else joints[:-1]
+            if any((end - prior).length <= tol for prior in earlier):
+                raise ValueError(f"边链 {segment.source} 返回先前的接头，无法确定单一的行进路径。")
             joints.append(end)
         self._stations()
 
@@ -117,11 +127,40 @@ class Chain:
         self.segments.reverse()
         for seg in self.segments:
             seg.reversed = not seg.reversed
+        self.origin = (-self.origin) % 1.0
         self._stations()
 
     def at(self, ratio):
-        i = min(bisect_left(self.stops, ratio), len(self.segments) - 1)
-        return self.segments[i], self.stops[i - 1] if i else 0.0, self.stops[i]
+        raw = (ratio + self.origin) % 1.0 if self.closed else ratio
+        i = min(bisect_left(self.stops, raw), len(self.segments) - 1)
+        shift = ratio - raw
+        return self.segments[i], (self.stops[i - 1] if i else 0.0) + shift, self.stops[i] + shift
+
+    def point(self, t):
+        segment, low, high = self.at(t)
+        return segment.point((t - low) / (high - low))
+
+    def seam_at(self, witness, tolerance):
+        candidates = []
+        for i, segment in enumerate(self.segments):
+            local = _edge_fraction(segment.edge, witness, tolerance)
+            if local is None:
+                continue
+            start = self.stops[i - 1] if i else 0.0
+            if segment.reversed:
+                local = 1.0 - local
+            candidates.append((start + (self.stops[i] - start) * local) % 1.0)
+        if not candidates:
+            raise ValueError("起缝点不在对应的闭合边链上，请在该圈重新拾取。")
+        length = sum(seg.length for seg in self.segments)
+        if any(abs((r - candidates[0] + .5) % 1.0 - .5) * length > 2*tolerance for r in candidates):
+            raise ValueError("起缝点同时命中不同的边链位置，请避开交叉处重新拾取。")
+        self.origin = candidates[0]
+
+    def interior_joints(self):
+        if not self.closed:
+            return self.stops[:-1]
+        return [t for stop in self.stops if 1e-10 < (t := (stop - self.origin) % 1.0) < 1.0 - 1e-10]
 
 
 def _piece(feature, first, second, start, stop, mapping, request):
@@ -171,16 +210,24 @@ def build(shapes, feature):
     tol = feature.position_tolerance
     first = Chain(shapes, [feature.first, *feature.first_chain], tol)
     second = Chain(shapes, [feature.second, *feature.second_chain], tol)
-    a, b = first.segments[0].point(0), first.segments[-1].point(1)
-    c, d = second.segments[0].point(0), second.segments[-1].point(1)
+    if first.closed != second.closed:
+        raise ValueError("桥接两侧须同时为闭合轮廓或同时为开放轮廓。")
+    _validate_seam(feature, first.closed)
     reverse = feature.reverse_second
-    if reverse is None:
+    if first.closed:
+        if feature.closing_points:
+            first.seam_at(feature.closing_points.first, tol)
+            second.seam_at(feature.closing_points.second, tol)
+        reverse = _loop_direction((0., 0.), (first.point, second.point), reverse)
+    elif reverse is None:
+        a, b, c, d = first.point(0), first.point(1), second.point(0), second.point(1)
         reverse = (a - d).length + (b - c).length < (a - c).length + (b - d).length
     if reverse:
         second.reverse()
-    mapping = _coupling_map(feature)
+    mapping = _coupling_map(feature, first.closed)
     breaks = sorted(
-        [0.0, *first.stops, *(brentq(lambda t: float(mapping(t)) - s, 0.0, 1.0) for s in second.stops[:-1])]
+        [0.0, 1.0, *first.interior_joints(),
+         *(brentq(lambda t: float(mapping(t)) - s, 0.0, 1.0) for s in second.interior_joints())]
     )
     knots = [breaks[0], *(t for p, t in zip(breaks, breaks[1:]) if t - p > 1e-10)]
     levels = [s.level for c in (first, second) for s in c.segments]
@@ -192,17 +239,31 @@ def build(shapes, feature):
         curvature_gradient_tolerance=feature.curvature_gradient_tolerance if "g3" in levels else None,
     )
     patches = [_piece(feature, first, second, a, b, mapping, request) for a, b in zip(knots, knots[1:])]
-    return sewn_shell(patches, tol)
+    shell = sewn_shell(patches, tol)
+    if first.closed:
+        faces = sorted(shell.faces(), key=lambda f: BRep_Tool.Surface_s(f.wrapped).Bounds()[2])
+        for face, following in zip(faces, faces[1:] + faces[:1]):
+            _check_periodic_span(face, tol)
+            surface = BRep_Tool.Surface_s(face.wrapped)
+            end = bd.Vector(surface.Value(.5, surface.Bounds()[3]).Coord())
+            if not any(e.distance_to(end) <= tol and any(e.is_same(b) for b in following.edges())
+                       for e in face.edges()):
+                raise ValueError("环带接头未形成共边，请检查相邻段的支撑方向或连续性。")
+    return shell
 
 
 def report(shell, feature):
     surfaces = sorted((BRep_Tool.Surface_s(f.wrapped) for f in shell.faces()), key=lambda s: s.Bounds()[2])
     ranges = [list(s.Bounds()[2:]) for s in surfaces]
-    requested = [0.0, 1.0, *(p.first for p in feature.coupling_points)]
+    closed = all(surfaces[0].Value(u, 0).Distance(surfaces[-1].Value(u, 1)) <= feature.position_tolerance
+                 for u in (0., .5, 1.))
+    requested = [0.0, *(p.first for p in feature.coupling_points)]
+    if not closed:
+        requested.append(1.0)
     fractions = sorted(
         [*requested, *(b for _, b in ranges[:-1] if min(abs(t - b) for t in requested) > 1e-10)]
     )
-    mapping = _coupling_map(feature)
+    mapping = _coupling_map(feature, closed)
     stations = []
     for t in fractions:
         surface = next(s for s in surfaces if s.Bounds()[2] - 1e-10 <= t <= s.Bounds()[3] + 1e-10)
@@ -220,4 +281,4 @@ def report(shell, feature):
                 "end_derivatives_mm": lengths,
             }
         )
-    return {"mode": "chain", "patch_ranges": ranges, "stations": stations}
+    return {"mode": "chain", "patch_ranges": ranges, "stations": stations, **({"periodic": True} if closed else {})}
