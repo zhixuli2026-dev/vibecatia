@@ -76,6 +76,24 @@ def test_explicit_first_page_bill_of_materials_is_preserved_in_the_saved_plan():
     assert drawing_agent.first_page_bom(plan, "On the first page, include a bill of materials.").changes.settings.include_bom is True
 
 
+def test_requested_after_save_file_is_retained_in_the_persisted_drawing_change():
+    plan = drawing_agent.Plan(action="change", message="绘制图纸", changes=drawing_agent.Changes())
+    for text, expected in (
+        ("加文字说明「去除锐边」。确认图纸修订后我要导出 PDF。", "pdf"),
+        ("After saving the drawing, export a DXF file.", "dxf"),
+        ("保存当前图纸后，再下载 DXF。", "dxf"),
+    ):
+        changed = drawing_agent.after_save_delivery(plan, text)
+        assert changed.model_dump(exclude_unset=True)["format"] == expected
+        assert changed.changes == plan.changes
+    for text in ("添加文字说明「确认图纸修订后我要导出 PDF」。","保存后不要导出 PDF。",
+                 "如果批准，确认图纸修订后我要导出 PDF。","保存图纸后导出 PDF 和 DXF。",
+                 "保存后导出 PDF？","保存后导出 PDF。算了，暂不导出。","打开参考文件 PDF。"):
+        assert drawing_agent.after_save_delivery(plan, text) == plan
+    read_only = drawing_agent.Plan(action="inspect",message="查询图纸")
+    assert drawing_agent.after_save_delivery(read_only, "保存图纸后导出 PDF。") == read_only
+
+
 def test_live_drawing_agent_creates_inspects_and_delivers_a_pinned_sheet():
     database = os.environ.get("VIBECATIA_TEST_DATABASE_URL")
     service = ModelService.from_environment()

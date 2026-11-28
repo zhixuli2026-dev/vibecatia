@@ -95,6 +95,27 @@ def _apply_page(page, edit):
     return subject
 
 
+_SAVED_SHEET_EXPORT = re.compile(
+    r"(?:在?(?:确认(?:并保存)?|保存)(?:当前|这个|该)?(?:工程图|图纸)?(?:的新|的)?(?:修订|版本)?(?:之|以)?后"
+    r"\s*[,，]?\s*(?:我(?:要|需要|希望)|请|再|直接|同时)*\s*(?:导出|下载|交付)(?:为|成)?\s*"
+    r"|(?:after|once)\s+(?:saving|confirming|(?:the\s+)?(?:drawing|sheet|revision)\s+is\s+(?:saved|confirmed))"
+    r"(?:\s+(?:the\s+)?(?:drawing|sheet|revision))?\s*,?\s*(?:please\s+)?(?:export|download|deliver)\s+(?:an?\s+)?)"
+    r"(PDF|DXF)(?:\s*(?:格式|文件|file))?\s*$", re.I,
+)
+
+
+def after_save_delivery(plan, prompt):
+    """Preserve a single explicitly requested drawing format on a modeling change."""
+    if plan.action != "change":
+        return plan
+    prose = re.sub(r'「[^」]*」|“[^”]*”|"[^"]*"', "", prompt)
+    if len(re.findall(r"(?<![a-z0-9_])(?:PDF|DXF)(?![a-z0-9_])", prose, re.I)) != 1:
+        return plan
+    clauses = re.split(r"[。.!！；;\n]+", prose.rstrip(" 。.!！；;\n"))
+    match = _SAVED_SHEET_EXPORT.fullmatch(clauses[-1].strip(" ，,"))
+    return plan.model_copy(update={"format": match.group(1).lower()}) if match else plan
+
+
 _PAGE_REFERENCE = re.compile(r"第\s*([一二三四五六七八九十\d]+)\s*页|首页|\b(first page|page\s+\d+)\b", re.I)
 _BOM_DIRECTIVE = re.compile(
     r"(?P<exclude>(?:不要|无需|不用|不需要|不必|别)(?:显示|包括|包含|添加|加入)?|不(?:显示|包括|包含)|去掉|删除|关闭|移除|"
