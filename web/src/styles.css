@@ -286,6 +286,12 @@ summary { cursor: pointer; margin-bottom: 8px; }
 .drawing-line.picked-dimension { stroke: #075bba; stroke-width: .42; }
 .conversation-reference-composer { display: grid; gap: .4rem; }
 .conversation-reference-composer summary { cursor: pointer; }
+.reference-repair { border-left: 3px solid #427780; padding: .45rem .75rem; background: #f1f6f6; }
+.reference-repair h3 { margin: 0; font-size: 1rem; }
+.reference-repair ol { padding-left: 1.4rem; margin: .4rem 0; }
+.reference-repair li { padding-block: .15rem; }
+.reference-repair li > * { margin-right: .45rem; }
+.reference-repair li span { overflow-wrap: anywhere; }
 .conversation-reference-composer label, .conversation-sheet > label { display: flex; align-items: center; gap: .5rem; }
 .conversation-reference-composer select { min-width: 0; max-width: 100%; }
 .conversation-reference-composer details[open] > label { margin: .4rem 0; }

@@ -6,8 +6,11 @@ export type DimensionPick = { kind: "dimension"; page: number; annotation: strin
 export type ReferencePick = DimensionPick | {kind:"cage_edge"; source:string; vertices:[number,number]} | { kind: "feature" | "component" | "face" | "edge" | "vertex";
   source?: string; path?: string[]; point?: Point3; normal?: Point3; tolerance?: number };
 export type ResolvedPick = ReferencePick & { names?: string[]; name?: string; reference?: { source: string; side?: string };
-  surface?: { type: string }; point_mm?: Point3; coordinates?: Point3; measured?: { text: string } };
+  surface?: { type: string }; point_mm?: Point3; point_on_edge?: Point3; coordinates?: Point3; measured?: { text: string } };
 export type DocumentPin = DesignDestination & { revision: number; selections: ResolvedPick[]; picks: ReferencePick[] };
+export type RepairSource = DesignDestination & { revision: number; picks?: ReferencePick[]; selections?: {kind:ReferencePick["kind"]}[] };
+export type RepairReport = DesignDestination & { from_revision:number; revision:number;
+  items:{kind:ReferencePick["kind"]; pick?:ReferencePick; reason?:string; replaced?:boolean}[] };
 export type DraftPin = DesignDestination & { revision: number; picks: ReferencePick[] };
 
 const kindNames = { part: "零件", assembly: "装配", drawing: "工程图" };
@@ -46,10 +49,10 @@ export function PinSummary({ pin }: { pin: DocumentPin }) {
 }
 
 export function ReferenceComposer({ api, projectId, destination, pins, editTarget, refreshKey, canPin, busy,
-  choose, pin, remove, target, report }: {
+  choose, pin, remove, repair, target, report }: {
   api: Api; projectId: string; destination?: DesignDestination; pins: DocumentPin[]; editTarget: string;
   refreshKey?: string; canPin: boolean; busy: boolean; choose: (item: DesignDestination) => void; pin: () => void;
-  remove: (item: DocumentPin) => void; target: (key: string) => void; report: (error: string) => void;
+  remove: (item: DocumentPin) => void; repair:(item:DocumentPin)=>void; target: (key: string) => void; report: (error: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [documents, setDocuments] = useState<DesignDestination[]>([]);
@@ -79,6 +82,7 @@ export function ReferenceComposer({ api, projectId, destination, pins, editTarge
     </details>
     {!!pins.length && <div aria-label="本轮文档引用">
       {pins.map(item => <div key={pinKey(item)} className="conversation-chips"><PinSummary pin={item} />
+        <button type="button" disabled={busy} onClick={() => repair(item)}>核对新版引用 {item.name}</button>
         <button type="button" disabled={busy} onClick={() => remove(item)}>移除引用 {item.name}</button></div>)}
       <label>本轮编辑目标<select aria-label="本轮编辑目标" value={editTarget} onChange={event => target(event.target.value)}>
         <option value="">由对话决定</option>{pins.map(item => <option key={pinKey(item)} value={pinKey(item)}>

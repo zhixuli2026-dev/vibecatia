@@ -81,6 +81,11 @@ def pick_face(document: model.Document, point, normal, source=None, contextual=F
         return {"error": {"feature": getattr(error, "feature", "selection"), "message": str(error)}}
 
 
+def transfer_reference_picks(document, previous, picks, assets=None):
+    from .reference_transfer import transfer_part
+    return transfer_part(document, previous, picks, assets)
+
+
 def pick_edge(document: model.Document, point, tolerance, source=None, assets=None):
     from .geometry import GeometryError, rebuild
     from .topology import select_edge

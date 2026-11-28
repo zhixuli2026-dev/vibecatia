@@ -148,7 +148,12 @@ class ReferencePreview(model.Record):
     references: Annotated[list[DocumentReference], Field(min_length=1, max_length=12)]
 
 
-def router(store, authenticate, snapshot, snapshot_assembly, confirm, confirm_group, render, snapshot_references=None):
+class ReferenceRepair(model.Record):
+    project_id: UUID
+    reference: DocumentReference
+
+
+def router(store, authenticate, snapshot, snapshot_assembly, confirm, confirm_group, render, snapshot_references=None, repair=None):
     routes = APIRouter(prefix="/api/design/threads")
 
     @routes.get("")
@@ -158,6 +163,10 @@ def router(store, authenticate, snapshot, snapshot_assembly, confirm, confirm_gr
     @routes.post("/references/preview")
     def preview(request: ReferencePreview, owner: str = Depends(authenticate)):
         return snapshot_references(owner, request.project_id, [(ref.kind, ref) for ref in request.references], None)["references"]
+
+    @routes.post("/references/repair")
+    def repair_reference(request: ReferenceRepair, owner: str = Depends(authenticate)):
+        return repair(owner, request.project_id, request.reference)
 
     @routes.post("", status_code=201)
     def create(request: NewThread, owner: str = Depends(authenticate)):
@@ -178,6 +187,11 @@ def router(store, authenticate, snapshot, snapshot_assembly, confirm, confirm_gr
                     return previous
                 raise CommandConflict("消息编号已用于另一条要求。")
             context = snapshot_references(owner, current["project_id"], request.documents(), request.edit_target)
+        elif (request.part or request.assembly) and (request.part or request.assembly).selections and not any(
+            turn["id"] == request.id for turn in current["turns"]
+        ):
+            kind, ref = request.documents()[0]
+            context[kind] = snapshot_references(owner, current["project_id"], [(kind, ref)], None)[kind]
         elif request.part is not None:
             context = snapshot(owner, current["project_id"], request.part)
         elif request.assembly is not None:

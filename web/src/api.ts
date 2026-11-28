@@ -396,6 +396,8 @@ export class CadRequestError extends Error {
   constructor(message: string, readonly guideLines: Point3[][]) { super(message); }
 }
 
+export class StaleRevisionError extends Error {}
+
 export class Api {
   constructor(private readonly token: string) {}
 
@@ -407,11 +409,11 @@ export class Api {
     if (!response.ok) {
       const { detail } = await response.json().catch(() => ({}));
       if (detail?.code === "stale_revision") {
-        if (detail.message) throw new Error(detail.message);
+        if (detail.message) throw new StaleRevisionError(detail.message);
         if (detail.document_name) {
-          throw new Error(detail.document_name + "已更新到修订 " + detail.current_revision + "。请基于最新版本重新规划。");
+          throw new StaleRevisionError(detail.document_name + "已更新到修订 " + detail.current_revision + "。请基于最新版本重新规划。");
         }
-        throw new Error("服务器已更新到修订 " + detail.current_revision + "。请重新打开项目。");
+        throw new StaleRevisionError("服务器已更新到修订 " + detail.current_revision + "。请重新打开项目。");
       }
       if (detail?.feature) throw new CadRequestError(detail.feature + " · " + detail.message,
         Array.isArray(detail.guide_lines) ? detail.guide_lines : []);

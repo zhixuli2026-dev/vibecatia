@@ -40,7 +40,7 @@ async function fixture(api: APIRequestContext) {
   return { project, root, top, assembly, clamp, drawing, drawingPath, plate };
 }
 
-async function prepare(page: Page, model: Awaited<ReturnType<typeof fixture>>) {
+async function prepare(page: Page, model: Awaited<ReturnType<typeof fixture>>, secondFace=false) {
   await enter(page);
   await button(page, "打开列表").click();
   await page.getByLabel("打开项目", { exact: true }).selectOption(model.project.id);
@@ -52,6 +52,7 @@ async function prepare(page: Page, model: Awaited<ReturnType<typeof fixture>>) {
   await expect(viewport).toHaveAttribute("aria-busy", "false");
   const { width, height } = (await viewport.boundingBox())!;
   await viewport.click({ position: { x: width / 2, y: height / 2 } });
+  if (secondFace) await viewport.click({position:{x:width*.60,y:height/2}});
   await button(page, "将当前选区加入本轮").click();
   const pins = page.getByLabel("本轮文档引用");
   await expect(pins).toContainText("+Z");
@@ -105,6 +106,161 @@ test("E76A retains the three exact references, rejects a stale face and restores
   await expect(page.locator("text.picked-dimension")).toHaveText("24");
   await history.getByRole("button", { name: "再次引用 检验图" }).click();
   await expect(page.getByLabel("本轮文档引用")).toContainText("第 2 页 · length · 24");
+});
+
+test("E76D repairs one cut-away pick in place, retains the matched pick and other documents, and detects a second concurrent save", async ({page,request})=>{
+  test.setTimeout(180_000);
+  const model=await fixture(request);
+  const capture=page.waitForResponse(r=>r.url().endsWith("/references/preview") && r.request().postDataJSON()?.references[0].selections.length===2);
+  await prepare(page,model,true);
+  const [old]=await (await capture).json();
+  expect(old.picks).toHaveLength(2);
+  const [x,y]=old.picks[1].point;
+  expect(Math.hypot(x-old.picks[0].point[0],y-old.picks[0].point[1])).toBeGreaterThan(2);
+  const changed={features:[{...model.plate.features[0],openings:[{kind:"circle",center:[x,y],diameter:3}]},
+    {...model.plate.features[1],distance:14}],outputs:["solid"]};
+  await saveRevision(request,model.root,changed,1);
+  const prompt="核对我选定的两个点和另外两份文档。";
+  await send(page,prompt,409);
+  const pins=page.getByLabel("本轮文档引用");
+  await pins.getByRole("button",{name:"核对新版引用 "+model.project.name}).click();
+  const panel=page.getByRole("region",{name:"核对新版引用",exact:true});
+  await expect(panel).toContainText("修订 1 → 2");
+  await expect(panel.getByRole("listitem").nth(0)).toContainText("已匹配");
+  await expect(panel.getByRole("listitem").nth(1)).toContainText("切除");
+  await expect(page.locator(".viewport-marks span").filter({hasText:"面 1"})).toHaveCount(1);
+  await expect(button(page,"发送")).toBeDisabled();
+  async function replaceCutAway(){
+    await panel.getByRole("button",{name:"重选第 2 项"}).click();
+    await button(page,"俯视").click();
+    const view=page.getByLabel("设计三维视口",{exact:true});
+    await expect(view).toHaveAttribute("aria-busy","false");
+    const box=(await view.boundingBox())!;
+    await view.click({position:{x:box.width*.43,y:box.height/2}});
+    await panel.getByRole("button",{name:"采用所选面替换第 2 项"}).click();
+    await expect(panel.getByRole("listitem").nth(1)).toContainText("已重选");
+    await expect(page.locator(".viewport-marks span").filter({hasText:"面 2"})).toHaveCount(1);
+  }
+  await replaceCutAway();
+  await saveRevision(request,model.root,{...changed,features:[changed.features[0],{...changed.features[1],distance:16}]},2);
+  await panel.getByRole("button",{name:"使用这组新版引用"}).click();
+  await expect(page.getByRole("alert")).toContainText("修订 3");
+  await expect(pins).toContainText("修订 1");
+  await panel.getByRole("button",{name:"重新核对当前修订"}).click();
+  await expect(panel).toContainText("修订 1 → 3");
+  await replaceCutAway();
+  await panel.getByRole("button",{name:"使用这组新版引用"}).click();
+  await expect(pins).toContainText("修订 3");
+  await expect(pins).toContainText("左工位 / 动爪");
+  await expect(pins).toContainText("第 2 页 · length · 24");
+  await expect(page.getByRole("textbox",{name:"设计要求"})).toHaveValue(prompt);
+  const accepted=await send(page,prompt);
+  expect(accepted.context.references).toHaveLength(3);
+  const [first,second]=accepted.context.part.picks;
+  expect(first.point[0]).toBeCloseTo(old.picks[0].point[0],4);
+  expect(first.point[2]).toBeCloseTo(16,4);
+  expect(second.point[2]).toBeCloseTo(16,4);
+  expect(Math.abs(second.point[0]-x)).toBeGreaterThan(2);
+  expect(accepted.context.assembly.revision).toBe(1);
+  expect(accepted.context.drawing.revision).toBe(1);
+  await page.reload();
+  await expect(page.getByLabel("随消息发送的文档引用")).toContainText("修订 3");
+});
+
+test("E76E real dialogue reuses an older face after the plate gets thicker, drills the new top and reopens the original",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires a real planner");
+  test.setTimeout(330_000);
+  const model=await fixture(request);
+  await enter(page);await button(page,"打开列表").click();
+  await page.getByLabel("打开项目",{exact:true}).selectOption(model.project.id);
+  await button(page,"设计对话").click();await button(page,"俯视").click();await button(page,"拾取面").click();
+  const viewport=page.getByLabel("设计三维视口",{exact:true});
+  await expect(viewport).toHaveAttribute("aria-busy","false");const box=(await viewport.boundingBox())!;
+  await viewport.click({position:{x:box.width*.5,y:box.height*.5}});
+  const first=await send(page,"请检查当前这个零件的外形尺寸和体积，保持原样。");
+  expect(first.context.part.selections[0].reference.side).toBe("+Z");
+  await expect.poll(async()=> (await data(request,"/api/design/threads/"+first.thread_id)).turns[0].state,{timeout:100_000}).toBe("ready");
+  await saveRevision(request,model.root,{...model.plate,features:[model.plate.features[0],{...model.plate.features[1],distance:14}]},1);
+  await page.reload();
+  const historical=designTurns(page).first();
+  await historical.getByRole("button",{name:"核对本轮选区的新版"}).click();
+  const panel=page.getByRole("region",{name:"核对新版引用",exact:true});await expect(panel).toContainText("修订 1 → 2");
+  await panel.getByRole("button",{name:"使用这组新版引用"}).click();
+  await expect(page.getByLabel("本轮文档引用")).toContainText("修订 2");
+  const next=await send(page,"在本轮重新核对的这个顶面中心钻一个直径 6 mm 的通孔，保持 40 × 24 × 14 mm 板外形不变。先给我确认，再交付成品 STEP。");
+  expect(next.thread_id).toBe(first.thread_id);expect(next.context.part.selections[0].point_mm[2]).toBeCloseTo(14,5);
+  const last=designTurns(page).last();
+  await last.getByRole("button",{name:"确认并保存"}).click({timeout:110_000});
+  await expect(last).toContainText("已保存 · 修订 3");
+  const part=await data(request,model.root+"/revisions/3");
+  expect(part.measurements.volume).toBeCloseTo(40*24*14-Math.PI*9*14,4);
+  expect(part.measurements.size).toEqual([40,24,14]);
+  const step=await request.get(model.root+"/revisions/3/export/step",{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(step.ok()).toBeTruthy();expect(await step.text()).toMatch(/CYLINDRICAL_SURFACE/);
+  await historical.getByRole("button",{name:"回看本轮选区"}).click();
+  await expect(page.getByRole("heading",{name:/修订 1 · 引用回看/})).toBeVisible();
+  const history=await data(request,"/api/design/threads/"+first.thread_id);
+  expect(history.turns[0].context.part.selections[0].point_mm[2]).toBeCloseTo(8,5);
+  expect(history.turns[1].context.part.revision).toBe(2);
+});
+
+test("E76F follows a picked NURBS material point after a pole moves and both UV intervals change",async({page,request})=>{
+  test.setTimeout(160_000);
+  const project=await data(request,"/api/projects",{name:"造型面 "+randomUUID().slice(0,8)});
+  const root="/api/projects/"+project.id;
+  const document=(lift:number,bounds:number[])=>({features:[
+    {kind:"surface_control_net",id:"net",degrees:[2,2],poles:[0,5,10].map(x=>[0,5,10].map(y=>[x,y,x===5?2:0]))},
+    {kind:"surface_pole_edit",id:"sculpt",surface:"net",u:2,v:2,displacement:[0,0,lift]},
+    {kind:"surface_reparameterize",id:"skin",surface:"sculpt",bounds}],outputs:["skin"]});
+  await saveRevision(request,root,document(1,[2,8,-3,7]));
+  await enter(page);await button(page,"打开列表").click();
+  await page.getByLabel("打开项目",{exact:true}).selectOption(project.id);
+  await button(page,"设计对话").click();await page.getByText("引用项目文档",{exact:true}).click();
+  await button(page,"俯视").click();await button(page,"拾取面").click();
+  const view=page.getByLabel("设计三维视口",{exact:true});
+  await expect(view).toHaveAttribute("aria-busy","false");const box=(await view.boundingBox())!;
+  await view.click({position:{x:box.width*.54,y:box.height*.52}});
+  const capture=page.waitForResponse(r=>r.url().endsWith("/references/preview"));
+  await button(page,"将当前选区加入本轮").click();
+  const [old]=await (await capture).json();
+  const [x,y,z]=old.selections[0].point_mm;
+  await saveRevision(request,root,document(9,[5,35,10,20]),1);
+  const reply=page.waitForResponse(r=>r.url().endsWith("/references/repair"));
+  await page.getByLabel("本轮文档引用").getByRole("button",{name:"核对新版引用 "+project.name}).click();
+  const [row]=(await (await reply).json()).items;
+  const u=x/10,v=y/10,expected=z+8*(2*u*(1-u))*(2*v*(1-v));
+  expect(row.pick.point[0]).toBeCloseTo(x,5);expect(row.pick.point[1]).toBeCloseTo(y,5);
+  expect(row.pick.point[2]).toBeCloseTo(expected,5);
+  await page.getByRole("region",{name:"核对新版引用",exact:true}).getByRole("button",{name:"使用这组新版引用"}).click();
+  await expect(page.getByLabel("本轮文档引用")).toContainText("修订 2");
+  const turn=await send(page,"检查这个调整后的自由曲面。");
+  expect(turn.context.part.selections[0].surface.type).toBe("bspline");
+  expect(turn.context.part.selections[0].point_mm[2]).toBeCloseTo(expected,5);
+  expect(turn.context.part.revision).toBe(2);
+});
+
+test("E76G rejects a face-interior edge click before adding a chip and repairs a direct unsent selection after a concurrent save",async({page,request})=>{
+  test.setTimeout(140_000);
+  const model=await fixture(request);
+  await enter(page);await button(page,"打开列表").click();
+  await page.getByLabel("打开项目",{exact:true}).selectOption(model.project.id);
+  await button(page,"设计对话").click();await button(page,"俯视").click();await button(page,"拾取边").click();
+  const view=page.getByLabel("设计三维视口",{exact:true});await expect(view).toHaveAttribute("aria-busy","false");
+  const box=(await view.boundingBox())!, center={x:box.width/2,y:box.height/2};
+  await view.click({position:center});
+  await expect(page.getByRole("alert")).toContainText("可见边");
+  await expect(page.getByLabel("本轮参考几何")).toHaveCount(0);
+  await button(page,"拾取面").click();await view.click({position:center});
+  await expect(page.getByLabel("本轮参考几何")).toContainText("移除 面");
+  await saveRevision(request,model.root,{...model.plate,features:[model.plate.features[0],{...model.plate.features[1],distance:11}]},1);
+  const prompt="检查这个面的新版。";await send(page,prompt,409);
+  await button(page,"核对刚才的选区").click();
+  const panel=page.getByRole("region",{name:"核对新版引用",exact:true});
+  await expect(panel).toContainText("修订 1 → 2");
+  await panel.getByRole("button",{name:"使用这组新版引用"}).click();
+  const turn=await send(page,prompt);
+  expect(turn.context.part.selections[0].point_mm[2]).toBeCloseTo(11,5);
+  expect((await data(request,"/api/design/threads/"+turn.thread_id)).turns).toHaveLength(1);
 });
 
 test("E76B real model cuts the referenced face, sets one clamp gap and tolerances the selected second-page dimension", async ({ page, request }) => {

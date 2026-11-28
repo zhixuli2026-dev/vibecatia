@@ -41,12 +41,15 @@ async function bridgeConversation(page: Page, level: "G2" | "G3") {
   await button(page, "拾取边").click();
   const canvas = page.getByLabel("设计三维视口", { exact: true });
   await expect(canvas).toHaveAttribute("aria-busy", "false");
-  const { width, height } = (await canvas.boundingBox())!;
   const tangent = Math.tan(19 * Math.PI / 180);
-  const distance = Math.hypot(30, 20, 3) / 2 / Math.sin(Math.atan(tangent * Math.min(1, width / height))) * 1.15;
-  for (const [x, z] of [[-0.2, 0], [10.2, 3]]) {
-    const pixels = height / (2 * tangent * (distance + 1.5 - z));
-    await canvas.click({ position: { x: width / 2 + (x - 5) * pixels, y: height / 2 } });
+  const chips=page.getByLabel("本轮参考几何").getByRole("button",{name:/^移除 边/});
+  for (const [index,[x,z]] of [[-.04,0],[10.04,3]].entries()) {
+    await button(page,"俯视").click();
+    const {width,height}=(await canvas.boundingBox())!;
+    const distance=Math.hypot(30,20,3)/2/Math.sin(Math.atan(tangent*Math.min(1,width/height)))*1.15;
+    const pixels=height/(2*tangent*(distance+1.5-z));
+    await canvas.click({position:{x:width/2+(x-5)*pixels,y:height/2}});
+    await expect(chips).toHaveCount(index+1);
   }
   await expect(page.getByLabel("本轮参考几何").getByRole("button", { name: /^移除 边/ })).toHaveCount(2);
   const answer = await send(page, [

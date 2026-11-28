@@ -267,8 +267,28 @@ export function Viewport({ mesh, pick, pickLines = false, selection, pickHint, t
         itemHandler.current?.choose(nearestItems(displayed.current, ray).slice(0, 1), event.shiftKey);
         return;
       }
-      const hit = ray.intersectObject(displayed.current, true).find(item => isVisible(item.object) &&
+      const object = displayed.current;
+      const intersect = () => ray.intersectObject(object, true).find(item => isVisible(item.object) &&
         (item.face || (allowLinePick.current && item.object instanceof THREE.Line)));
+      let hit = intersect();
+      // A solid GLB may have triangles only. Let a cursor just outside a silhouette
+      // reach the visible strip; the CAD kernel still has to resolve the exact edge.
+      if (!hit && allowLinePick.current) {
+        const {x,y} = coordinates(event);
+        const directions = [[1,0],[-1,0],[0,1],[0,-1],[.707,.707],[-.707,.707],[.707,-.707],[-.707,-.707]];
+        for (const radius of [1.5,3,5]) {
+          const nearby:THREE.Intersection[]=[];
+          for (const [dx,dy] of directions) {
+            ray.setFromCamera(ndc(x+dx*radius,y+dy*radius,bounds),camera);
+            const candidate=intersect();
+            if (candidate) nearby.push(candidate);
+          }
+          if (!nearby.length) continue;
+          if (new Set(nearby.map(item=>sceneItemId(item.object))).size===1) hit=nearby.sort((a,b)=>a.distance-b.distance)[0];
+          break;
+        }
+        ray.setFromCamera(ndc(x,y,bounds),camera);
+      }
       if (!hit) return;
       const worldNormal = hit.face ? hit.face.normal.clone().applyNormalMatrix(normalMatrix.getNormalMatrix(hit.object.matrixWorld))
         : ray.ray.direction.clone().negate();

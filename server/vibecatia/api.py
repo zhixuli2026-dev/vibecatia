@@ -860,7 +860,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 hit = geometry_request(part.project_id, document, pick_vertex, item.point, item.tolerance, item.source)
                 reference = {"source": hit["source"], "coordinates": hit["coordinates"]}
             selections.append({"kind": item.kind, **reference})
-        return {"part": {"project_id": str(part.project_id), "revision": part.revision, "selections": selections}}
+        return {"part": {"project_id": str(part.project_id), "revision": part.revision, "selections": selections,
+                         "picks": [p.model_dump(mode="json", exclude_none=True) for p in part.selections]}}
 
     def snapshot_assembly(owner, project_id, selection):
         if project_id is None:
@@ -933,7 +934,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 issue = "有多处几何匹配，请隔离组件或更换点击位置。" if matches else "该处未找到可引用的几何，请重选。"
                 raise HTTPException(422, issue)
             resolved.append(matches[0])
-        context = {"id": str(selection.id), "revision": selection.revision, "selections": resolved}
+        context = {"id": str(selection.id), "revision": selection.revision, "selections": resolved,
+                   "picks": [p.model_dump(mode="json", exclude_none=True) for p in selection.selections]}
         if drilling := stored["measurements"].get("drilling"):
             context["drilling"] = drilling
         if marks := stored["document"].get("manufacturing_marks"):
@@ -962,7 +964,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                       for name,op in report["operators"].items()}
                 for key,report in measured.get("reach_studies",{}).items()}
 
-    def snapshot_references(owner, project_id, documents, edit_target):
+    def snapshot_references(owner, project_id, documents, edit_target, *, current_only=True):
         if project_id is None:
             raise HTTPException(422, "请先在工程中选择要引用的文档。")
         repo = repository()
@@ -978,7 +980,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else:
                 store = DocumentStore(repo, kind)
                 row = store.get(owner, root, identifier)
-            if row["current_revision"] != item.revision:
+            if current_only and row["current_revision"] != item.revision:
                 raise StaleSelection(row["current_revision"], row["name"])
             if kind == "part":
                 selected = snapshot_part(owner, root, item)["part"]
@@ -1007,6 +1009,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if edit_target:
             result["edit_target"] = edit_target.model_dump(mode="json")
         return result
+
+    def repair_references(owner, project_id, ref):
+        from .reference_repair import repair_document
+        from .worker import transfer_reference_picks
+
+        repo = repository()
+        project = repo.project(owner, project_id)
+        root = project["parent_project_id"] or project["id"]
+        identifier = ref.project_id if ref.kind == "part" else ref.id
+        store = DocumentStore(repo, ref.kind) if ref.kind != "part" else None
+        if store:
+            head = store.get(owner, root, identifier)
+        else:
+            head = repo.project(owner, identifier)
+            if (head["parent_project_id"] or head["id"]) != root:
+                raise HTTPException(422, "选区不属于当前设计任务的项目。")
+        def part_transfer(part_id, old_number, number, picks):
+            docs = [resolve_draft_links(owner, part_id, model.Document.model_validate(repo.revision(owner, part_id, n)["document"]))
+                    for n in (old_number, number)]
+            return geometry_request(part_id, docs[1], transfer_reference_picks, docs[0], picks, additional_sources=docs[:1])["items"]
+
+        def snapshot(item):
+            return snapshot_references(owner, root, [(item.kind, item)], None, current_only=False)["references"][0]
+
+        def occurrences(number):
+            locate = document_planners["assembly"][2]
+            return locate(owner, root, identifier, number)
+
+        return repair_document(ref, head, part_transfer, snapshot, occurrences,
+                               lambda n: store.revision(owner, root, identifier, n)["document"])
 
     def proposal_result(proposal, destination):
         plan = proposal["plan"]
@@ -1473,7 +1505,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return present(owner, root, identifier, row["document"])
 
     app.include_router(conversation.router(lambda: ConversationStore(repository()), authenticate, snapshot_part,
-                                           snapshot_assembly, confirm_turn, confirm_group, render_candidate, snapshot_references))
+                                           snapshot_assembly, confirm_turn, confirm_group, render_candidate, snapshot_references, repair_references))
 
     def task_config():
         config = app.state.settings.exports

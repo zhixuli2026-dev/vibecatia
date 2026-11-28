@@ -42,6 +42,8 @@
 
 圆柱卷壁的中性层长度、平板实体与修订交付见 [0024 卷壁下料](decisions/0024-rolled-wall-blanks.md)。锥形料斗的料口、法向厚度与圆弧交付见 [0025 锥形料斗展开](decisions/0025-conical-hopper-patterns.md)。圆周翻边的成形、等体积毛坯和材料适用范围见 [0026 圆周翻边](decisions/0026-circular-flange-stock.md)。
 
+对话中修复旧版几何与文档引用的决定见 [0027 跨修订选区](decisions/0027-conversation-reference-repair.md)。
+
 ## 变更如何入档
 
 1. 在实现差异中找到影响读者的行为。改了产品范围、UI 操作、命令、文件格式或部署条件，就在同一 PR 更新对应正文、示例和验收用例。

@@ -5,13 +5,14 @@ import { PlyPlacement } from "./PlyPlacement";
 import { Formboard, type BoardReport } from "./HarnessFormboard";
 import type { FormEvent } from "react";
 import type { ExportJob, FacePick, Measurements, Point3, Project, Revision } from "./api";
-import { Api, developedPatterns } from "./api";
+import { Api, developedPatterns, StaleRevisionError } from "./api";
 import { surfaceTypeName } from "./model";
 import { ContactResult } from "./ContactStudy";
 import type { ContactSummary } from "./ContactStudy";
 import { SheetPreview } from "./DrawingWorkbench";
 import { mergePin, pinKey, PinSummary, ReferenceComposer, requestPin } from "./ConversationReferences";
-import type { DimensionPick, DocumentPin, DraftPin } from "./ConversationReferences";
+import type { DimensionPick, DocumentPin, DraftPin, ReferencePick, RepairReport, RepairSource } from "./ConversationReferences";
+import { ReferenceRepair } from "./ReferenceRepair";
 import type { Sheet } from "./drawingDocument";
 import { geometryMeasurementNames, measurementUnits } from "./GeometryMeasurements";
 import { MachiningVerification } from "./MachiningPanel";
@@ -66,8 +67,8 @@ type Result = {
 };
 type Turn = {
   id: string; prompt: string; state: "queued" | "running" | "ready" | "failed" | "cancelled" | "superseded";
-  context: { part?: { project_id: string; revision: number; selections: RecordedSelection[] };
-    assembly?: { id: string; revision: number; selections: RecordedSelection[] }; references?: DocumentPin[];
+  context: { part?: { project_id: string; revision: number; selections: RecordedSelection[]; picks?:ReferencePick[] };
+    assembly?: { id: string; revision: number; selections: RecordedSelection[]; picks?:ReferencePick[] }; references?: DocumentPin[];
     edit_target?: Pick<DesignDestination, "kind" | "id">; save_when_valid?: boolean };
   result?: Result;
 };
@@ -229,6 +230,8 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const [picks, setPicks] = useState<Selection[]>([]);
   const [pins, setPins] = useState<DocumentPin[]>([]);
   const [editTarget, setEditTarget] = useState("");
+  const [repair, setRepair] = useState<{source:RepairSource; report:RepairReport; index:number|null}|null>(null);
+  const [staleDraft, setStaleDraft] = useState<DraftPin|null>(null);
   const [dimensions, setDimensions] = useState<DimensionPick[]>([]);
   const [sheetPage, setSheetPage] = useState(1);
   const [pickMode, setPickMode] = useState<Selection["kind"] | null>(null);
@@ -239,6 +242,14 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const uploadCommand = useRef<{ signature: string; threadId: string; attachmentId: string } | null>(null);
   const submission = useRef<{ signature: string; threadId: string; turnId: string } | null>(null);
   const viewGeneration = useRef(0);
+  const pickSequence = useRef(0);
+  const pickQueue = useRef(Promise.resolve());
+  const [pendingPicks,setPendingPicks] = useState(0);
+  function discardPendingPicks(){
+    ++pickSequence.current;
+    pickQueue.current = Promise.resolve();
+    setPendingPicks(0);
+  }
   const activeId = useRef(id);
   const update = useRef(0);
   const list = useRef<HTMLOListElement>(null);
@@ -308,8 +319,11 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     activeId.current = threadId;
     if (threadId) sessionStorage.setItem(activeThread, threadId);
     else sessionStorage.removeItem(activeThread);
+    discardPendingPicks();
     setId(threadId);
     setThread(null);
+    setRepair(null);
+    setStaleDraft(null);
     setView(null);
     setChosenFocus(undefined);
     appliedAssembly.current = undefined;
@@ -331,6 +345,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const showSaved = useCallback(async (source: string, destination?: DesignDestination, reference?: ReferenceView, workbenchNumber?: number) => {
     const ticket = ++viewGeneration.current;
     setViewBusy(true);
+    discardPendingPicks();
     setPickMode(null);
     setPicks([]);
     setDimensions(reference?.dimensions ?? []);
@@ -405,6 +420,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const showCandidate = useCallback(async (threadId: string, turnId: string, candidate: Candidate, historical = false) => {
     const ticket = ++viewGeneration.current;
     setViewBusy(true);
+    discardPendingPicks();
     setPickMode(null);
     setPicks([]);
     setDimensions([]);
@@ -478,6 +494,37 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     });
   }
 
+  function pickGeometry(kind:"face"|"edge"|"vertex", hit:FacePick) {
+    if (!projectId || !view?.savedNumber || !view.destination || view.proposal || view.inspectionPreview) return;
+    if(picks.length+pendingPicks>=12){setError("每份文档最多选择 12 个元素，请先移除一项。");return;}
+    const destination=view.destination;
+    const revision=view.savedNumber;
+    const request=kind==="face" ? {kind,source:hit.source,point:hit.point,normal:hit.normal}
+      : {kind,source:hit.source,point:hit.point,tolerance:hit.tolerance};
+    const draft={...destination,revision,picks:[request]};
+    const ticket=pickSequence.current, generation=viewGeneration.current;
+    setError("");
+    setPendingPicks(count=>count+1);
+    // Commit hits in click order, including when one of the earlier hits is rejected.
+    pickQueue.current=pickQueue.current.then(async()=>{
+      if(ticket!==pickSequence.current || generation!==viewGeneration.current) return;
+      try{
+        const [pin]=await api.json<DocumentPin[]>(endpoint+"/references/preview",
+          {project_id:projectId,references:[requestPin(draft)]});
+        if(ticket!==pickSequence.current || generation!==viewGeneration.current) return;
+        const selected=pin.selections[0];
+        const exact = destination.kind==="part" ? selected.point_on_edge??selected.coordinates??selected.point_mm : undefined;
+        setPicks(existing=>[...existing,{kind,...hit,point:exact??hit.point}].slice(0,12));
+      }catch(failure){
+        if(ticket!==pickSequence.current || generation!==viewGeneration.current) return;
+        if(failure instanceof StaleRevisionError) setStaleDraft({...draft,picks:[...geometryPicks(),request].slice(0,12)});
+        setError(message(failure));
+      }finally{
+        if(ticket===pickSequence.current) setPendingPicks(count=>Math.max(0,count-1));
+      }
+    });
+  }
+
   function geometryPicks() {
     return picks.map(item => !("point" in item) ? item : item.kind === "face"
         ? { kind: item.kind, source: item.source, point: item.point, normal: item.normal }
@@ -485,13 +532,15 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   }
 
   function currentPin(): DraftPin | undefined {
-    if (!view?.destination || !view.savedNumber || view.inspectionPreview || view.proposal || viewBusy) return;
+    if (!view?.destination || !view.savedNumber || view.inspectionPreview || view.proposal || viewBusy || pendingPicks) return;
     const picks = view.destination.kind === "drawing" ? dimensions : geometryPicks();
     if (picks.length) return { ...view.destination, revision: view.savedNumber, picks };
   }
 
   function resolvePin(pin: DraftPin) {
     if (!projectId) return;
+    const previous=pins.find(item=>pinKey(item)===pinKey(pin));
+    if(previous && previous.revision!==pin.revision){beginRepair(previous);return;}
     void run(async () => {
       const next = mergePin(pins, pin);
       if (next.length > 12 || next.some(item => item.picks.length > 12)) {
@@ -507,9 +556,64 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     });
   }
 
+  function beginRepair(source:RepairSource) {
+    if (!projectId) return;
+    void run(async () => {
+      let report:RepairReport;
+      if (source.picks) {
+        report = await api.json<RepairReport>(endpoint+"/references/repair",
+          {project_id:projectId, reference:requestPin({...source,picks:source.picks})});
+      } else {
+        const head = await api.json<Project>(documentPath(projectId,source));
+        report = {...source,name:head.name,revision:head.current_revision,from_revision:source.revision,
+          items:(source.selections??[]).map(({kind})=>({kind,reason:"此条历史消息未记录原始拾取，请在当前修订重选。"}))};
+      }
+      setRepair({source,report,index:null});
+      setChosenFocus({destination:report,turnId:latestTurn?.id,revision:report.revision});
+      await showSaved(projectId,report,undefined,report.revision);
+    });
+  }
+
+  const repairViewReady = !!repair && !viewBusy && !view?.inspectionPreview && !view?.proposal &&
+    view?.destination?.id===repair.report.id && view?.savedNumber===repair.report.revision;
+  const repairPick = currentPin()?.picks;
+  const replacement = repairViewReady && repair && repair.index!==null && repairPick?.length===1 &&
+    repairPick[0].kind===repair.report.items[repair.index].kind ? repairPick[0] : undefined;
+
+  function repick(index:number) {
+    if (!repair || !repairViewReady) return;
+    discardPendingPicks(); setPicks([]); setDimensions([]);
+    const kind=repair.report.items[index].kind;
+    setPickMode(kind==="dimension"?null:kind);
+    setRepair({...repair,index});
+  }
+
+  function acceptReplacement() {
+    if (!repair || repair.index===null || !replacement || !projectId) return;
+    void run(async()=>{
+      const [pin]=await api.json<DocumentPin[]>(endpoint+"/references/preview",
+        {project_id:projectId,references:[requestPin({...repair.report,picks:[replacement]})]});
+      const items=repair.report.items.map((row,i)=>i===repair.index?{kind:row.kind,pick:pin.picks[0],replaced:true}:row);
+      setRepair({...repair,report:{...repair.report,items},index:null});
+      setPicks([]); setDimensions([]); setPickMode(null);
+    });
+  }
+
+  function useRepaired() {
+    if (!repair || !projectId || !repairViewReady || repair.index!==null || repair.report.items.some(row=>!row.pick)) return;
+    void run(async()=>{
+      const picks=repair.report.items.map(row=>row.pick!);
+      if (pins.length>=12 && !pins.some(pin=>pinKey(pin)===pinKey(repair.report))) throw new Error("每轮最多引用 12 份文档。");
+      const [pin]=await api.json<DocumentPin[]>(endpoint+"/references/preview",
+        {project_id:projectId,references:[requestPin({...repair.report,picks})]});
+      setPins(list=>list.some(p=>pinKey(p)===pinKey(pin))?list.map(p=>pinKey(p)===pinKey(pin)?pin:p):[...list,pin]);
+      setRepair(null); setStaleDraft(null); setPicks([]); setPickMode(null); setDimensions([]);
+    });
+  }
+
   function send(event: FormEvent) {
     event.preventDefault();
-    if (!prompt.trim() || busy || needsSavedView || switchingDocument || (id && !current)) return;
+    if (!prompt.trim() || busy || pendingPicks || repair || needsSavedView || switchingDocument || (id && !current)) return;
     const content = prompt.trim();
     const selections = geometryPicks();
     const part = projectId && view?.revision && !view.inspectionPreview ? { project_id: view.destination?.id ?? projectId,
@@ -517,6 +621,8 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     const assembly = view?.destination?.kind === "assembly" && view.savedNumber && !view.inspectionPreview
       ? { id: view.destination.id, revision: view.savedNumber, selections } : undefined;
     const draft = currentPin();
+    const pinned = draft && pins.find(item=>pinKey(item)===pinKey(draft));
+    if(pinned && draft && pinned.revision!==draft.revision){beginRepair(pinned);return;}
     const contextual = pins.length > 0 || draft?.kind === "drawing";
     const references = contextual ? (draft ? mergePin(pins, draft) : pins).map(requestPin) : undefined;
     const selectedTarget = pins.find(pin => pinKey(pin) === editTarget);
@@ -530,8 +636,14 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     void run(async () => {
       const target = command.threadId;
       await ensureThread(target);
-      await api.json<Turn>(endpoint + "/" + target + "/turns", { id: command.turnId, prompt: content, ...context,
-        save_when_valid: saveWhenValid || undefined });
+      try {
+        await api.json<Turn>(endpoint + "/" + target + "/turns", { id: command.turnId, prompt: content, ...context,
+          save_when_valid: saveWhenValid || undefined });
+      } catch (failure) {
+        if (failure instanceof StaleRevisionError && draft && !pins.some(p=>pinKey(p)===pinKey(draft))) setStaleDraft(draft);
+        throw failure;
+      }
+      setStaleDraft(null);
       submission.current = null;
       if (contextual) { setPins([]); setEditTarget(""); setPicks([]); setDimensions([]); }
       setPrompt("");
@@ -651,7 +763,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     item.source === latestPick.source && item.vertices.every((v,i) => v === latestPick.vertices[i])) : -1;
   const allowedPicks = view?.componentNames ? ["component", "face", "edge", "vertex"] as const
     : ["feature", "face", "edge", "vertex"] as const;
-  const clearPicks = () => { setPicks([]); setPickMode(null); };
+  const clearPicks = () => { discardPendingPicks(); setPicks([]); setPickMode(null); };
   const displayedSheet = sheetPage === 1 ? view?.sheet : view?.sheet?.additional_pages?.[sheetPage - 2];
   const canSelectDimension = !!view?.sheet && !!view.savedNumber && !view.inspectionPreview && !viewBusy;
   const actionReady = latestTurn?.state === "ready" && !latestTurn.result?.commit;
@@ -680,6 +792,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
                 <PinSummary pin={pin} />
                 {turn.context.edit_target && pinKey(turn.context.edit_target) === pinKey(pin) && <strong>本轮编辑目标</strong>}
                 <button type="button" disabled={viewBusy} onClick={() => revisitPin(pin)}>回看 {pin.name}</button>
+                <button type="button" disabled={busy} onClick={() => beginRepair(pin)}>核对新版引用 {pin.name}</button>
                 <button type="button" disabled={busy} onClick={() => resolvePin(pin)}>再次引用 {pin.name}</button>
               </div>)}
             </div>}
@@ -690,7 +803,9 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
                 {selectionLabels[item.kind]} {item.names?.join(" / ") ?? item.name ?? item.reference?.source ?? item.source} {item.vertices?.join("–") ?? item.reference?.side}
                 {item.surface && " · " + surfaceTypeName(item.surface.type)}
               </span>)}
-              {!!context.selections.length && <button type="button" disabled={viewBusy} onClick={() => showReference(turn)}>回看本轮选区</button>}
+              {!!context.selections.length && <><button type="button" disabled={viewBusy} onClick={() => showReference(turn)}>回看本轮选区</button>
+                <button type="button" disabled={busy} onClick={()=>beginRepair({...context,name:"",
+                  kind:turn.context.part?"part":"assembly",id:turn.context.part?.project_id??turn.context.assembly!.id})}>核对本轮选区的新版</button></>}
             </div>}
             <div className="conversation-response">
               {result?.message ? <p>{result.message}</p> : <p role="status">{states[turn.state]}</p>}
@@ -783,8 +898,12 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
       </ol>
       <form className="conversation-composer" onSubmit={send}>
         {error && <p role="alert" className="error">{error}</p>}
+        {staleDraft && !repair && <button type="button" disabled={busy} onClick={()=>beginRepair(staleDraft)}>核对刚才的选区</button>}
+        {repair && <ReferenceRepair report={repair.report} active={repair.index} busy={busy || viewBusy} ready={repairViewReady}
+          canPick={!!replacement} select={repick} replace={acceptReplacement} apply={useRepaired} recheck={()=>beginRepair(repair.source)}
+          cancel={()=>{setRepair(null);setPicks([]);setDimensions([]);setPickMode(null);}}/>}
         {projectId && <ReferenceComposer api={api} projectId={projectId} destination={view?.destination}
-          refreshKey={latestTurn?.id + "/" + latestTurn?.state} pins={pins} busy={busy || viewBusy}
+          refreshKey={latestTurn?.id + "/" + latestTurn?.state} pins={pins} repair={beginRepair} busy={busy || viewBusy || !!repair}
           canPin={!!currentPin()} editTarget={editTarget} target={setEditTarget} report={setError}
           choose={destination => { setChosenFocus({ destination, turnId: latestTurn?.id });
             if (view?.inspectionPreview || view?.proposal) void showSaved(projectId, destination); }}
@@ -795,6 +914,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
             onClick={() => setChosenFocus({ destination: { kind: "part", id: item.part_id, name: item.name },
               turnId: latestTurn?.id })}>查看 {item.name}</button>)}
         </div>}
+        {pendingPicks>0 && <span role="status">正在核对所选几何（{pendingPicks}）</span>}
         {!!picks.length && <div className="conversation-chips" aria-label="本轮参考几何">
           {picks.map((item, index) => <button type="button" key={index}
             title={"point" in item ? item.point.map(v=>formatNumber.format(v)).join(" / ")+" mm" : undefined} onClick={() => setPicks(existing => existing.filter((_, i) => i !== index))}>
@@ -819,7 +939,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
           <button type="button" disabled={busy || (!!id && !current)} onClick={() => attachmentInput.current?.click()}>添加几何文件</button>
           <label className="save-intent"><input type="checkbox" checked={saveWhenValid} disabled={busy}
             onChange={event => setSaveWhenValid(event.target.checked)} />校验通过后直接保存</label>
-          <button className="primary" disabled={busy || needsSavedView || switchingDocument || !prompt.trim() || (!!id && !current)}>发送</button>
+          <button className="primary" disabled={busy || !!pendingPicks || !!repair || needsSavedView || switchingDocument || !prompt.trim() || (!!id && !current)}>发送</button>
         </div>
       </form>
     </div>
@@ -859,7 +979,9 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         {displayedSheet && <SheetPreview sheet={displayedSheet} onDimension={canSelectDimension ? toggleDimension : undefined}
           selectedDimensions={dimensions.filter(item => item.page === sheetPage).map(item => item.annotation)} />}
       </div>
-      : <Viewport mesh={view?.bytes ?? null} marks={view?.inspectionPreview ? view.referenceMarks : referenceMarks} twoSided guideLines={showingControls ? controlGuides.map(item=>item.line) : guides} label="设计三维视口"
+      : <Viewport mesh={view?.bytes ?? null} marks={view?.inspectionPreview ? view.referenceMarks : repairViewReady && repair && repair.index===null ?
+        repair.report.items.flatMap((row,index)=>row.pick && "point" in row.pick && row.pick.point ?
+          [{id:String(index+1),position:row.pick.point,text:selectionLabels[row.kind as Selection["kind"]]+" "+(index+1)}]:[]) : referenceMarks} twoSided guideLines={showingControls ? controlGuides.map(item=>item.line) : guides} label="设计三维视口"
         highlightedGuide={showingControls ? highlightedControl : undefined} pickGuide={showingControls ? i => {
           const {source,vertices} = controlGuides[i];
           setPicks(existing => existing.some(pick => pick.kind === "cage_edge" && pick.source === source &&
@@ -877,8 +999,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         } } : undefined}
         pickLines={pickMode === "edge" || pickMode === "vertex"}
         pick={pickMode && pickMode !== "feature" && pickMode !== "component" && pickMode !== "cage_edge" ? hit => {
-          const kind = pickMode;
-          setPicks(existing => [...existing, { kind, ...hit }].slice(0, 12));
+          pickGeometry(pickMode,hit);
         } : undefined}
         pickHint={pickMode ? "在视图中点击要加入本轮对话的" + selectionLabels[pickMode] + "。" : undefined} />)}
       {!!view?.bytes && <p className="conversation-view-hint">拖动旋转 · 滚轮缩放 · 右键平移{pickMode ? " · 拾取时按住中键旋转" : ""}</p>}

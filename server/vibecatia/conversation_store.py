@@ -1,6 +1,7 @@
 """Store private design conversations and their leased planning turns."""
 
 from contextlib import contextmanager
+from json import dumps, loads
 from uuid import uuid4, uuid5
 
 from psycopg.types.json import Jsonb
@@ -134,7 +135,11 @@ class ConversationStore:
                 f"SELECT {TURN_FIELDS} FROM design_turns WHERE id = %s AND thread_id = %s", (turn_id, identifier),
             ).fetchone()
             if prior is not None:
-                if prior["prompt"] != prompt or prior["context"] != context:
+                replay = loads(dumps(context))
+                for key in ("part", "assembly"):
+                    if key in prior["context"] and "picks" not in prior["context"][key] and key in replay:
+                        replay[key].pop("picks", None)
+                if prior["prompt"] != prompt or prior["context"] != replay:
                     raise CommandConflict("消息编号已用于另一条要求。")
                 return prior
             connection.execute("""

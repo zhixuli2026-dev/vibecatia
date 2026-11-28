@@ -102,3 +102,101 @@ def test_referenced_candidates_guard_the_other_part_and_replay_committed_command
     assert retry["result"]["commit"]["revision"] == 2
     post(path + "/turns", {**request, "prompt": "另一项要求"}, 409)
     assert len(client.get(path, headers=auth).json()["turns"]) == 2
+
+
+def test_reference_repair_tracks_moving_occurrence_and_drawing_anchor_and_preserves_old_turn(client):
+    auth = {"Authorization": "Bearer " + "a" * 40}
+
+    def post(path, value, status=200):
+        response = client.post(path, headers=auth, json=value)
+        assert response.status_code == status, response.text
+        return response.json()
+
+    def save(path, base, doc):
+        post(path + "/revisions", {"base_revision": base, "command_id": str(uuid4()), "document": doc}, 201)
+
+    host = post("/api/projects", {"name": "检具"}, 201)["id"]
+    root = "/api/projects/" + host
+
+    def plate_at(h):
+        return {
+            "features": [
+                {
+                    "kind": "sketch",
+                    "id": "outline",
+                    "profiles": [{"kind": "rectangle", "width": 40, "height": 24}],
+                },
+                {"kind": "extrude", "id": "solid", "sketch": "outline", "distance": h},
+            ],
+            "outputs": ["solid"],
+        }
+
+    save(root, 0, plate_at(8))
+    assembly = post(root + "/assemblies", {"name": "检具总装"}, 201)["id"]
+    assy_path = root + "/assemblies/" + assembly
+    drawing = post(root + "/drawings", {"name": "检具投影"}, 201)["id"]
+    drw_path = root + "/drawings/" + drawing
+
+    def part(revision, identifier=host):
+        return {"kind": "part", "project_id": identifier, "revision": revision}
+
+    inst = {"id": "plate", "name": "测量板", "fixed": True, "source": part(1)}
+    save(assy_path, 0, {"instances": [inst]})
+    dimension = {"id": "extent", "kind": "dimension", "view": "front", "measure": "height"}
+    sheet = {
+        "title": "检具",
+        "views": [{"id": "front", "kind": "front"}],
+        "annotations": [dimension],
+        "source": part(1),
+    }
+    save(drw_path, 0, sheet)
+    legacy = {
+        "project_id": host,
+        "revision": 1,
+        "selections": [{"kind": "face", "source": "solid", "point": [3, 4, 8], "normal": [0, 0, 1]}],
+    }
+    thread = post("/api/design/threads", {"id": str(uuid4()), "project_id": host}, 201)["id"]
+    path = "/api/design/threads/" + thread + "/turns"
+    sent = {"id": str(uuid4()), "prompt": "检查这个面", "part": legacy}
+    first = post(path, sent, 202)
+    save(root, 1, plate_at(14))
+    assert post(path, sent, 202)["id"] == first["id"]
+    assert post(path, {**sent, "id": str(uuid4())}, 409)["detail"]["current_revision"] == 2
+    save(
+        assy_path,
+        1,
+        {"instances": [{**inst, "source": part(2), "translation": [10, 2, 3], "rotation": [90, 0, 0]}]},
+    )
+    save(drw_path, 1, {**sheet, "source": part(2), "annotations": [{**dimension, "offset": 20}]})
+
+    def repair(ref):
+        return post("/api/design/threads/references/repair", {"project_id": host, "reference": ref})
+
+    face = {"kind": "face", "source": "plate", "point": [3, 4, 8], "normal": [0, 0, 1]}
+    component = {"kind": "component", "source": "plate", "path": ["plate"]}
+    ref = {"kind": "assembly", "id": assembly, "revision": 1, "selections": [face, component]}
+    result = repair(ref)
+    assert (result["from_revision"], result["revision"]) == (1, 2)
+    geometry, instance = [r["pick"] for r in result["items"]]
+    assert geometry["point"] == pytest.approx([13, -12, 7])
+    assert geometry["normal"] == pytest.approx([0, -1, 0])
+    assert instance == component
+    dim = {"kind": "dimension", "annotation": "extent", "page": 1}
+    drawing_ref = {"kind": "drawing", "id": drawing, "revision": 1, "selections": [dim]}
+    assert repair(drawing_ref)["items"][0]["pick"] == dim
+    save(drw_path, 2, {**sheet, "annotations": [{**dimension, "measure": "width"}]})
+    assert "reason" in repair(drawing_ref)["items"][0]
+    other = post(root + "/parts", {"id": str(uuid4()), "name": "替换板"}, 201)["id"]
+    save("/api/projects/" + other, 0, plate_at(14))
+    save(assy_path, 2, {"instances": [{**inst, "source": part(1, other)}]})
+    assert all("reason" in item for item in repair(ref)["items"])
+    foreign = post("/api/projects", {"name": "独立工程"}, 201)["id"]
+    post(
+        "/api/design/threads/references/repair",
+        {"project_id": foreign, "reference": {**legacy, "kind": "part"}},
+        422,
+    )
+    history = client.get("/api/design/threads/" + thread, headers=auth).json()
+    assert (
+        len(history["turns"]) == 1 and history["turns"][0]["context"]["part"]["picks"] == legacy["selections"]
+    )
