@@ -111,6 +111,13 @@ class Instance(Record):
     rotation: Vector = (0, 0, 0)
     fixed: bool = Field(default=False, exclude_if=lambda value: not value)
     color: Color | None = Field(default=None, exclude_if=lambda value: value is None)
+    mate_drives: Annotated[dict[Identifier, FiniteFloat], Field(max_length=96)] = Field(default_factory=dict, exclude_if=lambda values: not values)
+
+    @model_validator(mode="after")
+    def drive_subassembly(self):
+        if self.mate_drives and not isinstance(self.source, AssemblySource):
+            raise ValueError("实例级配合驱动需要子装配来源。")
+        return self
 
 
 class ComponentFace(Record):

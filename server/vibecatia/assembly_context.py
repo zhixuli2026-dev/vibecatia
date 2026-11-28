@@ -46,7 +46,7 @@ def catalogue(document, definitions, path=(), names=()):
     return rows
 
 
-def occurrences(identifier, revision, read):
+def occurrences(identifier, revision, read, driven_placements=None):
     """Flatten pinned part occurrences with solved, composed transforms."""
     output = {}
 
@@ -54,6 +54,8 @@ def occurrences(identifier, revision, read):
         if assembly_id in ancestors or len(path) >= 8 or len(output) >= 256:
             raise ValueError("无法解析装配上下文的层级或实例数量。")
         document, positions = read(assembly_id, number)
+        if driven_placements:
+            positions = driven_placements.get("/".join(path), positions)
         for item in document.instances:
             if len(output) >= 256:
                 raise ValueError("装配上下文的零件实例数量超过 256。")

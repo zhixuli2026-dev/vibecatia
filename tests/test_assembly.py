@@ -10,7 +10,7 @@ from pygltflib import GLTF2
 from test_api import client  # noqa: F401
 from test_part_operations import box
 from vibecatia.assembly import evaluate
-from vibecatia.assembly_model import Assembly, DragTarget, Explosion, InterferencePair, PartSource
+from vibecatia.assembly_model import Assembly, AssemblySource, DragTarget, Explosion, InterferencePair, PartSource
 from vibecatia.model import Document
 
 
@@ -37,6 +37,47 @@ def test_exact_component_pair_status_and_bom():
     assert summary["size"] == pytest.approx((43, 10, 6))
     assert summary["instance_count"] == 2
     assert summary["bom"] == [{"project_id": str(source.project_id), "revision": 1, "name": "Test part", "quantity": 2}]
+
+
+def test_flexible_clamp_occurrences_hold_independent_working_positions_in_step(tmp_path):
+    from vibecatia.step_assembly import convert
+    from vibecatia.drawing import evaluate as draw
+    from vibecatia.drawing_model import Drawing
+
+    body = PartSource(kind="part", project_id=uuid4(), revision=1)
+    clamp = AssemblySource(kind="assembly", assembly_id=uuid4(), revision=1)
+    fixture = AssemblySource(kind="assembly", assembly_id=uuid4(), revision=1)
+    gap = {"id": "opening", "kind": "plane", "first": {"instance": "fixed", "side": "+X"},
+           "second": {"instance": "slide", "side": "-X"}, "gap": 2}
+    source = Assembly(instances=[{**item("fixed", body), "fixed": True}, item("slide", body, 22)], mates=[gap])
+    refs = {body: ("Jaw", Document.model_validate(part_model())), clamp: ("Clamp", source)}
+    for travel in (10, 15):
+        top = Assembly(instances=[{**item("left", clamp), "fixed": True, "mate_drives": {"opening": travel}},
+                                  {**item("right", clamp, 100), "fixed": True, "mate_drives": {"opening": 30}}])
+        path = tmp_path / "work-positions.step"
+        result = evaluate(top, refs, {}, path, "step")
+        assert "error" not in result, result
+        measurements = result["measurements"]
+        assert measurements["subassembly_bom"] == [{"assembly_id": str(clamp.assembly_id), "revision": 1, "name": "Clamp", "quantity": 2}]
+        assert measurements["bom"][0]["quantity"] == 4
+        assert measurements["driven_placements"]["left"]["slide"]["translation"][0] == pytest.approx(20 + travel)
+        assert measurements["driven_placements"]["right"]["slide"]["translation"][0] == pytest.approx(50)
+        package, identifier = convert(path, path.name, tmp_path)
+        left, right = package.assemblies[identifier].revisions[1].instances
+        assert left.source != right.source
+        lparts, rparts = [package.assemblies[i.source.assembly_id].revisions[1].instances for i in (left, right)]
+        assert lparts[1].source == rparts[1].source
+        assert lparts[1].translation[0] == pytest.approx(20 + travel)
+        assert rparts[1].translation[0] == pytest.approx(50)
+        wrapper = Assembly(instances=[{**item("wrapper", fixture), "fixed": True}])
+        sheet = Drawing(title="Fixture", source=fixture, include_bom=True, views=[{"id": "top", "kind": "top"}])
+        drawn = draw(sheet, wrapper, {**refs, fixture: ("Fixture", top)}, {})
+        assert "error" not in drawn, drawn
+        positions = drawn["measurements"]["views"][0]["occurrences"]
+        assert len(positions) == 4
+        assert source.mates[0].gap == 2
+    invalid = top.model_copy(update={"instances": [top.instances[0].model_copy(update={"mate_drives": {"stale": 10}})]})
+    assert "stale" in evaluate(invalid, refs, {})["error"]["message"]
 
 
 def test_gltf_tracks_distinct_occurrences_with_the_same_display_name(tmp_path):

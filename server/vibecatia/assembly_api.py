@@ -67,6 +67,22 @@ def published_geometry(repository, owner, instances):
     return available
 
 
+def available_drives(store, owner, project_id, instances):
+    sources = {}
+    drives = {}
+    for item in instances:
+        source = item.source
+        if not isinstance(source, spec.AssemblySource):
+            continue
+        if source not in sources:
+            row = store.revision(owner, project_id, source.assembly_id, source.revision)
+            sources[source] = {mate["id"]: {"kind": mate["kind"], "value": mate.get("gap", 0) if mate["kind"] == "plane" else mate["angle"]}
+                               for mate in row["document"].get("mates", []) if mate["kind"] in {"plane", "angle"}}
+        if sources[source]:
+            drives[item.id] = sources[source]
+    return drives
+
+
 def load_source_models(repository, owner, project_id, assembly_id, document: spec.Assembly):
     definitions = {}
     requirements = defaultdict(set)
@@ -141,6 +157,7 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
 
     def context(owner, project_id, assembly_id, revision):
         cache = {}
+        root_drives = {}
 
         def read(identifier, number):
             key = identifier, number
@@ -150,11 +167,13 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
                 positions = row["measurements"].get("placements")
                 if positions is None:
                     positions = calculate(owner, project_id, identifier, document)["measurements"]["placements"]
+                if key == (assembly_id, revision):
+                    root_drives.update(row["measurements"].get("driven_placements", {}))
                 cache[key] = document, positions
             return cache[key]
 
         try:
-            return assembly_context.occurrences(assembly_id, revision, read)
+            return assembly_context.occurrences(assembly_id, revision, read, root_drives)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 
@@ -244,8 +263,9 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
     @api.get("/{assembly_id}/revisions/{revision}/occurrences")
     def occurrences(project_id: UUID, assembly_id: UUID, revision: Revision, owner: str = Depends(authenticate)):
         output = context(owner, project_id, assembly_id, revision)
-        return [{"path": path, "names": names, "project_id": source.project_id, "revision": source.revision}
-                for path, (names, source, _) in output.items()]
+        return [{"path": path, "names": names, "project_id": source.project_id, "revision": source.revision,
+                 "translation": pose.translation.tolist(), "rotation": pose.rotation.as_euler("xyz", degrees=True, suppress_warnings=True).tolist()}
+                for path, (names, source, pose) in output.items()]
 
     @api.post("/{assembly_id}/revisions/{revision}/occurrence/mesh")
     def occurrence_mesh(project_id: UUID, assembly_id: UUID, revision: Revision, request: inspection_model.Occurrence,
@@ -417,6 +437,7 @@ def router(repository, authenticate, workers, artifact_store, model_service, pla
         planning = {"request": request.prompt, "selected_instance": request.selected_instance,
                     "base_revision": request.base_revision, "draft": draft.model_dump(mode="json"),
                     "published_geometry": published_geometry(repository(), owner, draft.instances),
+                    "drivable_mates": available_drives(store(), owner, project_id, draft.instances),
                     "catalog": source_catalogue(repository(), owner, project_id, exclude=assembly_id)}
         if conversation is not None:
             planning["conversation"] = conversation

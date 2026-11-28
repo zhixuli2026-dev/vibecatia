@@ -6,7 +6,7 @@ from pathlib import Path
 
 import build123d as bd
 
-from . import assembly_context, drawing_annotations, drawing_model as spec, sheet_cutouts
+from . import assembly_context, drawing_annotations, drawing_model as spec, flexible_assembly, sheet_cutouts
 from .assembly import build as assemble
 from .drawing_annotations import line as _line, text as _text
 from .geometry import GeometryError
@@ -432,6 +432,7 @@ def _solved_occurrences(source, definitions, placements):
 
 def evaluate(drawing: spec.Drawing, root, definitions, assets, output=None, format=None):
     try:
+        root, definitions, _, _ = flexible_assembly.materialize(root, definitions)
         layouts = [drawing, *drawing.additional_pages]
         has_flat = any(view.kind == "flat_pattern" for page in layouts for view in page.views)
         has_bom = any(page.include_bom for page in layouts)

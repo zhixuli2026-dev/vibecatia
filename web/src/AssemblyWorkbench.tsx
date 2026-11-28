@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { Api } from "./api";
 import { AssemblyMates } from "./AssemblyMates";
+import { AssemblyMateDrives } from "./AssemblyMateDrives";
 import { AssemblyAgent } from "./AssemblyAgent";
 import { AssemblyOccurrences } from "./AssemblyOccurrences";
 import { AssemblyManufacturingMarks, manufacturingMarkLabel } from "./AssemblyManufacturingMarks";
@@ -37,13 +38,15 @@ export type AssemblySourceReference = { kind: "part"; project_id: string; revisi
   | { kind: "assembly"; assembly_id: string; revision: number };
 type Source = AssemblySourceReference;
 type Color = [number, number, number, number];
-type Instance = { id: string; name: string; source: Source; translation: Point3; rotation: Point3; fixed?: boolean; color?: Color };
+type Instance = { id: string; name: string; source: Source; translation: Point3; rotation: Point3; fixed?: boolean; color?: Color;
+  mate_drives?: Record<string, number> };
 export type AssemblyDocument = { instances: Instance[]; mates?: Mate[]; mechanisms?: MechanismDefinition[];
   tolerance_stacks?: ToleranceStack[]; routes?: RouteDefinition[]; harness_circuits?: Circuit[]; manufacturing_marks?: AssemblyMark[];
   schematics?: Schematic[]; annotation_views?: AnnotationView[] };
 type Document = AssemblyDocument;
 export type AssemblyMeasurements = Omit<Measurements, "manufacturing_marks"> & { instance_count: number;
   constraints?: MateDiagnostics; placements?: Record<string, { translation: Point3; rotation: Point3 }>;
+  subassembly_bom?: { assembly_id: string; revision: number; name: string; quantity: number }[];
   tolerance_stacks?: Record<string, StackReport>;
   routes?: Record<string, RouteReport>;
   harness_circuits?: Record<string, CircuitReport>;
@@ -504,6 +507,12 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
                   source: { ...instance.source, revision: activeSource.latest } })}>采用新来源修订</button>}
               </div>}
               <label>组件名称<input value={instance.name} disabled={busy || !editable} onChange={event => edit({ ...instance, name: event.target.value })} /></label>
+              {instance.source.kind === "assembly" && <AssemblyMateDrives key={instance.id} api={api}
+                sourcePath={root + "/" + instance.source.assembly_id + "/revisions/" + instance.source.revision}
+                values={instance.mate_drives ?? {}} disabled={busy || !editable} change={values => edit({ ...instance,
+                  mate_drives: Object.keys(values).length ? values : undefined })} />}
+              {instance.source.kind === "part" && instance.mate_drives && <button disabled={busy || !editable}
+                onClick={() => edit({ ...instance, mate_drives: undefined })}>移除旧子装配驱动</button>}
               <label className="feature-check"><input type="checkbox" checked={!!instance.color} disabled={busy || !editable} onChange={event =>
                 edit({ ...instance, color: event.target.checked ? [0.3, 0.55, 0.7, 1] : undefined })} />自定义组件颜色</label>
               {instance.color && <label>组件颜色<input type="color" disabled={busy || !editable}
@@ -613,6 +622,8 @@ export function AssemblyWorkbench({ token, projectId, initialAssembly, editable 
                 onOpened?.({ ...active, current_revision: result.revision });
               })} clear={clearPreview} />}
             {measurements && <section className="measurements" aria-label="装配测量与明细">
+              {measurements.subassembly_bom?.map(row => <p key={row.assembly_id + "/" + row.revision}>
+                子装配 · {row.name} · 修订 {row.revision} · 数量 {row.quantity}</p>)}
               <h2>{previewed ? "装配预览测量" : "装配修订测量"}</h2>
               <dl><div><dt>外形</dt><dd>{measurements.size.map(value => number.format(value)).join(" × ")} mm</dd></div>
                 <div><dt>组件数</dt><dd>{measurements.instance_count}</dd></div></dl>

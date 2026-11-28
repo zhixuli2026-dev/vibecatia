@@ -134,6 +134,71 @@ test("E69B selects the solid edge and varies its radius at a middle station", as
   expect(changed.measurements.volume).toBeLessThan(32 * 26 * 24);
 });
 
+test("E71 drives two occurrences of one saved clamp and restores their distinct working positions", async ({ page, request }) => {
+  const { project, root } = await seed(request, "E71 双工位", plate(20, 10, 6));
+  const jaw = { kind: "part", project_id: project.id, revision: 1 };
+  const clamp = await data(request, root + "/assemblies", { name: "双爪夹具" });
+  const gap = { kind: "plane", id: "opening", first: { instance: "base", side: "+X" },
+    second: { instance: "slide", side: "-X" }, gap: 2 };
+  await data(request, root + "/assemblies/" + clamp.id + "/revisions", { base_revision: 0, command_id: randomUUID(),
+    document: { instances: [{ id: "base", name: "定爪", source: jaw, fixed: true },
+      { id: "slide", name: "动爪", source: jaw, translation: [22, 0, 0] }], mates: [gap] } });
+  await open(page, project.id, "装配");
+  await label(page, "新装配名称").fill("两工位钻模");
+  await button(page, "新建装配").click();
+  await expect(page.getByRole("heading", { name: "两工位钻模" })).toBeVisible();
+  const top = await label(page, "打开装配").inputValue();
+  const path = root + "/assemblies/" + top;
+  await label(page, "组件来源").selectOption("assembly:" + clamp.id);
+  for (const [name, travel, shift] of [["左工位", 10, 0], ["右工位", 30, 100]] as const) {
+    await button(page, "插入组件").click();
+    await label(page, "组件名称").fill(name);
+    if (shift) await label(page, "位移 X mm").fill(String(shift));
+    await label(page, "固定组件").check();
+    await page.getByText("实例工作位", { exact: true }).click();
+    await label(page, "驱动 opening").check();
+    await label(page, "opening 间隙 mm").fill(String(travel));
+  }
+  const saved = async (n: number) => {
+    await button(page, "保存装配修订").click();
+    await expect(page.getByText("已保存 · 装配修订 " + n, { exact: true })).toBeVisible();
+  };
+  await saved(1);
+  const check = async (path: string, rev: number, left: number) => {
+    const row = await data(request, path + "/revisions/" + rev);
+    const [a, b] = row.document.instances;
+    expect(a.source).toEqual(b.source);
+    expect(row.measurements.subassembly_bom).toMatchObject([{ quantity: 2, name: "双爪夹具" }]);
+    const leaves: { path: string[]; translation: number[] }[] = await data(request, path + "/revisions/" + rev + "/occurrences");
+    const location = (id: string, member: string) => leaves.find(x => x.path.join("/") === id + "/" + member)!.translation[0];
+    expect(location(a.id, "slide") - location(a.id, "base") - 20).toBeCloseTo(left, 5);
+    expect(location(b.id, "slide") - location(b.id, "base") - 20).toBeCloseTo(30, 5);
+  };
+  await check(path, 1, 10);
+  await page.locator(".assembly-explorer .feature-list").getByRole("button", { name: /左工位/ }).click();
+  await page.getByText("实例工作位", { exact: true }).click();
+  await label(page, "opening 间隙 mm").fill("15");
+  await saved(2);
+  await check(path, 2, 15);
+  expect((await data(request, root + "/assemblies/" + clamp.id)).current_revision).toBe(1);
+  const master = await data(request, root + "/assemblies/" + clamp.id + "/revisions/1");
+  expect(master.document.mates[0].gap).toBe(2);
+  await button(page, "零件").click();
+  await page.getByText("项目包", { exact: true }).click();
+  const download = page.waitForEvent("download");
+  await button(page, "下载已保存项目包").click();
+  const upload = page.waitForResponse(response => response.url().endsWith("/api/projects/import-package"));
+  await label(page, "VibeCATIA 项目包").setInputFiles({ name: "clamps.vibecatia", mimeType: "application/zip",
+    buffer: await readFile((await (await download).path())!) });
+  const imported = await upload;
+  expect(imported.status(), await imported.text()).toBe(201);
+  const restored = "/api/projects/" + (await imported.json()).id;
+  const groups: { id: string; name: string }[] = await data(request, restored + "/assemblies");
+  const restoredPath = restored + "/assemblies/" + groups.find(g => g.name === "两工位钻模")!.id;
+  await check(restoredPath, 1, 10);
+  await check(restoredPath, 2, 15);
+});
+
 test("E46 publishes multiple pages with independent sections and a fixed common source", async ({ page, request }) => {
   const { project, root } = await seed(request, "E46 模型", plate());
   const drawing = await data(request, root + "/drawings", { name: "多页加工图" });

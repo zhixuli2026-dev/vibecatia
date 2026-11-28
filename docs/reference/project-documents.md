@@ -4,6 +4,8 @@
 
 ## 项目内零件
 
+子装配实例可通过 `mate_drives` 把源配合编号映射到该工位的数值。平面配合按毫米设置间隙，角度配合按度设置 0 至 180 之间的角度。父装配修订保存驱动值，子装配仍指向原始固定修订。`measurements.driven_placements` 按实例路径返回局部求解位姿，`subassembly_bom` 按原始子装配及修订合计数量。装配 STEP 和关联图纸使用各工位实际位姿。来源升级后若编号失效，重新绑定或移除该值再保存。
+
 `GET /api/projects/{id}/parts` 返回项目原有零件与各独立零件。用 `POST /api/projects/{id}/parts` 传入 `id` 和 `name` 新建独立零件。各零件沿用常规零件接口及修订链，`parent_project_id` 标记它所属的项目。原项目 ID 和历史继续可直接读取。
 
 零件继承项目角色。装配和图纸通过 `GET /api/projects/{id}/part-sources` 读取组内零件与可访问的外部零件，并固定使用指定源修订。项目包包含组内零件的完整修订序列。 [项目包](project-package.md)

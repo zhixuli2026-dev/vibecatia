@@ -7,7 +7,7 @@ from uuid import UUID
 
 import build123d as bd
 
-from . import assembly_model as spec, assembly_pmi, contact_simulation, inspection_model, kinematics, model, routing, schematic, tolerance_analysis
+from . import assembly_model as spec, assembly_pmi, contact_simulation, flexible_assembly, inspection_model, kinematics, model, routing, schematic, tolerance_analysis
 from .assembly_solver import solve
 from .geometry import GeometryError, Result, rebuild
 from .nonlinear_contact_model import NonlinearContact
@@ -124,9 +124,12 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
              spec.ManufacturingGeometryPick | None = None,
              label: str = "VibeCATIA Assembly"):
     try:
+        authored = document
+        document, definitions, driven_paths, subassembly_bom = flexible_assembly.materialize(document, definitions)
         drag = pair if isinstance(pair, spec.DragTarget) else None
         pick = isinstance(pair, spec.ManufacturingGeometryPick)
-        exported = ({}, {}) if pick or path is not None and format == "step" and not isinstance(pair, spec.Explosion) else None
+        step_output = path is not None and format == "step" and not isinstance(pair, spec.Explosion)
+        exported = ({}, {}) if pick or step_output or driven_paths else None
         leaf_paths = {} if isinstance(pair, (inspection_model.Occurrence, inspection_model.MotionPose)) or (
             isinstance(pair, inspection_model.Motion) and (pair.moving_path or pair.obstacle_path)) else None
         tolerances = {} if pair is None or drag is not None else None
@@ -225,7 +228,7 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
                 raise ValueError("该修订缺少所选剖切组件。")
             return section(selected, pair)
         output = Result(shape, instances, {}, {})
-        if exported is not None:
+        if step_output:
             from .step_export import write
 
             if not write(path, document, label, definitions, *exported, routes=routed, manufacturing=manufacturing):
@@ -234,11 +237,18 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
             output.export(path, format, selectable=instances)
         bom = [{"project_id": str(source.project_id), "revision": source.revision,
                 "name": definitions[source][0], "quantity": count} for source, count in quantities.items()]
-        placements = {identifier: {"translation": pose.translation.tolist(),
-                                  "rotation": pose.rotation.as_euler("xyz", degrees=True, suppress_warnings=True).tolist()}
-                      for identifier, pose in poses.items()}
+        def placements_of(solved):
+            return {identifier: {"translation": pose.translation.tolist(),
+                                 "rotation": pose.rotation.as_euler("xyz", degrees=True, suppress_warnings=True).tolist()}
+                    for identifier, pose in solved.items()}
+        placements = placements_of(poses)
         response = {"measurements": {**output.measurements(), "instance_count": sum(quantities.values()), "bom": bom,
                                      "placements": placements, "constraints": constraints}}
+        if driven_paths:
+            response["measurements"]["subassembly_bom"] = subassembly_bom
+            response["measurements"]["driven_placements"] = {
+                path: placements_of(exported[1][source]) for path, source in driven_paths.items()
+            }
         if tolerances:
             response["measurements"]["tolerance_stacks"] = tolerances
         if routes:
@@ -250,10 +260,10 @@ def evaluate(document: spec.Assembly, definitions, assets: dict[UUID, Path],
         if manufacturing and None in manufacturing:
             response["measurements"]["manufacturing_marks"] = [item.report() for item in manufacturing[None]]
         if drag is not None:
-            candidate = document.model_copy(update={"instances": [
+            candidate = authored.model_copy(update={"instances": [
                 item if item.fixed else item.model_copy(update={
                     "translation": tuple(placements[item.id]["translation"]), "rotation": tuple(placements[item.id]["rotation"]),
-                }) for item in document.instances
+                }) for item in authored.instances
             ]})
             solved = placements[drag.instance]["translation"]
             response.update(document=candidate.model_dump(mode="json"), drag={"requested": drag.translation, "solved": solved,
