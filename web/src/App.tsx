@@ -1120,7 +1120,8 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           {measurements?.coupled_blends?.[selected] && <section className="measurements" aria-label="桥接对应截面">
             <h2>桥接对应截面</h2>
             <dl>{measurements.coupled_blends[selected].stations.map(station=>{
-              const title="spine_ratio" in station ? "脊线 "+number.format(station.spine_ratio*100)+"%" :
+              const title="spine_ratio" in station ? (station.spine_ratio===0 && measurements.coupled_blends?.[selected]?.periodic
+                ? "起缝 · 脊线 0%" : "脊线 "+number.format(station.spine_ratio*100)+"%") :
                 measurements.coupled_blends?.[selected]?.periodic && station.first_ratio===0 ? "起缝" :
                 number.format(station.first_ratio*100)+"% → "+number.format(station.second_ratio*100)+"%";
               return <div key={title}><dt>{title}</dt><dd>

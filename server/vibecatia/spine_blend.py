@@ -29,7 +29,7 @@ def _limit_curve(edge):
     )
 
 
-def _intersect(rail, plane, origin, normal, tol):
+def _plane_hits(rail, plane, origin, normal, tol):
     intersections = GeomAPI_IntCS(rail, plane)
     if not intersections.IsDone() or intersections.NbSegments():
         raise ValueError("脊线法平面与边界相切或重合，请更换脊线。")
@@ -43,9 +43,26 @@ def _intersect(rail, plane, origin, normal, tol):
     for point in points:
         if all((point - existing).length > min(tol, 1e-6) for existing in distinct):
             distinct.append(point)
+    return distinct
+
+
+def _intersect(rail, plane, origin, normal, tol):
+    distinct = _plane_hits(rail, plane, origin, normal, tol)
     if len(distinct) != 1:
         raise ValueError(f"脊线法平面与边界有 {len(distinct)} 个交点，请选择能唯一配对两条边的脊线。")
     return distinct[0]
+
+
+def continuity_request(feature):
+    return inspection_model.SurfaceContinuity(
+        first=feature.id,
+        position_tolerance=feature.position_tolerance,
+        angle_tolerance=feature.angle_tolerance,
+        curvature_tolerance=feature.curvature_tolerance,
+        curvature_gradient_tolerance=feature.curvature_gradient_tolerance
+        if any(b.continuity == "g3" for b in (feature.first, feature.second))
+        else None,
+    )
 
 
 def build(shapes, feature, boundaries):
@@ -53,8 +70,12 @@ def build(shapes, feature, boundaries):
 
     guide = spine_edge(shapes, feature, boundaries)
     edges = [edge for edge, _ in boundaries]
+    if guide.is_closed and all(edge.is_closed for edge in edges):
+        from .closed_spine import build_closed
+
+        return build_closed(guide, boundaries, feature)
     if guide.is_closed or any(edge.is_closed for edge in edges):
-        raise ValueError("此脊线配对需要开放脊线和两条开放边。闭合轮廓可使用带起缝点的弧长配对。")
+        raise ValueError("脊线与两条边界的开闭状态须一致。")
     if feature.closing_points:
         raise ValueError("开放脊线配对没有闭合起缝点。")
     rail_curves = [_limit_curve(edge) for edge in edges]
@@ -90,15 +111,7 @@ def build(shapes, feature, boundaries):
         orientations[0] != orientations[1]
     ):
         raise ValueError("第二边方向与脊线法平面确定的配对方向冲突。")
-    request = inspection_model.SurfaceContinuity(
-        first=feature.id,
-        position_tolerance=tol,
-        angle_tolerance=feature.angle_tolerance,
-        curvature_tolerance=feature.curvature_tolerance,
-        curvature_gradient_tolerance=feature.curvature_gradient_tolerance
-        if any(b.continuity == "g3" for b in (feature.first, feature.second))
-        else None,
-    )
+    request = continuity_request(feature)
     for count in (17, 33, 65, 129):
         fractions = np.linspace(0.0, 1.0, count)
         sections = np.asarray([station(t) for t in fractions])
@@ -124,9 +137,14 @@ def report(shapes, feature, face):
     guide = spine_edge(shapes, feature, boundaries)
     sample = _rail_sampler(guide, "g1", True)
     surface = BRep_Tool.Surface_s(face.wrapped)
+    start = 0.0
+    if guide.is_closed:
+        from .closed_spine import guide_start
+
+        start = guide_start(guide, feature, boundaries)
     stations = []
-    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
-        point, tangent = sample(t)
+    for t in (0.0, 0.25, 0.5, 0.75) if guide.is_closed else (0.0, 0.25, 0.5, 0.75, 1.0):
+        point, tangent = sample((start + t) % 1 if guide.is_closed else t)
         normal = tangent.normalized()
         section = [surface.Value(u, t).Coord() for u in np.linspace(0, 1, 17)]
         residual = max(abs((bd.Vector(p) - point).dot(normal)) for p in section)
@@ -139,4 +157,4 @@ def report(shapes, feature, face):
                 "plane_error_mm": residual,
             }
         )
-    return {"mode": "spine", "stations": stations}
+    return {"mode": "spine", "stations": stations, **({"periodic": True} if guide.is_closed else {})}

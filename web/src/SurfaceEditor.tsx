@@ -405,7 +405,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         {boundary(matching ? "待匹配边" : "第二边", feature.second as Boundary, value => change("second", value), candidates)}
         {!matching && <label>截面配对<select aria-label="截面配对" value={spine?"spine":"arc"}
           onChange={e=>e.target.value==="arc" ? change("spine",undefined) :
-            setFeature({...feature,spine:{use:"first"},closing_points:undefined,coupling_points:undefined,
+            setFeature({...feature,spine:{use:"first"},coupling_points:undefined,
               first_law:undefined,second_law:undefined,tension_first:1,tension_second:1,reverse_second:undefined})}>
           <option value="arc">按边界弧长</option><option value="spine">按脊线法平面</option>
         </select></label>}
@@ -417,9 +417,9 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
           </select></label>
           {spine.use==="curve" && <label>脊线曲线<select aria-label="脊线曲线" value={spine.source}
             onChange={e=>change("spine",{use:"curve",source:e.target.value})}>{options(curves)}</select></label>}
-          <p>每个截面连接法平面与两条边的交点。脊线两端的法平面须覆盖两边端部。</p>
+          <p>每个截面连接法平面与两条边的交点。开放边须覆盖两端。闭合边可指定同一法平面内的两个起缝点。</p>
         </fieldset>}
-        {!matching && !spine && <fieldset><legend>闭合轮廓起缝</legend>
+        {!matching && <fieldset><legend>闭合轮廓起缝</legend>
           <label><input type="checkbox" checked={!!closing} onChange={e=>change("closing_points",
             e.target.checked ? {first:[0,0,0],second:[0,0,0]} : undefined)}/>指定起缝点</label>
           {closing && (["first","second"] as const).map((side,i)=>{

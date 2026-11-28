@@ -599,6 +599,66 @@ test("E74I real conversation changes a selected ruled bridge to a bowed spine an
     restored.measurements.coupled_blends[strip].stations[1].section_mm[0][1],2);
 });
 
+async function cyclicDuct(page:Page) {
+  const {id,lower,upper}=await eccentricCollars(page);
+  const strip=await command(page,"surface_blend",async()=>{
+    await collarBoundaries(page,lower,upper);
+    await option(page,"第一边连续性","g0"); await option(page,"第二边连续性","g0");
+    await option(page,"截面配对","spine"); await option(page,"脊线取自","first");
+    await label(page,"指定起缝点").check();
+    for (const [title,z] of [["第一边",5],["第二边",15]] as const) {
+      await fill(page,title+"起缝点 X mm",10);await fill(page,title+"起缝点 Z mm",z);
+    }
+  },true);
+  return {id,strip,lower,upper,original:await save(page,id,2)};
+}
+
+test("E74J follows the selected branch around two offset circular rims and diagnoses a seam outside its plane",async({page,request})=>{
+  test.setTimeout(280_000);
+  const {id,strip,lower,upper,original}=await cyclicDuct(page);
+  const data=original.measurements.coupled_blends[strip];
+  expect(data.periodic).toBe(true);expect(data.stations).toHaveLength(4);
+  for (const [i,x] of [[0,-10],[16,-6]]) close(data.stations[2].section_mm[i][0],x);
+  await button(page,"定位截面 起缝 · 脊线 0%").click();
+  await edit(page,strip,async()=>{
+    await fill(page,"第二边起缝点 X mm",2); await fill(page,"第二边起缝点 Y mm",8);
+  });
+  await button(page,"预览").click();
+  await expect(page.getByRole("alert")).toContainText("同一截面",{timeout:85_000});
+  await edit(page,strip,async()=>{
+    await fill(page,"第一边起缝点 X mm",-10);
+    await fill(page,"第二边起缝点 X mm",-6); await fill(page,"第二边起缝点 Y mm",0);
+  });
+  const shifted=await save(page,id,3);
+  close(shifted.measurements.coupled_blends[strip].stations[0].section_mm[16][0],-6);
+  await command(page,"surface_join",async()=>{
+    await option(page,"曲面 1",lower);await option(page,"曲面 2",strip);
+    await button(page,"添加曲面").click();await option(page,"曲面 3",upper);
+    await fill(page,"缝合容差 mm",.001);
+  });
+  await save(page,id,4);
+  const step=await request.get(`/api/projects/${id}/revisions/4/export/step`,{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(step.ok()).toBe(true);expect(await step.text()).toContain("OPEN_SHELL");
+});
+
+test("E74K shifts a periodic spine seam in real conversation and restores the original circuit",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(280_000);
+  const {id,strip,original}=await cyclicDuct(page);
+  await page.locator(".feature-list").getByText(strip,{exact:true}).click();await button(page,"设计对话").click();
+  async function say(text:string,n:number) {
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(text);
+    await button(page,"发送").click();await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:130_000});
+    return revision(request,id,n);
+  }
+  const next=await say("将选中的闭合脊线直纹接管挪动起缝：第一边 (-10,0,5)，第二边 (-6,0,15) mm。继续沿第一条圆边作为脊线，只改这一对起缝点，保留支撑和可见输出。",3);
+  const originalFeature=original.document.features.at(-1);
+  expect(next.document.features.at(-1)).toEqual({...originalFeature,closing_points:{first:[-10,0,5],second:[-6,0,15]}});
+  const back=await say("还用刚才这个闭合脊线接管，把起缝改回第一边 (10,0,5) 和第二边 (10,0,15) mm，其他保持。",4);
+  expect(back.document).toEqual(original.document);
+  expect(back.measurements.coupled_blends[strip]).toEqual(original.measurements.coupled_blends[strip]);
+});
+
 test("E53 distinguishes G2 from G3 and constructs a measured G3 bridge to two exact edges", async ({ page }) => {
   await enter(page);
   const id = await part(page, "E53 曲率变化率");
