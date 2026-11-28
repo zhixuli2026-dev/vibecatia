@@ -6,6 +6,7 @@ export const kinds: Record<string, string> = {
   step_import: "导入 STEP", iges_import: "导入 IGES", dxf_import: "导入 DXF 草图",
   xyz_import: "扫描点云", scan_cylinder: "扫描圆柱面拟合", scan_freeform: "扫描自由曲面拟合",
   subdivision_cage: "对称细分控制笼",
+  branched_cage: "分支细分控制笼",
   constrained_sketch: "约束草图",
   datum_plane: "基准平面", datum_point: "基准点", datum_axis: "基准轴", coordinate_system: "坐标系",
   loft: "放样", sweep: "扫掠", shell: "抽壳", mirror: "镜像",

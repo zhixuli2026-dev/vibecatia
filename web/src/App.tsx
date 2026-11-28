@@ -530,6 +530,16 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const mold = measurements?.molds?.[selected];
   const frame = measurements?.structural_frames?.[selected];
   const cage = measurements?.subdivision_cages?.[selected];
+  const branchCage = measurements?.branched_cages?.[selected];
+  const cagePick = manualSelection.find(item => item.kind === "cage_edge" && item.source === selected);
+  const cageEdge = cagePick?.kind === "cage_edge" ? cagePick.vertices : undefined;
+  const selectingCage = !!branchCage && showCage && !picking && !isLoading && !dirty &&
+    !branchMode && !isPreview && !previewedProposal && !sceneSelection.hidden.includes(selected);
+  const selectedGuide = branchCage?.control_edges.findIndex(([a,b]) => a === cageEdge?.[0] && b === cageEdge?.[1]);
+  function selectCageEdge(index:number) {
+    const vertices = branchCage?.control_edges[index];
+    if (vertices && selectingCage) setManualSelection([{kind:"cage_edge", source:selected, vertices}]);
+  }
   const marks = measurements?.manufacturing_marks?.filter(mark => !sceneSelection.hidden.includes(mark.source))
     .map(mark => ({ id: mark.id, position: mark.position_mm, text: formatMark(mark) })) ?? [];
   const activeMarker = featureMarker?.project === project?.id && featureMarker?.feature === selected && featureMarker.revision === revision && !isPreview ? featureMarker : null;
@@ -928,6 +938,9 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           ...(operation.kind === "project" || feature.projections?.length ? { context: draft } : {}),
         })} apply={applySketch} cancel={() => setSketchEditing(null)} /> :
       project && featureEditing ? <FeatureEditor document={draft} selection={selected} face={faceSelection?.reference} measurements={measurements ?? undefined}
+        cageEdge={cageEdge}
+        extrudeCage={(feature,quad,distance,port) => api.json(basePath()+"/cage/extrude",
+          {feature,quad,distance,interface:port})}
         recognized={typeof featureEditing === "object" ? measurements?.recognized_sheets?.[featureEditing.id] : undefined}
         scanReport={typeof featureEditing === "object" ? measurements?.scan_surfaces?.[featureEditing.id] : undefined}
         edge={edgeSelection?.reference} initialKind={featureEditing === "fillet" || featureEditing === "chamfer" || featureEditing === "draft" ?
@@ -962,10 +975,12 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           <Viewport key={project.id} mesh={mesh} pick={picking && !isLoading ?
             { face: selectFace, edge: selectEdge, machining: pickMachiningSurface }[picking] : undefined}
             pickLines={picking === "edge"}
-            items={isLoading || previewedProposal ? undefined : viewportItems}
-            guideLines={diagnosticEdges.length ? diagnosticEdges : activeMarker?.paths ?? (showCage ? cage?.cage_lines : undefined)}
+            items={isLoading || previewedProposal || selectingCage ? undefined : viewportItems}
+            guideLines={selectingCage ? branchCage?.cage_lines : diagnosticEdges.length ? diagnosticEdges :
+              activeMarker?.paths ?? (showCage ? cage?.cage_lines : undefined)}
+            pickGuide={selectingCage ? selectCageEdge : undefined} highlightedGuide={selectingCage ? selectedGuide : undefined}
             selection={faceSelection ?? edgeSelection} pickHint={picking === "edge" ? "在目标几何边的中段点击。" :
-              picking === "machining" ? "在曲面型腔底部点击。" : undefined}
+              picking === "machining" ? "在曲面型腔底部点击。" : selectingCage ? "点击控制棱，可在设计对话中引用。" : undefined}
             twoSided={(measurements?.surface_area ?? 0) > 0} datum={activeDatum}
             marks={marks}
             datumScale={Math.max(2, Math.max(...(measurements?.size ?? [80])) * 0.22)} />}
@@ -1122,6 +1137,17 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
             {cage.crease_angle_range_deg && <p>折痕 {cage.crease_edges} 条边 · 两侧法向夹角 {cage.crease_angle_range_deg.map(n=>number.format(n)).join(" 至 ")}°</p>}
           </section>}
           {measurements?.scan_surfaces?.[selected] && <ScanInspection report={measurements.scan_surfaces[selected]} locate={markFeature}/>}
+          {branchCage && <section className="measurements" aria-label="分支控制笼检查">
+            <h2>分支控制笼</h2>
+            <label><input type="checkbox" checked={showCage} onChange={e=>setShowCage(e.target.checked)}/>显示三维分支控制笼</label>
+            {selectingCage && <label>待引用控制棱<select aria-label="待引用控制棱" value={selectedGuide ?? -1}
+              onChange={e=>selectCageEdge(Number(e.target.value))}><option value="-1" disabled>在视口或列表中选择</option>
+              {branchCage.control_edges.map((pair,index)=><option key={index} value={index}>{pair.join("–")}</option>)}</select></label>}
+            <p>{branchCage.cage_vertices} 个控制点 · {branchCage.cage_quads} 个四边形笼面</p>
+            <p>光滑接缝最大法向角 {number.format(branchCage.max_smooth_angle_deg)}° · 最大间隙 {number.format(branchCage.max_seam_gap_mm)} mm</p>
+            <dl>{Object.entries(branchCage.interfaces).map(([name, port])=><div key={name}>
+              <dt>{name}</dt><dd>{number.format(port.area_mm2)} mm²</dd></div>)}</dl>
+          </section>}
           {measurements?.scan_patches?.[selected] && <ScanPatchInspection report={measurements.scan_patches[selected]} locate={markFeature}/>}
           {flat && <section className="measurements" aria-label="钣金展开">
             <h2>钣金展开</h2>

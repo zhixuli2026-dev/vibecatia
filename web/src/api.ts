@@ -259,6 +259,10 @@ export type Measurements = {
     crease_angle_range_deg:[number,number] | null; cage_lines:Point3[][]}>;
   scan_surfaces?: Record<string, ScanSurfaceReport>;
   scan_patches?: Record<string, ScanPatchReport>;
+  branched_cages?: Record<string,{cage_vertices:number; cage_quads:number; control_edges:[number,number][];
+    cage_lines:Point3[][]; extraordinary_vertices:Record<string,number>; max_seam_gap_mm:number;
+    max_smooth_angle_deg:number; crease_angle_deg:Record<string,number>; samples_per_seam:number;
+    interfaces:Record<string,{area_mm2:number;center_mm:Point3}>}>;
   surface_area?: number;
   panel_retention?: Record<string, { maximum_deviation_mm: number; maximum_at: Point3; rms_deviation_mm: number; sample_count: number }>;
   region_deformations?: Record<string, { maximum_upper_bound_mm: number; maximum_at?: Point3 | null; face_count: number;

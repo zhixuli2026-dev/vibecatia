@@ -24,12 +24,12 @@ const endpoint = "/design/threads";
 const activeThread = "vibecatia-design-thread";
 const pending = (turn: Turn) => turn.state === "queued" || turn.state === "running";
 const formatNumber = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
-const selectionLabels = { feature: "特征", component: "组件", face: "面", edge: "边", vertex: "顶点" };
+const selectionLabels = { feature: "特征", component: "组件", face: "面", edge: "边", vertex: "顶点", cage_edge: "控制棱" };
 
 type ObjectSelection = { kind: "feature" | "component"; source: string; path?: string[] };
-type Selection = ObjectSelection | ({ kind: "face" | "edge" | "vertex" } & FacePick);
+type Selection = ObjectSelection | {kind:"cage_edge"; source:string; vertices:[number,number]} | ({ kind: "face" | "edge" | "vertex" } & FacePick);
 export type PartHandoff = { projectId: string; revision: number; selections: Selection[] };
-type RecordedSelection = { kind: Selection["kind"]; source?: string; path?: string[]; name?: string; names?: string[];
+type RecordedSelection = { kind: Selection["kind"]; source?: string; path?: string[]; name?: string; names?: string[]; vertices?:[number,number];
   reference?: { source: string; side?: string }; surface?: { type: string }; point_mm?: Point3; coordinates?: Point3 };
 type Check = {
   first: string; second: string | null; status: "g0" | "g1" | "g2" | "g3" | "disconnected"; minimum_boundary_distance_mm: number | null;
@@ -630,6 +630,13 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const names = useMemo(() => Object.fromEntries((view?.revision?.document.features ?? [])
     .map(feature => [feature.id, feature.id])), [view?.revision]);
   const selectedObjects = picks.flatMap(item => item.kind === "feature" || item.kind === "component" ? [item.source] : []);
+  const controlGuides = useMemo(() => Object.entries(view?.revision?.measurements?.branched_cages ?? {}).flatMap(
+    ([source,cage]) => cage.control_edges.map((vertices,i) => ({source, vertices, line:cage.cage_lines[i]}))
+  ), [view?.revision]);
+  const showingControls = pickMode === "cage_edge" && controlGuides.length > 0;
+  const latestPick = picks.at(-1);
+  const highlightedControl = latestPick?.kind === "cage_edge" ? controlGuides.findIndex(item =>
+    item.source === latestPick.source && item.vertices.every((v,i) => v === latestPick.vertices[i])) : -1;
   const allowedPicks = view?.componentNames ? ["component", "face", "edge", "vertex"] as const
     : ["feature", "face", "edge", "vertex"] as const;
   const clearPicks = () => { setPicks([]); setPickMode(null); };
@@ -667,7 +674,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
             {context && !turn.context.references && <div className="conversation-chips" aria-label="随消息发送的选区">
               <span>修订 {context.revision}</span>
               {context.selections.map((item, index) => <span key={index}>
-                {selectionLabels[item.kind]} {item.names?.join(" / ") ?? item.name ?? item.reference?.source ?? item.source} {item.reference?.side}
+                {selectionLabels[item.kind]} {item.names?.join(" / ") ?? item.name ?? item.reference?.source ?? item.source} {item.vertices?.join("–") ?? item.reference?.side}
                 {item.surface?.type === "cylinder" ? " · 圆柱面" : item.surface ? " · 曲面" : ""}
               </span>)}
               {!!context.selections.length && <button type="button" disabled={viewBusy} onClick={() => showReference(turn)}>回看本轮选区</button>}
@@ -764,7 +771,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         </div>}
         {!!picks.length && <div className="conversation-chips" aria-label="本轮参考几何">
           {picks.map((item, index) => <button type="button" key={index} onClick={() => setPicks(existing => existing.filter((_, i) => i !== index))}>
-            移除 {selectionLabels[item.kind]} {item.kind === "component" && item.path?.length ? item.path.join(" / ") : item.source ?? index + 1}
+            移除 {selectionLabels[item.kind]} {item.kind === "cage_edge" ? item.source+" "+item.vertices.join("–") : item.kind === "component" && item.path?.length ? item.path.join(" / ") : item.source ?? index + 1}
           </button>)}
           <button type="button" onClick={clearPicks}>清空选区</button>
         </div>}
@@ -810,6 +817,8 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         {allowedPicks.map(mode =>
           <button key={mode} type="button" aria-pressed={pickMode === mode}
             onClick={() => setPickMode(pickMode === mode ? null : mode)}>拾取{selectionLabels[mode]}</button>)}
+        {controlGuides.length > 0 && <button type="button" aria-pressed={showingControls}
+          onClick={() => setPickMode(showingControls ? null : "cage_edge")}>拾取控制棱</button>}
         {!!view.occurrences?.length && <label>装配实例路径<select aria-label="装配实例路径" value="" onChange={event => {
           const item = view.occurrences?.find(entry => entry.path.join("/") === event.target.value);
           if (item) setPicks(list => list.some(pick => pick.kind === "component" && pick.path?.join("/") === item.path.join("/"))
@@ -823,7 +832,12 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         {displayedSheet && <SheetPreview sheet={displayedSheet} onDimension={canSelectDimension ? toggleDimension : undefined}
           selectedDimensions={dimensions.filter(item => item.page === sheetPage).map(item => item.annotation)} />}
       </div>
-      : <Viewport mesh={view?.bytes ?? null} twoSided guideLines={guides} label="设计三维视口"
+      : <Viewport mesh={view?.bytes ?? null} twoSided guideLines={showingControls ? controlGuides.map(item=>item.line) : guides} label="设计三维视口"
+        highlightedGuide={showingControls ? highlightedControl : undefined} pickGuide={showingControls ? i => {
+          const {source,vertices} = controlGuides[i];
+          setPicks(existing => existing.some(pick => pick.kind === "cage_edge" && pick.source === source &&
+            pick.vertices.every((v,k)=>v===vertices[k])) ? existing : [...existing, {kind:"cage_edge" as const,source,vertices}].slice(0,12));
+        } : undefined}
         emptyMessage="模型生成后在这里预览和拾取几何。"
         items={view?.referenceHighlights?.length ? { names: view.componentNames ?? names, selected: view.referenceHighlights,
           hidden: [], through: false, choose: () => {} } : pickMode === "feature" || pickMode === "component" ? {
@@ -835,7 +849,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
           });
         } } : undefined}
         pickLines={pickMode === "edge" || pickMode === "vertex"}
-        pick={pickMode && pickMode !== "feature" && pickMode !== "component" ? hit => {
+        pick={pickMode && pickMode !== "feature" && pickMode !== "component" && pickMode !== "cage_edge" ? hit => {
           const kind = pickMode;
           setPicks(existing => [...existing, { kind, ...hit }].slice(0, 12));
         } : undefined}

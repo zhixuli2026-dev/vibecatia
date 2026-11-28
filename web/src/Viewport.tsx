@@ -37,6 +37,8 @@ type ViewportProps = {
   datum?: DatumFrame;
   datumScale?: number;
   guideLines?: Point3[][];
+  pickGuide?: (index:number) => void;
+  highlightedGuide?:number;
   reflection?: "zebra" | "lines";
   marks?: { id: string; position: Point3; text: string }[];
   orientation?: { direction: ViewOrientation };
@@ -125,7 +127,7 @@ function reflectionMaterial(mode: NonNullable<ViewportProps["reflection"]>) {
   });
 }
 
-export function Viewport({ mesh, pick, pickLines = false, selection, pickHint, twoSided, field, drag, datum, datumScale = 20, guideLines, reflection, marks,
+export function Viewport({ mesh, pick, pickLines = false, selection, pickHint, twoSided, field, drag, datum, datumScale = 20, guideLines, pickGuide, highlightedGuide, reflection, marks,
   orientation, items, emptyMessage = "生成预览后可查看三维模型。", label = "CAD 三维视口" }: ViewportProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const sceneState = useRef<{ scene: THREE.Scene; canvas: HTMLCanvasElement; draw: (object?: THREE.Object3D) => void } | null>(null);
@@ -135,6 +137,9 @@ export function Viewport({ mesh, pick, pickLines = false, selection, pickHint, t
   markerValues.current = marks;
   const viewCommand = useRef<(direction: Orientation) => void>(() => {});
   const pickHandler = useRef(pick);
+  const guideLayer = useRef<THREE.Group | null>(null);
+  const guideHandler = useRef(pickGuide);
+  guideHandler.current = pickGuide;
   pickHandler.current = pick;
   const allowLinePick = useRef(pickLines);
   allowLinePick.current = pickLines;
@@ -253,6 +258,11 @@ export function Viewport({ mesh, pick, pickLines = false, selection, pickHint, t
     function handlePick(event: MouseEvent) {
       if (skipClick || dragHandler.current || !displayed.current) return;
       const bounds = rayAt(event);
+      if (guideHandler.current && guideLayer.current) {
+        const hit = ray.intersectObjects(guideLayer.current.children)[0];
+        if (hit) guideHandler.current(hit.object.userData.guideIndex);
+        return;
+      }
       if (!pickHandler.current) {
         itemHandler.current?.choose(nearestItems(displayed.current, ray).slice(0, 1), event.shiftKey);
         return;
@@ -509,19 +519,24 @@ export function Viewport({ mesh, pick, pickLines = false, selection, pickHint, t
     const state = sceneState.current;
     if (!state || !guideLines?.length) return;
     const group = new THREE.Group();
-    for (const coordinates of guideLines) {
+    for (const [index,coordinates] of guideLines.entries()) {
       const geometry = new THREE.BufferGeometry().setFromPoints(coordinates.map(point => toScene(point, 1000)));
-      group.add(new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: "#087d91", depthTest: false })));
+      const selected = index === highlightedGuide;
+      const line = new THREE.Line(geometry,new THREE.LineBasicMaterial({color:selected ? "#e59439" : "#087d91",depthTest:false}));
+      line.userData.guideIndex = index;
+      line.renderOrder = selected ? 3 : 2;
+      group.add(line);
     }
+    guideLayer.current = group;
     state.scene.add(group);
     state.draw();
-    return () => { state.scene.remove(group); dispose(group); state.draw(); };
-  }, [guideLines, label, rendererAttempt]);
+    return () => { guideLayer.current=null; state.scene.remove(group); dispose(group); state.draw(); };
+  }, [guideLines, highlightedGuide, label, rendererAttempt]);
 
   useEffect(() => { sceneState.current?.draw(); }, [marks]);
   useEffect(() => { if (orientation) viewCommand.current(orientation.direction); }, [orientation, sceneVersion]);
 
-  return <div className={pick || drag ? "viewport picking" : "viewport"} ref={viewport}>
+  return <div className={pick || pickGuide || drag ? "viewport picking" : "viewport"} ref={viewport}>
     {!!marks?.length && <div className="viewport-marks" ref={markerLayer} aria-hidden="true">
       {marks.map(mark => <span key={mark.id}>{mark.text}</span>)}
     </div>}
@@ -529,7 +544,7 @@ export function Viewport({ mesh, pick, pickLines = false, selection, pickHint, t
       <p role="alert">{error}</p>
       <button type="button" onClick={() => { setError(""); setRendererAttempt(attempt => attempt + 1); }}>重试三维视图</button>
     </div> : !mesh && !field && <p className="viewport-message">{emptyMessage}</p>}
-    {pick && <p className="viewport-message">{pickHint ?? "点击当前修订中的平面。"}</p>}
+    {(pick || pickGuide) && <p className="viewport-message">{pickHint ?? "点击当前修订中的平面。"}</p>}
     {drag && <p className="viewport-message">{drag.hint}</p>}
     {region && <div className={region.crossing ? "selection-region crossing" : "selection-region"}
       aria-hidden="true" style={{ left: region.left, top: region.top, width: region.width, height: region.height }} />}

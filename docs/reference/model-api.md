@@ -405,6 +405,14 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 
 `GET /api/projects/{project_id}/revisions/{revision}/layouts/{view_id}.dxf` 使用该修订已求解的布局数据。每个定义写入一个 DXF 块，每个实例写入一个 INSERT。非零 U、V 放置尺寸分别导出线性 DIMENSION，测量方向是布局局部坐标轴。孔保留 CIRCLE，外框保留闭合 LWPOLYLINE。VIBECATIA XDATA 记录项目、修订和原生对象 ID。二维文件使用布局平面坐标，空间坐标及所在平面的方向保存在修订的 `measurements.layouts` 中。
 
+## 分支细分控制笼
+
+`branched_cage` 用毫米坐标 `vertices` 和有向四边形 `quads` 描述一个闭合笼。顶点和面的索引均从零开始。每条棱由两个方向相反的面共享，每个顶点有一圈连通的邻面。支持 8–160 个顶点、6–128 个笼面及最多 12 个固定平面接口。每个接口由名称和笼面号定义。硬折痕引用顶点对，半锐折痕另带大于零且不超过 4 的 `sharpness`。同一段棱只能有一种折痕。固定接口边界自动保持尖锐。
+
+`POST /api/projects/{project}/cage/extrude` 接收草稿特征、笼面号 `quad`、正的 `distance` 和可选的固定端口名称 `interface`，返回扩展后的特征。原面号对应新的末端，四个侧面追加到面表。固定接口、退化法向、重复的端口名和超过拓扑数量限制的输入返回 422。工作台通过已有预览或修订接口重建完整实体。对话也可按有符号坐标轴 `outward` 和邻近点 `near` 定位笼面。规划器读取各笼面实算的中心及朝向，同向候选距离相同时返回歧义。
+
+对话可用 `add_branched_handle` 建立三端手柄。默认接口宽高分别为 10、6 mm，左右和柄端距中心分别为 24、24、26 mm，也可指定这五个尺寸。`set_cage_crease`、`move_cage_vertex`、`extrude_cage_quad` 分别修改一段棱、一个自由顶点和一个笼面。选区 `{kind:"cage_edge",source,vertices}` 按零件和修订校验，保存棱两端和中点坐标。测量字段 `branched_cages` 提供每个接口的面积和中心、非常规顶点价数、每条硬折痕夹角和光滑接缝的最大测量间隙及夹角。 [工程曲面转换](../decisions/0015-branched-subdivision.md)
+
 ## 混合零件中的嵌套几何集
 
 确认过的对话变更会记录移动特征、目标集合和当时的前插成员。下一条消息引用“刚才移动的曲面”时可以区分被移动的对象和用于定位顺序的另一个成员。

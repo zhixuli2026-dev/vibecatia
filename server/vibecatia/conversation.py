@@ -29,6 +29,12 @@ class FeatureSelection(model.Record):
     source: model.Identifier
 
 
+class CageEdgeSelection(model.Record):
+    kind: Literal["cage_edge"]
+    source: model.Identifier
+    vertices: tuple[int, int]
+
+
 class ComponentSelection(model.Record):
     kind: Literal["component"]
     source: model.Identifier
@@ -49,7 +55,7 @@ class BoundarySelection(model.Record):
     tolerance: Annotated[FiniteFloat, Field(ge=0.01, le=5)] = 1
 
 
-Selection = Annotated[FeatureSelection | FaceSelection | BoundarySelection, Field(discriminator="kind")]
+Selection = Annotated[FeatureSelection | FaceSelection | BoundarySelection | CageEdgeSelection, Field(discriminator="kind")]
 AssemblySelection = Annotated[ComponentSelection | FaceSelection | BoundarySelection, Field(discriminator="kind")]
 
 

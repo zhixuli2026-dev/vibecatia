@@ -1247,6 +1247,56 @@ class ScanFreeform(Record):
         return self
 
 
+class CageInterface(Record):
+    name: Identifier
+    quad: Annotated[int, Field(ge=0)]
+
+
+class SemiSharpEdge(Record):
+    edge: tuple[int, int]
+    sharpness: Annotated[FiniteFloat, Field(gt=0, le=4)]
+
+
+class BranchedCage(Record):
+    kind: Literal["branched_cage"]
+    id: Identifier
+    vertices: Annotated[list[Vector], Field(min_length=8, max_length=160)]
+    quads: Annotated[list[tuple[int, int, int, int]], Field(min_length=6, max_length=128)]
+    interfaces: Annotated[list[CageInterface], Field(max_length=12)] = Field(default_factory=list)
+    crease_edges: Annotated[list[tuple[int, int]], Field(max_length=128)] = Field(default_factory=list)
+    semi_sharp_edges: Annotated[list[SemiSharpEdge], Field(max_length=128)] = Field(default_factory=list)
+
+    def edges(self):
+        return {tuple(sorted((a,quad[(i+1)%4]))) for quad in self.quads for i,a in enumerate(quad)}
+
+    def interface_edges(self):
+        return {
+            tuple(sorted((vertex, face[(i + 1) % 4])))
+            for interface in self.interfaces
+            for face in [self.quads[interface.quad]]
+            for i, vertex in enumerate(face)
+        }
+
+    @model_validator(mode="after")
+    def valid_cage(self):
+        if any(len(set(face)) != 4 or min(face) < 0 or max(face) >= len(self.vertices) for face in self.quads):
+            raise ValueError("每个四边形须引用四个不同且存在的笼顶点。")
+        if any(i.quad >= len(self.quads) for i in self.interfaces):
+            raise ValueError("固定接口须引用有效笼面。")
+        if (len({i.name for i in self.interfaces}) != len(self.interfaces)
+                or len({i.quad for i in self.interfaces}) != len(self.interfaces)):
+            raise ValueError("每项固定接口须有独立的名称和笼面。")
+        all_edges = [*self.crease_edges, *(mark.edge for mark in self.semi_sharp_edges)]
+        marks = {tuple(sorted(edge)) for edge in all_edges}
+        if len(marks) != len(all_edges):
+            raise ValueError("局部折痕不能重复引用同一条笼边。")
+        if marks - self.edges():
+            raise ValueError("局部折痕须引用实际存在的笼边。")
+        if marks & self.interface_edges():
+            raise ValueError("固定接口边界不能编辑折痕。")
+        return self
+
+
 class CageStation(Record):
     x: FiniteFloat
     half_profile: Annotated[list[tuple[FiniteFloat, FiniteFloat]], Field(min_length=3, max_length=13)]
@@ -1870,7 +1920,7 @@ SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, S
 Feature = Annotated[
     LayoutView | Sketch | ConstrainedSketch | DatumPoint | DatumAxis | DatumPlane | CoordinateSystem | Extrude | Revolve | Loft | Sweep | Boolean | Transform | Mirror
     | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray
-    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | ScanFreeform | SubdivisionCage | AssetImport
+    | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | ScanFreeform | SubdivisionCage | BranchedCage | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
     | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
     | SurfaceBlend | SurfaceHeal | SurfaceBoundaryCurve | SurfaceExtract | SurfaceUntrim | SurfaceSimplify | SurfaceFillet

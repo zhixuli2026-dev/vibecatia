@@ -92,6 +92,13 @@ class ApplyCandidate(Candidate):
     command_id: UUID
 
 
+class ExtrudeCage(model.Record):
+    feature: model.BranchedCage
+    quad: Annotated[int, Field(ge=0)]
+    distance: Annotated[float, Field(gt=0,allow_inf_nan=False)]
+    interface: model.Identifier | None = None
+
+
 class SolveSketch(model.Record):
     base_revision: Annotated[int, Field(ge=0)]
     feature: model.ConstrainedSketch
@@ -571,6 +578,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise RevisionConflict(current)
         return calculate_sketch(owner, project_id, request, request.operation)
 
+    @app.post("/api/projects/{project_id}/cage/extrude")
+    def extrude_cage(project_id: UUID, request: ExtrudeCage, owner: str = Depends(authenticate)):
+        from .branched_cage import extrude_quad
+        repository().project(owner, project_id, write=True)
+        try:
+            return extrude_quad(request.feature, request.quad, request.distance, request.interface)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
     @app.post("/api/projects/{project_id}/preview/mesh")
     def preview_mesh(project_id: UUID, request: Candidate, owner: str = Depends(authenticate)):
         current = repository().project(owner, project_id)["current_revision"]
@@ -800,6 +816,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(422, "选中的特征在指定修订中已失效，请重新选择。")
             if item.kind == "feature":
                 reference = {"source": item.source}
+            elif item.kind == "cage_edge":
+                cage = next((f for f in document.features if f.id == item.source),None)
+                edge = tuple(sorted(item.vertices))
+                if not isinstance(cage,model.BranchedCage) or edge not in cage.edges():
+                    raise HTTPException(422,"所选控制棱在该零件修订中无效，请重选。")
+                endpoints = [cage.vertices[i] for i in edge]
+                reference = {"source":cage.id,"vertices":edge,"endpoints_mm":endpoints,
+                             "point_mm":[(a+b)/2 for a,b in zip(*endpoints,strict=True)]}
             elif item.kind == "face":
                 hit = geometry_request(part.project_id, document, pick_face, item.point, item.normal, item.source, True)
                 reference = {key: value for key, value in hit.items() if key not in ("vertices", "triangles")}
@@ -893,6 +917,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             context["schematics"] = diagrams
         if scenes := stored["document"].get("render_scenes"):
             context["render_scenes"] = scenes
+        if paths := stored["document"].get("service_paths"):
+            context["service_paths"] = paths
         if releases := stored["document"].get("supplier_releases"):
             context["supplier_releases"] = releases
         if studies := stored["document"].get("reach_studies"):
@@ -970,11 +996,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             candidates = [{**option, "destination": destination} for option in plan["alternatives"]]
         formats = plan.get("delivery_formats", []) or ([plan["format"]] if plan.get("format") else [])
         geometry_moves = [cmd for cmd in plan.get("commands", ()) if cmd.get("kind") == "move_geometry_member"]
+        cage_edits = [cmd for cmd in plan.get("commands", ()) if cmd.get("kind") in
+                      {"set_cage_crease", "move_cage_vertex", "extrude_cage_quad"}]
         return {
             "action": plan["action"], "message": plan["message"], "base_revision": proposal["base_revision"],
             "measurements": measured, "candidates": candidates, "destination": destination,
             "formats": list(dict.fromkeys(formats)), "basis": plan.get("basis", []),
             **({"geometry_moves": geometry_moves} if geometry_moves else {}),
+            **({"cage_edits": cage_edits} if cage_edits else {}),
             **({"confirmation_note": plan["confirmation_note"]} if plan.get("confirmation_note") else {}),
         }
 
@@ -1103,6 +1132,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      "confirmed_revision": (result.get("commit") or {}).get("revision")}
             if entry["confirmed_revision"] and result.get("geometry_moves"):
                 entry["geometry_moves"] = result["geometry_moves"]
+            if entry["confirmed_revision"] and result.get("cage_edits"):
+                entry["cage_edits"] = result["cage_edits"]
             if run_id := result.get("analysis_run"):
                 run = analysis_api.public_run(repository().export_job(turn["owner"], UUID(result["destination"]["id"]),
                                                                       UUID(run_id), analysis=True))
@@ -1146,7 +1177,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             context.update(references=references, focused_drawing=turn["context"].get("drawing"), edit_target=turn["context"].get("edit_target"))
         owner = turn["owner"]
         project_id = turn["project_id"]
-        feature = next((item["source"] for item in selections if item["kind"] == "feature"), None)
+        feature = next((item["source"] for item in selections if item["kind"] in ("feature","cage_edge")), None)
         face = next((item["reference"] for item in selections if item["kind"] == "face" and "reference" in item), None)
         edge = next((item["reference"] for item in selections if item["kind"] == "edge"), None)
         focused = None

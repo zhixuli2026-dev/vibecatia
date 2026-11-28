@@ -7,6 +7,7 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
+COPY server/vibecatia/data/three_port_handle.json /server/vibecatia/data/three_port_handle.json
 RUN npm run build
 
 FROM ${PYTHON_IMAGE} AS native-runtime

@@ -3,7 +3,7 @@ import type { Api, Point3 } from "./api";
 import type { DesignDestination } from "./DesignConversation";
 
 export type DimensionPick = { kind: "dimension"; page: number; annotation: string };
-export type ReferencePick = DimensionPick | { kind: "feature" | "component" | "face" | "edge" | "vertex";
+export type ReferencePick = DimensionPick | {kind:"cage_edge"; source:string; vertices:[number,number]} | { kind: "feature" | "component" | "face" | "edge" | "vertex";
   source?: string; path?: string[]; point?: Point3; normal?: Point3; tolerance?: number };
 export type ResolvedPick = ReferencePick & { names?: string[]; name?: string; reference?: { source: string; side?: string };
   surface?: { type: string }; point_mm?: Point3; coordinates?: Point3; measured?: { text: string } };
@@ -35,6 +35,7 @@ export function mergePin(pins: DraftPin[], incoming: DraftPin): DraftPin[] {
 
 function describe(pick: ResolvedPick) {
   if (pick.kind === "dimension") return `第 ${pick.page} 页 · ${pick.annotation} · ${pick.measured?.text ?? ""}`;
+  if (pick.kind === "cage_edge") return `控制棱 ${pick.source} ${pick.vertices.join("–")}`;
   const location = pick.names?.join(" / ") ?? pick.name ?? pick.reference?.source ?? pick.source;
   return [pickNames[pick.kind], location, pick.reference?.side].filter(Boolean).join(" ");
 }

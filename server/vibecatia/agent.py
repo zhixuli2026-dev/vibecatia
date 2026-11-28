@@ -3,6 +3,7 @@
 import json
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from re import findall
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -126,6 +127,53 @@ class SetOutputs(model.Record):
     outputs: list[model.Identifier]
 
 
+class AddBranchedHandle(model.Record):
+    kind: Literal["add_branched_handle"]
+    id: model.Identifier
+    port_width: Annotated[FiniteFloat, Field(gt=0)] = 10
+    port_height: Annotated[FiniteFloat, Field(gt=0)] = 6
+    left_reach: Annotated[FiniteFloat, Field(gt=0)] = 24
+    right_reach: Annotated[FiniteFloat, Field(gt=0)] = 24
+    stem_reach: Annotated[FiniteFloat, Field(gt=0)] = 26
+
+
+class SetCageCrease(model.Record):
+    kind: Literal["set_cage_crease"]
+    feature: model.Identifier
+    edge: tuple[int, int]
+    sharpness: Literal["hard"] | Annotated[FiniteFloat, Field(ge=0, le=4)]
+
+
+class MoveCageVertex(model.Record):
+    kind: Literal["move_cage_vertex"]
+    feature: model.Identifier
+    vertex: Annotated[int, Field(ge=0)]
+    position: model.Vector
+
+
+class ExtrudeCageQuad(model.Record):
+    kind: Literal["extrude_cage_quad"]
+    feature: model.Identifier
+    quad: Annotated[int, Field(ge=0)] | None = None
+    outward: model.FaceSide | None = None
+    near: model.Vector | None = None
+    distance: Annotated[FiniteFloat, Field(gt=0)]
+    interface: model.Identifier | None = None
+
+    @model_validator(mode="after")
+    def check_face_reference(self):
+        if self.quad is None and self.outward is None or self.near is not None and self.outward is None:
+            raise ValueError("请指定笼面号，或用外法向和靠近位置确定笼面。")
+        return self
+
+
+class CagePlan(model.Record):
+    action: Literal["change","clarify","other"]
+    message: str
+    commands: list[Annotated[AddBranchedHandle | SetCageCrease | MoveCageVertex | ExtrudeCageQuad,
+                             Field(discriminator="kind")]] = Field(default_factory=list)
+
+
 class RecoveredDimension(model.Record):
     dimension: Literal["hole_diameter", "pocket_depth"]
     original_mm: Annotated[FiniteFloat, Field(gt=0)]
@@ -153,7 +201,8 @@ class SetPublication(model.Record):
 Action = Annotated[
     SetParameter | SetConfiguration | SetDesignCheck | SetMaterial | AddFeature | ReplaceFeature | RemoveFeature
     | SetOutputs | SetSuppression | SetPublication | SetManufacturingMark | SetMachiningPlan | RecognizeStepCuts
-    | SetDesignExperiment | AdoptExperimentWinner | geometry_sets.DefineSet | geometry_sets.MoveMember,
+    | SetDesignExperiment | AdoptExperimentWinner | geometry_sets.DefineSet | geometry_sets.MoveMember
+    | AddBranchedHandle | SetCageCrease | MoveCageVertex | ExtrudeCageQuad,
     Field(discriminator="kind"),
 ]
 
@@ -355,6 +404,46 @@ class ModelService:
         if conversation is not None:
             user_input["conversation"] = conversation
         group_request = request.casefold()
+        cage_features = [f for f in draft.features if isinstance(f, model.BranchedCage)]
+        cage_words = ("三叉", "三岔", "分叉", "分支手柄", "分支控制", "分支细分", "半锐", "控制棱", "branched", "three-port", "three-ended", "semi-sharp")
+        contextual_words = ("刚才", "刚刚", "这条", "折痕", "挤出", "笼面", "顶点", "crease", "that edge", "extrude", "vertex")
+        if any(word in group_request for word in cage_words) or (
+                cage_features and any(word in group_request for word in contextual_words)):
+            context = conversation or {}
+            part = context.get("focused_part") or {}
+            edits = [cmd for item in context.get("history", []) if item.get("confirmed_revision")
+                     and (item.get("document") or {}).get("id") == part.get("id")
+                     and item["confirmed_revision"] <= part.get("revision",0) for cmd in item.get("cage_edits",[])]
+            from .branched_cage import quad_frames
+            cages = []
+            for cage in cage_features:
+                centers, normals = quad_frames(cage)
+                cages.append({**cage.model_dump(exclude_defaults=True), "face_frames":[
+                    {"quad":i, "center_mm":center.round(6).tolist(), "normal":normal.round(6).tolist()}
+                    for i,(center,normal) in enumerate(zip(centers,normals,strict=True))]})
+            intent = self.complete(
+                "Plan editable branched subdivision cage changes in the focused part. Reply in the user's language. "
+                "Use other for queries, negations, cross-document requests or any task requiring other operations. "
+                "For a three-ended T handle use add_branched_handle with a new ASCII id. All three fixed ports have "
+                "the same port_width and port_height, default 10 by 6 mm. The three reaches are center-to-end distances "
+                "in mm. Omit fields for unspecified dimensions. For a selected or previous cage edge copy its two "
+                "integer vertices and source feature exactly in set_cage_crease. Hard means sharpness='hard', "
+                "smooth means 0 and semi-sharp means a level above 0 through 4. To add another arm use "
+                "extrude_cage_quad. For a physical description such as a rear central face, set outward to the signed "
+                "project axis, and near to the intended face center from face_frames. Supply quad only if the user "
+                "gives a face number. If several frames match equally, clarify. Use move_cage_vertex for a free control point. "
+                "If the intent or the referenced edge is ambiguous, clarify. Never substitute a similarly numbered "
+                "edge in a different part. Unrelated outputs will be retained. Return JSON matching: "
+                + json.dumps(CagePlan.model_json_schema(),ensure_ascii=False), CagePlan, {
+                    "request":request, "part":part.get("name"), "occupied_feature_ids":[f.id for f in draft.features],
+                    "cages":cages, "selected_feature":selection,
+                    "selected_edges":[s for s in context.get("selected",[]) if s.get("kind")=="cage_edge"],
+                    "recent_confirmed_cage_edits":edits[-6:], "previous_error":feedback,
+                })
+            if intent.action == "clarify":
+                return Plan(action="clarify",message=intent.message)
+            if intent.action == "change" and intent.commands:
+                return Plan(action="change", message=intent.message, commands=intent.commands)
         if draft.geometry_sets and any(word in group_request for word in
                                        ("几何集", "有序集", "geometry set", "geometrical set", "ordered set")):
             part = (conversation or {}).get("focused_part") or {}
@@ -664,6 +753,49 @@ def apply_plan(draft: Draft, plan: Plan, experiment_reports=None) -> model.Docum
                 del machining[command.id]
             else:
                 machining[command.id] = command.machining
+        elif isinstance(command, AddBranchedHandle):
+            if command.id in features:
+                raise InvalidPlan(f"特征 {command.id} 已存在。")
+            preset = json.loads((Path(__file__).with_name("data")/"three_port_handle.json").read_text(encoding="utf-8"))
+            half = command.port_width / 2
+            if min(command.left_reach, command.right_reach, command.stem_reach) <= half:
+                raise InvalidPlan("端部距中心的距离须大于接口半宽。")
+            x_by_station = {-24:-command.left_reach, -5:-half, 5:half, 24:command.right_reach}
+            y_by_station = {-26:-command.stem_reach, -5:-half, 5:half}
+            preset["vertices"] = [(x_by_station[x], y_by_station[y], z * command.port_height / 6)
+                                  for x,y,z in preset["vertices"]]
+            features[command.id] = model.BranchedCage(kind="branched_cage",id=command.id,**preset)
+            outputs.append(command.id)
+        elif isinstance(command, (SetCageCrease, MoveCageVertex, ExtrudeCageQuad)):
+            cage = features.get(command.feature)
+            if not isinstance(cage,model.BranchedCage):
+                raise InvalidPlan("请指定当前零件内的分支控制笼。")
+            if isinstance(command, ExtrudeCageQuad):
+                from .branched_cage import extrude_quad, locate_quad
+                try:
+                    index = locate_quad(cage,command.outward,command.near,command.quad) if command.outward else command.quad
+                    features[cage.id] = extrude_quad(cage,index,command.distance,command.interface)
+                except ValueError as error:
+                    raise InvalidPlan(str(error)) from error
+            elif isinstance(command,MoveCageVertex):
+                if command.vertex >= len(cage.vertices) or any(command.vertex in cage.quads[i.quad] for i in cage.interfaces):
+                    raise InvalidPlan("请选择有效且位于固定接口以外的笼顶点。")
+                points = list(cage.vertices)
+                points[command.vertex] = command.position
+                features[cage.id] = cage.model_copy(update={"vertices":points})
+            else:
+                edge = tuple(sorted(command.edge))
+                if edge not in cage.edges():
+                    raise InvalidPlan("请选择该控制笼中存在的棱。")
+                if edge in cage.interface_edges():
+                    raise InvalidPlan("固定接口边界不能编辑折痕。")
+                hard = [e for e in cage.crease_edges if tuple(sorted(e)) != edge]
+                semi = [mark for mark in cage.semi_sharp_edges if tuple(sorted(mark.edge)) != edge]
+                if command.sharpness == "hard":
+                    hard.append(edge)
+                elif command.sharpness:
+                    semi.append(model.SemiSharpEdge(edge=edge,sharpness=command.sharpness))
+                features[cage.id] = cage.model_copy(update={"crease_edges":hard,"semi_sharp_edges":semi})
         elif isinstance(command, AddFeature):
             feature = command.feature
             if isinstance(feature, model.AssetImport):
@@ -757,6 +889,15 @@ surface_region_deform with the selected 1-based periodic_pole, motion axis, ampl
 For a blind hole at the center of a picked face, use its exact reference in support and its kernel-computed
 center_uv_mm as the hole center. Set the requested positive depth in millimeters. The CAD kernel cuts inward
 from the selected support. The screen hit point and CAD XYZ are not the plane's local UV coordinates.
+For a three-ended branched handle use add_branched_handle (id), then set_outputs. This independent preset
+has three pinned planar mounting interfaces and an editable Catmull-Clark quad mesh. For custom topology
+use add_feature with kind branched_cage, vertices, quads and named interfaces. To edit exactly one control
+edge use set_cage_crease (feature, edge, sharpness): "hard" for a hard crease, a number from 0 to 4 for its
+semi-sharp subdivision level, zero to smooth it. A cage_edge selection has the source feature and zero-based
+vertex pair. Resolve "that edge" from this selection or the confirmed change in this part. To move a free
+control point use move_cage_vertex (feature, vertex, absolute position in mm). Preserve the interfaces.
+To create another branch use extrude_cage_quad (feature, quad index, distance in mm and optional new
+interface name). Select the starting quad by its physical position and outward normal in the current cage.
 For a mirrored handle cage, use subdivision_cage with X stations and ordered positive-Y half_profile
 pairs [y,z]. The top and bottom centerline points have y=0. Crease columns select longitudinal cage
 edges. Refinements select a zero-based station span and half-profile column and can move the new center

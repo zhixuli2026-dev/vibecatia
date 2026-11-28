@@ -3,6 +3,7 @@ import type { RecognizedSheetReport } from "./api";
 import type { ScanSurfaceReport } from "./api";
 import { ScanCylinderEditor } from "./ScanCylinderEditor";
 import { gripStations, SubdivisionEditor } from "./SubdivisionEditor";
+import { BranchedCageEditor, threePortHandle } from "./BranchedCageEditor";
 import type { FormEvent, ReactNode } from "react";
 import type { DatumAxisReference, DatumPlaneReference, Dimension, Document, EdgeReference, Feature, HoleCenter, PlanarFaceReference, PlaneSupport } from "./api";
 import { DatumAxisSelect, DatumPlaneSelect, datumPlanes } from "./DatumSelection";
@@ -20,7 +21,7 @@ const planes = ["XY", "XZ", "YZ"];
 const sides = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
 const types = ["extrude", "revolve", "loft", "sweep", "holes", "boolean", "transform", "mirror",
   "fillet", "chamfer", "shell", "pocket", "groove", "rib", "draft", "rectangular_pattern", "circular_pattern", "sheet_metal", "sheet_tray",
-  "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet", "scan_cylinder", "scan_freeform", "subdivision_cage"] as const;
+  "sheet_emboss", "mold_tooling", "structural_frame", "recognized_sheet", "scan_cylinder", "scan_freeform", "subdivision_cage", "branched_cage"] as const;
 type Kind = typeof types[number];
 type Vector = [Dimension, Dimension, Dimension];
 type FrameWeld = { id: string; vertex: number; leg: Dimension; length: Dimension };
@@ -100,6 +101,7 @@ function starter(type: Kind, document: Document, sketch: string, body: string, s
         scans: stations.slice(0, -1), check_scans: stations.slice(-1), tolerance_mm: .1};
     }
     case "subdivision_cage": return {...common, stations:gripStations(), crease_columns:[], refinements:[]};
+    case "branched_cage": return {...common,...threePortHandle,crease_edges:[],semi_sharp_edges:[]};
     case "rectangular_pattern": return { ...common, source: body, directions: [{ axis: "X", count: 2, spacing: 100 }], merge: false };
     case "circular_pattern": return { ...common, source: body, axis: "Z", origin: [0, 0, 0], count: 4, angle: 360, merge: false };
     case "sheet_metal": return { ...common, width: 40, thickness: 2, k_factor: 0.4,
@@ -154,6 +156,8 @@ type Props = {
   selection: string;
   recognized?: RecognizedSheetReport;
   scanReport?: ScanSurfaceReport;
+  cageEdge?:[number,number];
+  extrudeCage:(feature:Feature, quad:number, distance:number, port?:string)=>Promise<Feature>;
   measurements?: Measurements;
   face?: PlanarFaceReference;
   edge?: EdgeReference;
@@ -163,7 +167,7 @@ type Props = {
   cancel: () => void;
 };
 
-export function FeatureEditor({ document, selection, recognized, scanReport, measurements, face, edge, initialKind, existing, apply, cancel }: Props) {
+export function FeatureEditor({ document, selection, recognized, scanReport, cageEdge, extrudeCage, measurements, face, edge, initialKind, existing, apply, cancel }: Props) {
   const prior = existing ? document.features.slice(0, document.features.findIndex(item => item.id === existing.id)) : document.features;
   const sketches = prior.filter(isSketch).map(item => item.id);
   const allBodies = prior.filter(canSupplySolid).map(item => item.id);
@@ -174,7 +178,7 @@ export function FeatureEditor({ document, selection, recognized, scanReport, mea
     if (type === "recognized_sheet") return prior.some(item => item.kind === "step_import");
     if (type === "scan_cylinder") return prior.some(item => item.kind === "xyz_import");
     if (type === "scan_freeform") return prior.filter(item => item.kind === "xyz_import").length >= 2;
-    if (type === "sheet_metal" || type === "sheet_tray" || type === "subdivision_cage") return true;
+    if (type === "sheet_metal" || type === "sheet_tray" || type === "subdivision_cage" || type === "branched_cage") return true;
     if (type === "sheet_emboss") return trayBodies.length > 0;
     if (type === "loft") return sketches.length >= 2;
     if (type === "pocket" || type === "groove") return sketches.length > 0 && operands.length > 0;
@@ -183,6 +187,7 @@ export function FeatureEditor({ document, selection, recognized, scanReport, mea
   });
   const make = (kind: Kind) => starter(kind, document, preferred(sketches, selection), preferred(operands, selection), sketches, face, edge);
   const [feature, setFeature] = useState<Feature>(() => existing ?? make(initialKind ?? available[0]));
+  const [editingTopology,setEditingTopology] = useState(false);
   const parameters = Object.keys(document.parameters);
   const change = (key: string, value: unknown) => setFeature(previous => ({ ...previous, [key]: value }));
   const pick = (key: string, label: string, options: string[], fallback = "") => <Choice label={label}
@@ -662,6 +667,13 @@ export function FeatureEditor({ document, selection, recognized, scanReport, mea
         </>;
       }
       case "subdivision_cage": return <SubdivisionEditor feature={feature} change={change}/>;
+      case "branched_cage": return <BranchedCageEditor feature={feature} initialEdge={cageEdge}
+        pending={editingTopology} extrude={async (quad,distance,port) => {
+          setEditingTopology(true);
+          try { setFeature(await extrudeCage(feature,quad,distance,port)); }
+          finally { setEditingTopology(false); }
+        }}
+        patch={fields=>setFeature(previous=>({...previous,...fields}))}/>;
       case "scan_freeform":
       case "scan_cylinder": return <ScanCylinderEditor feature={feature} report={scanReport}
         sources={prior.filter(item=>item.kind === "xyz_import")} change={change}/>;
@@ -720,12 +732,12 @@ export function FeatureEditor({ document, selection, recognized, scanReport, mea
     <header className="section-head"><h2>{existing ? "编辑 " + existing.id : "添加实体特征"}</h2>
       <button onClick={cancel}>关闭特征编辑器</button></header>
     <form onSubmit={submit}>
-      {existing ? <p>{kinds[feature.kind]}</p> : <label>特征类型<select aria-label="特征类型" value={feature.kind}
+      {existing ? <p>{kinds[feature.kind]}</p> : <label>特征类型<select aria-label="特征类型" value={feature.kind} disabled={editingTopology}
         onChange={event => setFeature(make(event.target.value as Kind))}>
         {available.map(kind => <option key={kind} value={kind}>{kinds[kind]}</option>)}
       </select></label>}
       <div className="feature-fields">{fields()}</div>
-      <button className="primary" type="submit" disabled={feature.kind === "boolean" && feature.base === feature.tool}>应用特征</button>
+      <button className="primary" type="submit" disabled={editingTopology || (feature.kind === "boolean" && feature.base === feature.tool)}>应用特征</button>
     </form>
   </section>;
 }
