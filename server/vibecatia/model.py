@@ -4,7 +4,7 @@ from math import hypot, prod
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints, field_validator, model_validator
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")]
 PlaneName = Literal["XY", "XZ", "YZ"]
@@ -1524,6 +1524,20 @@ class BlendBoundary(SurfaceBoundary):
     continuity: Literal["g0", "g1", "g2", "g3"] = "g0"
 
 
+class BlendCoupling(Record):
+    first: Annotated[FiniteFloat, Field(gt=0, lt=1)]
+    second: Annotated[FiniteFloat, Field(gt=0, lt=1)]
+
+
+class BlendTensionLaw(Record):
+    kind: Literal["linear", "smoothstep"]
+    end: Annotated[FiniteFloat, Field(gt=0, le=3)]
+
+    def at(self, fraction, start):
+        weight = fraction if self.kind == "linear" else fraction**2 * (3 - 2*fraction)
+        return start + (self.end - start)*weight
+
+
 class SurfaceBlend(Record):
     kind: Literal["surface_blend"]
     id: Identifier
@@ -1531,12 +1545,23 @@ class SurfaceBlend(Record):
     second: BlendBoundary
     tension_first: Annotated[FiniteFloat, Field(gt=0, le=3)] = 1
     tension_second: Annotated[FiniteFloat, Field(gt=0, le=3)] = 1
+    first_law: BlendTensionLaw | None = Field(default=None, exclude_if=lambda value: value is None)
+    second_law: BlendTensionLaw | None = Field(default=None, exclude_if=lambda value: value is None)
+    coupling_points: Annotated[list[BlendCoupling], Field(max_length=16, exclude_if=lambda value: not value)] = Field(default_factory=list)
     reverse_second: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     position_tolerance: Annotated[FiniteFloat, Field(ge=1e-6, le=0.1)] = 0.001
     angle_tolerance: Annotated[FiniteFloat, Field(gt=0, le=10)] = 0.1
     curvature_tolerance: Annotated[FiniteFloat, Field(gt=0, le=1)] = 0.001
     curvature_gradient_tolerance: Annotated[FiniteFloat, Field(ge=1e-9, le=1)] = Field(
         default=0.0001, exclude_if=lambda value: value == 0.0001)
+
+
+    @field_validator("coupling_points")
+    @classmethod
+    def ordered_pairs(cls, pairs):
+        if any(b.first <= a.first or b.second <= a.second for a,b in zip(pairs,pairs[1:])):
+            raise ValueError("两条边上的弧长比例都应由小到大排列，对应点不能重合或交叉。")
+        return pairs
 
 
 class SurfaceMatch(SurfaceBlend):

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { button, enter, newPart, requireTestDeployment, revision, save } from "./support";
+import { button, designTurns, enter, newPart, requireTestDeployment, revision, save } from "./support";
 
 const label = (page: Page, title: string) => page.getByLabel(title, { exact: true });
 const option = (page: Page, title: string, value: string) => label(page, title).selectOption(value);
@@ -316,6 +316,84 @@ test("E41 bridges two boundaries picked in the viewport and proves G2 against bo
   const striped = await view.screenshot();
   await button(page, "反射线").click();
   await expect.poll(async () => (await view.screenshot()).equals(striped)).toBe(false);
+});
+
+async function transitionSupports(page:Page) {
+  await enter(page);
+  const id=await part(page,"E74 双边过渡");
+  const left=await extrude(page,await curve(page,[[-10,0,0],[0,0,0]]),"Y",20);
+  const right=await extrude(page,await curve(page,[[10,0,3],[20,0,3]]),"Y",20);
+  await save(page,id,1);
+  return {id,left,right};
+}
+
+test("E74C sews a G2 transition with manual arc-length correspondence and different end tensions",async({page,request})=>{
+  test.setTimeout(240_000);
+  const {id,left,right}=await transitionSupports(page);
+  const bridge=await command(page,"surface_blend",async()=>{
+    await option(page,"第一边来源",left); await option(page,"第一边定位","x_max");
+    await option(page,"第二边来源",right); await option(page,"第二边定位","x_min");
+    await option(page,"第一边连续性","g2"); await option(page,"第二边连续性","g2");
+    await fill(page,"第一边张力",.65); await option(page,"第一边张力规律","linear"); await fill(page,"第一边末端张力",1.2);
+    await fill(page,"第二边张力",1.1); await option(page,"第二边张力规律","smoothstep"); await fill(page,"第二边末端张力",.75);
+    for(const [i,a,b] of [[1,.28,.4],[2,.7,.62]]){
+      await button(page,"添加对应点").click();
+      await fill(page,`对应点 ${i} 第1边比例`,a); await fill(page,`对应点 ${i} 第2边比例`,b);
+    }
+  },true);
+  const first=await save(page,id,2);
+  const stations=first.measurements.coupled_blends[bridge].stations;
+  expect(stations).toHaveLength(4);
+  const yRatio=(p:number,start:number,end:number)=>(p-start)/(end-start);
+  close(yRatio(stations[1].section_mm[16][1],stations[0].section_mm[16][1],stations[3].section_mm[16][1]),.4);
+  close(stations[1].end_derivatives_mm[0],10*(.65+.55*.28));
+  await button(page,"定位截面 28% → 40%").click();
+  await edit(page,bridge,async()=>{await fill(page,"对应点 1 第2边比例",.75);});
+  await button(page,"预览").click();
+  await expect(page.getByRole("alert")).toContainText("对应点不能重合或交叉");
+  await edit(page,bridge,async()=>{await fill(page,"对应点 1 第2边比例",.34);});
+  await save(page,id,3);
+  const join=await command(page,"surface_join",async()=>{
+    await option(page,"曲面 1",left); await option(page,"曲面 2",bridge);
+    await button(page,"添加曲面").click(); await option(page,"曲面 3",right);
+    await fill(page,"缝合容差 mm",.001);
+  });
+  const joined=await save(page,id,4);
+  expect(joined.document.outputs).toContain(join);
+  const step=await request.get(`/api/projects/${id}/revisions/4/export/step`,{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(step.ok()).toBe(true); expect(await step.text()).toContain("OPEN_SHELL");
+  expect((await revision(request,id,2)).measurements.coupled_blends[bridge].stations[1].second_ratio).toBe(.4);
+});
+
+test("E74D real conversation tunes one coupling station while preserving both G2 supports and the other law",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const {id,left,right}=await transitionSupports(page);
+  const bridge=await command(page,"surface_blend",async()=>{
+    await option(page,"第一边来源",left); await option(page,"第一边定位","x_max");
+    await option(page,"第二边来源",right); await option(page,"第二边定位","x_min");
+    await option(page,"第一边连续性","g2"); await option(page,"第二边连续性","g2");
+  },true);
+  const original=await save(page,id,2);
+  await page.locator(".feature-list").getByText(bridge,{exact:true}).click();
+  await button(page,"设计对话").click();
+  async function send(prompt:string,n:number) {
+    await label(page,"校验通过后直接保存").check(); await label(page,"设计要求").fill(prompt);
+    await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:130_000});
+    return revision(request,id,n);
+  }
+  const first=await send("调整我选中的桥接面。第一边弧长 28% 和 70% 分别对到第二边 40% 和 62%。第一边张力从 0.65 线性变到 1.2，第二边从 1.1 按 S 形变到 0.75。保留两个 G2 支撑和原来的可见面。",3);
+  const second=await send("沿用刚才的桥接，仅将第一组对应点在第二边的位置改成 34%，其余对应、方向和张力保持。",4);
+  const before=first.document.features.at(-1);
+  expect(before.coupling_points).toEqual([{first:.28,second:.4},{first:.7,second:.62}]);
+  expect(before.first_law).toEqual({kind:"linear",end:1.2});
+  expect(before.second_law).toEqual({kind:"smoothstep",end:.75});
+  expect(second.document.features.at(-1)).toEqual({...before,coupling_points:[{first:.28,second:.34},{first:.7,second:.62}]});
+  expect(second.document.outputs).toEqual(original.document.outputs);
+  expect(second.document.features.slice(0,-1)).toEqual(original.document.features.slice(0,-1));
+  expect(second.measurements.coupled_blends[bridge].stations[1].section_mm[16][1]).not.toBeCloseTo(
+    first.measurements.coupled_blends[bridge].stations[1].section_mm[16][1],2);
 });
 
 test("E53 distinguishes G2 from G3 and constructs a measured G3 bridge to two exact edges", async ({ page }) => {

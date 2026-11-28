@@ -13,6 +13,7 @@ from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 from OCP.BRepLib import BRepLib
 from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
 from OCP.BRepTools import BRepTools
+from OCP.GCPnts import GCPnts_AbscissaPoint
 from OCP.Geom2dAdaptor import Geom2dAdaptor_Curve
 from OCP.GeomAbs import GeomAbs_C0, GeomAbs_C2, GeomAbs_G1
 from OCP.GeomAdaptor import GeomAdaptor_Curve, GeomAdaptor_Surface
@@ -20,8 +21,8 @@ from OCP.GeomPlate import GeomPlate_BuildPlateSurface, GeomPlate_CurveConstraint
 from OCP.GeomProjLib import GeomProjLib
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.TopAbs import TopAbs_IN, TopAbs_ON
-from OCP.gp import gp_Pnt, gp_Pnt2d
-from scipy.interpolate import make_interp_spline
+from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec
+from scipy.interpolate import PchipInterpolator, make_interp_spline
 from scipy.spatial.transform import Rotation
 
 from . import inspection_model, model, topology
@@ -361,7 +362,8 @@ def fill(feature, shapes, wire, dim):
                 options = options.model_copy(update={"first": options.first.model_copy(update={"continuity": edges[first][2]}),
                                                      "second": options.second.model_copy(update={"continuity": edges[second][2]})})
                 try:
-                    patch = _patch_from_rows(_bridge_poles(edges[first][:2], edges[second][:2], options, 33))
+                    fractions = np.linspace(0,1,33)
+                    patch = _patch_from_rows(_bridge_poles(edges[first][:2], edges[second][:2], options, fractions), fractions)
                     if meets_constraints(patch):
                         return patch
                 except (RuntimeError, ValueError):
@@ -388,11 +390,34 @@ def fill(feature, shapes, wire, dim):
     return patch
 
 
-def _endpoint(edge, support, geometry, fraction, displacement, level, tension):
-    point = edge.position_at(fraction)
+def _rail_sampler(edge, level, precise):
+    if not precise:
+        return lambda t: (edge.position_at(t), edge.tangent_at(t) if level != "g0" else None)
+    curve = edge.geom_adaptor()
+    start, end = curve.FirstParameter(), curve.LastParameter()
+    length = GCPnts_AbscissaPoint.Length_s(curve, start, end, 1e-10)
+    forward = edge.is_forward
+
+    def sample(t):
+        ratio = t if forward else 1 - t
+        if ratio in (0.,1.):
+            u = start if ratio == 0 else end
+        else:
+            solution = GCPnts_AbscissaPoint(1e-10, curve, float(ratio * length), start)
+            if not solution.IsDone():
+                raise ValueError("无法按弧长定位桥接对应点。")
+            u = solution.Parameter()
+        point, tangent = gp_Pnt(), gp_Vec()
+        curve.D1(u,point,tangent)
+        direction = bd.Vector(tangent)
+        return bd.Vector(point), direction if forward else -direction
+    return sample
+
+
+def _endpoint(support, geometry, point, tangent, displacement, level, tension):
     direction, acceleration, third = displacement, bd.Vector(), bd.Vector()
     if level != "g0":
-        tangent = edge.tangent_at(fraction).normalized()
+        tangent = tangent.normalized()
         normal = support.normal_at(point)
         perpendicular = normal.cross(tangent).normalized()
         along = displacement.dot(perpendicular)
@@ -424,7 +449,7 @@ def _end_poles(jet, degree, direction):
     return poles
 
 
-def _bridge_poles(first, second, feature, count):
+def _bridge_poles(first, second, feature, fractions):
     edges = first[0], second[0]
     supports = first[1], second[1]
     degree = 7 if "g3" in (feature.first.continuity, feature.second.continuity) else 5
@@ -436,13 +461,26 @@ def _bridge_poles(first, second, feature, count):
         opposite = (start - edges[1].position_at(1)).length + (end - edges[1].position_at(0)).length
         reverse = opposite < same
     rows = []
-    for fraction in np.linspace(0, 1, count):
-        other = 1 - fraction if reverse else fraction
-        delta = edges[1].position_at(other) - edges[0].position_at(fraction)
+    map_fraction = None
+    precise = bool(feature.coupling_points or feature.first_law or feature.second_law)
+    sample_first = _rail_sampler(edges[0],feature.first.continuity,precise)
+    sample_second = _rail_sampler(edges[1],feature.second.continuity,precise)
+    if feature.coupling_points:
+        map_fraction = PchipInterpolator([0, *(p.first for p in feature.coupling_points), 1],
+                                         [0, *(p.second for p in feature.coupling_points), 1])
+    for fraction in fractions:
+        coupled = float(map_fraction(fraction)) if map_fraction else fraction
+        coupled = min(1.0,max(0.0,coupled))
+        other = 1 - coupled if reverse else coupled
+        left_point, left_tangent = sample_first(fraction)
+        right_point, right_tangent = sample_second(other)
+        delta = right_point - left_point
         if delta.length <= feature.position_tolerance:
             raise ValueError("桥接边有重合或跨度小于允许位置偏差。")
-        left = _endpoint(edges[0], supports[0], geometry[0], fraction, delta, feature.first.continuity, feature.tension_first)
-        right = _endpoint(edges[1], supports[1], geometry[1], other, delta, feature.second.continuity, feature.tension_second)
+        left_tension = feature.first_law.at(fraction,feature.tension_first) if feature.first_law else feature.tension_first
+        right_tension = feature.second_law.at(coupled,feature.tension_second) if feature.second_law else feature.tension_second
+        left = _endpoint(supports[0], geometry[0], left_point,left_tangent,delta,feature.first.continuity,left_tension)
+        right = _endpoint(supports[1], geometry[1], right_point,right_tangent,delta,feature.second.continuity,right_tension)
         poles = [*_end_poles(left, degree, 1), *reversed(_end_poles(right, degree, -1))]
         if any((right - left).dot(delta) < -delta.length ** 2 * 0.05 for left, right in zip(poles, poles[1:])):
             raise ValueError("桥接对应点可能扭转，请调整第二条边方向或降低张力。")
@@ -450,15 +488,31 @@ def _bridge_poles(first, second, feature, count):
     return rows
 
 
-def _patch_from_rows(rows):
+def _patch_from_rows(rows, fractions):
     count = len(rows[0])
-    curve = make_interp_spline(np.linspace(0, 1, len(rows)), np.asarray(rows), k=5 if count == 8 else 3)
+    curve = make_interp_spline(fractions, np.asarray(rows), k=5 if count == 8 else 3)
     return tensor_face(np.moveaxis(curve.c, 0, 1), ((0, 1), (count, count), count - 1), _spline_description(curve))
 
 
 def blend(shapes, feature):
     first, second = (one_edge(shapes, boundary) for boundary in (feature.first, feature.second))
     return _bridge(first, second, feature)
+
+
+def coupling_report(face, feature):
+    geometry = BRep_Tool.Surface_s(face.wrapped)
+    stations = [(0.,0.), *((p.first,p.second) for p in feature.coupling_points), (1.,1.)]
+    result = []
+    for first_ratio,second_ratio in stations:
+        points = [geometry.Value(float(u),first_ratio).Coord() for u in np.linspace(0,1,17)]
+        magnitudes = []
+        for u in (0.,1.):
+            p,du,dv = gp_Pnt(),gp_Vec(),gp_Vec()
+            geometry.D1(u, first_ratio, p, du, dv)
+            magnitudes.append(du.Magnitude())
+        result.append({"first_ratio":first_ratio, "second_ratio":second_ratio, "section_mm":points,
+                       "end_derivatives_mm":magnitudes})
+    return {"stations":result}
 
 
 def _bridge(first, second, feature):
@@ -468,8 +522,14 @@ def _bridge(first, second, feature):
                                                  angle_tolerance=feature.angle_tolerance, curvature_tolerance=feature.curvature_tolerance,
                                                  curvature_gradient_tolerance=feature.curvature_gradient_tolerance
                                                  if "g3" in (feature.first.continuity, feature.second.continuity) else None)
-    for count in (17, 33, 65):
-        patch = _patch_from_rows(_bridge_poles(first, second, feature, count))
+    varying = bool(feature.coupling_points or feature.first_law or feature.second_law)
+    counts = (17, 33, 65, 129) if varying else (17, 33, 65)
+    for count in counts:
+        # Include each explicit station in the interpolation grid so its section survives fitting.
+        stations = np.asarray([0, *(p.first for p in feature.coupling_points), 1],dtype=float)
+        samples = (1 - np.cos(np.linspace(0,np.pi,count)))/2 if varying else np.linspace(0,1,count)
+        fractions = sorted([*stations, *(t for t in samples if min(abs(stations-t)) > 1e-8)])
+        patch = _patch_from_rows(_bridge_poles(first, second, feature, fractions),fractions)
         if not patch.is_valid:
             continue
         checks = (_profile_report(edge, support or patch, patch, request) for edge, support in (first, second))

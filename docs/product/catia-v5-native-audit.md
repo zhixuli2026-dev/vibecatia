@@ -111,7 +111,7 @@ E70 已通过无历史板件的孔与矩形盲腔识别。双浏览器完成分�
 | 有分支的细分造型 | 已验证选中单段笼棱并在后续对话调整折痕，保留三个固定端口。独立 STEP 回读检查共享边、光滑接缝和分叉顶点附近的法向。旧版可恢复，再从指定面挤出第四端口。 |
 | 多组件协同拆装 | 已验证三件装配、两段维修过程，定位相撞实例、段号和段内进度。纠正导销后复查整段净距下界，回读原修订仍能定位碰撞。 |
 
-这三组扩展工件均已有手工操作、真实模型对话和独立几何或轨迹验证。自由曲面仍有一个可独立复现的桥接缺口。现有桥接沿两条有向边按相同比例对应，两个支撑侧各有一个恒定张力。下一组工件需验证不同弧长位置间的人工对应点，以及同一条边上随位置变化的张力，检查编辑后的两侧连续性和 STEP 回读。 [桥接内核](../../server/vibecatia/surface_editing.py) · [原生桥接工作流](https://catiahelp.azurewebsites.net/English/GsdUserMap/gsd-t-Surfaces-Blend.htm) · [分支笼的适用条件](../decisions/0015-branched-subdivision.md) · [拆装轨迹的计算条件](../decisions/0011-rigid-service-paths.md)
+这三组扩展工件均已有手工操作、真实模型对话和独立几何或轨迹验证。E74C/D 另验证了两条开放支撑边上不同弧长位置的人工对应、两侧分别变张力、G2 接合、缝合和 STEP 回读。自由曲面仍需闭合边界的起缝控制、跨多个支撑面的边链和脊线驱动配对工件。 [弧长与张力实测](../quality/implementation-status.md#按弧长配对的变张力桥接) · [原生桥接工作流](https://catiahelp.azurewebsites.net/English/GsdUserMap/gsd-t-Surfaces-Blend.htm) · [分支笼的适用条件](../decisions/0015-branched-subdivision.md) · [拆装轨迹的计算条件](../decisions/0011-rigid-service-paths.md)
 
 ## 本轮验证证据
 

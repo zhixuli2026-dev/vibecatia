@@ -961,7 +961,12 @@ in the corresponding boundary, e.g. first: {"source":"upper_skin","edge": <exact
 "continuity":"g2"}. The two sources can be separate support surfaces. If several support faces own the edge,
 use the exact selected support face's point for support_point or ask which side. Do not replace an exact pick
 with an estimated coordinate or a guessed source. A named X/Y/Z extreme may use side such as x_max only when
-it identifies a whole edge. For separate near-linear edges with an explicit maximum shape movement,
+it identifies a whole edge. Optional coupling_points are ordered pairs {first,second}, fractions strictly
+between 0 and 1 of each oriented boundary's arc length. Omit both end points, which are implicit.
+Each side's start tension is tension_first or tension_second. For varying tension use first_law or second_law
+with kind linear or smoothstep (S shaped) and end tension. All tensions are positive and at most 3.
+Preserve all other coupling points, orientation, continuity and support selections when tuning one value.
+For separate near-linear edges with an explicit maximum shape movement,
 surface_heal uses fixed, moving and maximum_displacement; fixed preserves the original reference.
 For an editable independent 2D layout use layout_view with one reusable detail definition per distinct motif.
 Each detail has named holes (id, local center and diameter) and an optional closed outline. Each placement

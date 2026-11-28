@@ -380,6 +380,18 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
       case "surface_blend": case "surface_match": {
         const matching = feature.kind === "surface_match";
         const candidates = matching ? surfaces : [...new Set([...surfaces, ...curves])];
+        const pairs = (feature.coupling_points ?? []) as {first:number;second:number}[];
+        function tensionLaw(side:"first"|"second", title:string) {
+          const key=side+"_law";
+          const law=feature[key] as {kind:"linear"|"smoothstep";end:number} | undefined;
+          return <><label>{title}张力规律<select aria-label={title+"张力规律"} value={law?.kind ?? "constant"}
+            onChange={e=>change(key,e.target.value==="constant" ? undefined : {
+              kind:e.target.value,end:law?.end ?? Number(feature["tension_"+side] ?? 1)})}>
+            <option value="constant">恒定</option><option value="linear">线性</option><option value="smoothstep">S 形</option>
+          </select></label>
+          {law && <label>{title}末端张力<input type="number" step="any" min="0.000001" max="3" required
+            value={law.end} onChange={e=>change(key,{...law,end:e.target.valueAsNumber || 0})}/></label>}</>;
+        }
         return <>{boundary(matching ? "固定边" : "第一边", feature.first as Boundary, value => change("first", value), candidates)}
         {boundary(matching ? "待匹配边" : "第二边", feature.second as Boundary, value => change("second", value), candidates)}
         {matching && <>
@@ -396,6 +408,21 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
           <option value="auto">自动配对</option><option value="false">正向</option><option value="true">反向</option>
         </select></label>
         {decimal("tension_first", "第一边张力", 1, 0.000001, 3)}{decimal("tension_second", "第二边张力", 1, 0.000001, 3)}
+        {tensionLaw("first","第一边")}{tensionLaw("second","第二边")}
+        <fieldset><legend>两边弧长对应</legend>
+          {pairs.map((pair,i)=><div className="feature-row" key={i}>{(["first","second"] as const).map((side,k)=>
+            <label key={side}>对应点 {i+1} · 第{k+1}边比例
+              <input type="number" aria-label={`对应点 ${i+1} 第${k+1}边比例`} min="0.000001" max=".999999" step="any" required
+                value={pair[side]} onChange={e=>change("coupling_points",pairs.map((p,j)=>j===i?
+                  {...p,[side]:e.target.valueAsNumber || 0}:p))}/></label>)}
+            <button type="button" onClick={()=>change("coupling_points",pairs.filter((_,j)=>j!==i))}>移除对应点 {i+1}</button>
+          </div>)}
+          {!!pairs.length && <p>沿配对方向从 0 到 1 量取弧长比例。两侧的对应点应依次递增。</p>}
+          <button type="button" disabled={pairs.length>=16} onClick={()=>{
+            const last=pairs.at(-1);
+            change("coupling_points",[...pairs,{first:((last?.first ?? 0)+1)/2,second:((last?.second ?? 0)+1)/2}]);
+          }}>添加对应点</button>
+        </fieldset>
         {decimal("position_tolerance", "桥接位置容差 mm", 0.001, 0.000001, 0.1)}
         {decimal("angle_tolerance", "桥接角度容差 °", 0.1, 0.000001, 10)}
         {decimal("curvature_tolerance", "桥接曲率容差 1/mm", 0.001, 0.000001, 1)}

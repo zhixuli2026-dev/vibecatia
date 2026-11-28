@@ -413,6 +413,12 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 
 对话可用 `add_branched_handle` 建立三端手柄。默认接口宽高分别为 10、6 mm，左右和柄端距中心分别为 24、24、26 mm，也可指定这五个尺寸。`set_cage_crease`、`move_cage_vertex`、`extrude_cage_quad` 分别修改一段棱、一个自由顶点和一个笼面。选区 `{kind:"cage_edge",source,vertices}` 按零件和修订校验，保存棱两端和中点坐标。测量字段 `branched_cages` 提供每个接口的面积和中心、非常规顶点价数、每条硬折痕夹角和光滑接缝的最大测量间隙及夹角。 [工程曲面转换](../decisions/0015-branched-subdivision.md)
 
+## 自由曲面桥接的截面对应与张力
+
+`surface_blend` 的 `first`、`second` 继续引用两条开放边及各自支撑面。`coupling_points` 最多有 16 对位置，分别给出两边沿已选配对方向行进的归一化弧长比例。起终点默认为 (0, 0) 和 (1, 1)。内部位置须严格位于端点之间，两列顺序均递增。反转第二条边会改变在其上的量取方向。服务端用单调分段三次插值确定两组对应点之间的配对，并在建立工程样条时显式纳入每个指定截面。
+
+`tension_first` 和 `tension_second` 给出起端张力。`first_law`、`second_law` 可各自指定 `kind` 与末端张力 `end`。`linear` 沿各自边的弧长线性变化，`smoothstep` 使用端点斜率为零的三次 S 形规律。省略规律时张力恒定。测量报告 `coupled_blends` 为每个指定截面及两个端部保存实算的 17 个 XYZ 点，以及横向参数在两端的一阶导数长度。接口继续按各支撑要求检查位置、切向和曲率。 [几何实现](../../server/vibecatia/surface_editing.py) · [STEP 工件](../../tests/test_bridge_coupling.py)
+
 ## 混合零件中的嵌套几何集
 
 确认过的对话变更会记录移动特征、目标集合和当时的前插成员。下一条消息引用“刚才移动的曲面”时可以区分被移动的对象和用于定位顺序的另一个成员。

@@ -496,6 +496,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
 
     shapes, sketches, flat_profiles, datums, laminates, molds = {}, {}, {}, {}, {}, {}
     panel_retention = {}
+    coupled_blends = {}
     frame_reports = {}
     layouts = {}
     recognized_sheets = {}
@@ -606,6 +607,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                 shape, region_deformations[feature.id] = surface_region_deform.deform(shapes[feature.surface], feature)
             else:
                 shape = _build(feature, shapes, datums, dim, sources)
+                if feature.kind == "surface_blend" and (feature.coupling_points or feature.first_law or feature.second_law):
+                    coupled_blends[feature.id] = surface_operations.surface_editing.coupling_report(shape,feature)
             if isinstance(shape, bd.ShapeList):
                 shape = bd.Compound(children=list(shape))
             if shape is None or not shape.is_valid:
@@ -665,6 +668,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
         engineering["branched_cages"] = branched_cages
     if panel_retention:
         engineering["panel_retention"] = panel_retention
+    if coupled_blends:
+        engineering["coupled_blends"] = coupled_blends
     if region_deformations:
         engineering["region_deformations"] = region_deformations
     if document.machining_plans:

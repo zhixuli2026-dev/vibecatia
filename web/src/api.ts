@@ -259,6 +259,8 @@ export type Measurements = {
     crease_angle_range_deg:[number,number] | null; cage_lines:Point3[][]}>;
   scan_surfaces?: Record<string, ScanSurfaceReport>;
   scan_patches?: Record<string, ScanPatchReport>;
+  coupled_blends?: Record<string,{stations:{first_ratio:number;second_ratio:number;section_mm:Point3[];
+    end_derivatives_mm:[number,number]}[]}>;
   branched_cages?: Record<string,{cage_vertices:number; cage_quads:number; control_edges:[number,number][];
     cage_lines:Point3[][]; extraordinary_vertices:Record<string,number>; max_seam_gap_mm:number;
     max_smooth_angle_deg:number; crease_angle_deg:Record<string,number>; samples_per_seam:number;

@@ -1114,6 +1114,15 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
               <div><dt>均方根偏差</dt><dd>{number.format(panelRetention.rms_deviation_mm)} mm</dd></div>
               <div><dt>测点</dt><dd>{panelRetention.sample_count}</dd></div></dl>
           </section>}
+          {measurements?.coupled_blends?.[selected] && <section className="measurements" aria-label="桥接对应截面">
+            <h2>桥接对应截面</h2>
+            <dl>{measurements.coupled_blends[selected].stations.map(station=>{
+              const title=number.format(station.first_ratio*100)+"% → "+number.format(station.second_ratio*100)+"%";
+              return <div key={station.first_ratio}><dt>{title}</dt><dd>
+                <button onClick={()=>markFeature(station.section_mm[8],title,[station.section_mm])}>定位截面 {title}</button>
+              </dd></div>;
+            })}</dl>
+          </section>}
           {regionDeformation && <section className="measurements" aria-label="曲面区域位移">
             <h2>曲面区域位移</h2>
             <dl><div><dt>全域位移上界</dt><dd>{number.format(regionDeformation.maximum_upper_bound_mm)} mm</dd></div>
