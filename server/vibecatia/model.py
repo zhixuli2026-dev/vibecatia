@@ -1543,6 +1543,12 @@ class BlendTensionLaw(Record):
 class BlendClosingPoints(Record):
     first: Vector
     second: Vector
+    plane_anchor: Literal["first", "second"] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    def anchored_sides(self):
+        if self.plane_anchor is None:
+            return (0, 1)
+        return (0,) if self.plane_anchor == "first" else (1,)
 
 
 class BlendSpine(Record):
@@ -1595,6 +1601,8 @@ class SurfaceBlend(Record):
 
     @model_validator(mode="after")
     def spine_conditions(self):
+        if self.closing_points and self.closing_points.plane_anchor and not self.spine:
+            raise ValueError("由单点定位截面需要指定脊线。")
         if self.developable and (self.kind != "surface_blend" or self.spine or self.first_chain or self.second_chain
                 or self.closing_points or self.coupling_points or self.first_law or self.second_law
                 or self.tension_first != 1 or self.tension_second != 1):

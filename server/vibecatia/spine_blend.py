@@ -53,6 +53,15 @@ def _intersect(rail, plane, origin, normal, tol):
     return distinct[0]
 
 
+def seam_measurements(feature, stations):
+    picks = feature.closing_points
+    if not picks or not picks.plane_anchor:
+        return {}
+    section = stations[0]["section_mm"]
+    return {"seam_offsets_mm": [(bd.Vector(p)-bd.Vector(q)).length for p, q in
+                                ((picks.first, section[0]), (picks.second, section[-1]))]}
+
+
 def continuity_request(feature, levels=None):
     if levels is None:
         levels = (feature.first.continuity, feature.second.continuity)
@@ -166,4 +175,4 @@ def report(shapes, feature, face):
                 "plane_error_mm": residual,
             }
         )
-    return {"mode": "spine", "stations": stations, **({"periodic": True} if guide.is_closed else {})}
+    return {"mode": "spine", "stations": stations, **seam_measurements(feature, stations), **({"periodic": True} if guide.is_closed else {})}

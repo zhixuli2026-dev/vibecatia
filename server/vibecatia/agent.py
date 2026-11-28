@@ -1083,8 +1083,13 @@ rail once. For closed curves use closing_points to choose the desired branches i
 normal plane. Keep the rail references, closing points, continuity and outputs when switching spines.
 Preserve all other coupling points, orientation, continuity and support selections when tuning one value.
 For an open or closed rail consisting of multiple adjoining supported edges, put the first segment in first or
-second and the subsequent segments in first_chain or second_chain, in traversal order. Open chains may use
-a smooth boundary chain or a named open guide as a spine. Each support junction creates a ruled patch
+second and the subsequent segments in first_chain or second_chain, in traversal order. Chains may use
+a smooth boundary chain or a named guide as a spine. Both limits and the guide must be all open or all
+closed. For a closed ruled collar use spine and optionally closing_points on the two limits in the same
+spine-normal plane. For two exact coplanar points omit closing_points.plane_anchor. If the user asks for one
+picked point to define the plane and the other to choose the nearest intersection, set plane_anchor to
+first or second for the defining point. Keep both original edge picks. To move a seam change only
+closing_points and preserve every boundary segment. Each support junction creates a ruled patch
 at its actual spine-normal plane. A boundary chain used as the guide needs tangent-continuous joints. Each segment
 stores its own source, edge or side, support_point if needed, and continuity. The coupling fractions
 are measured along the entire chain. Do not reset them at joints or omit an unedited continuation.

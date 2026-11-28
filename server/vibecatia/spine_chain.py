@@ -11,7 +11,7 @@ from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
 
 from .blend_chain import Chain
 from .model import BlendBoundary
-from .spine_blend import _limit_curve, _plane_hits, ruled_patch
+from .spine_blend import _limit_curve, _plane_hits, ruled_patch, seam_measurements
 from .surface_editing import _edge_fraction
 from .surface_quality import sewn_shell
 
@@ -50,9 +50,12 @@ def _rails_and_guide(shapes, feature):
         guide = Chain(shapes, [BlendBoundary(source=source)], tol)
     else:
         guide = rails[0 if feature.spine.use == "first" else 1]
-    if feature.closing_points or guide.closed or any(rail.closed for rail in rails):
-        raise ValueError("复合边链的脊线配对目前需要开放脊线与开放边链。")
-    for left, right in zip(guide.segments, guide.segments[1:]):
+    if any(rail.closed != guide.closed for rail in rails):
+        raise ValueError("脊线与两条边链的开闭状态须一致。")
+    if feature.closing_points and not guide.closed:
+        raise ValueError("开放脊线配对没有闭合起缝点。")
+    following = guide.segments[1:] + (guide.segments[:1] if guide.closed else [])
+    for left, right in zip(guide.segments, following):
         end = left.sample(0 if left.reversed else 1)[1].normalized() * (
             -1 if left.reversed else 1
         )
@@ -66,7 +69,7 @@ def _rails_and_guide(shapes, feature):
     return rails, guide
 
 
-def _project_joint(guide, point, tol):
+def projection_stations(guide, point, tol):
     """Collect every orthogonal foot that can put this joint on a section plane."""
     candidates = []
     for i, segment in enumerate(guide.segments):
@@ -85,7 +88,11 @@ def _project_joint(guide, point, tol):
             origin, normal = _frame(guide, s)
             if abs((point - origin).dot(normal)) <= min(tol, 1e-6):
                 candidates.append(s)
-    distinct = _distinct(candidates, 1e-8)
+    return _distinct([s % 1 if guide.closed else s for s in candidates], 1e-8)
+
+
+def _project_joint(guide, point, tol):
+    distinct = projection_stations(guide, point, tol)
     if len(distinct) != 1:
         raise ValueError("边链接头须落在唯一的脊线法平面上，请检查脊线覆盖范围与回折。")
     return distinct[0]
@@ -113,6 +120,9 @@ def _section(guide, profiles, tol, ratio):
 
 def build(shapes, feature):
     rails, guide = _rails_and_guide(shapes, feature)
+    if guide.closed:
+        from .periodic_spine_chain import build_circuit
+        return build_circuit(rails, guide, feature)
     tol = feature.position_tolerance
     breaks = [0.0, 1.0, *guide.interior_joints()]
     spans = []
@@ -167,7 +177,11 @@ def build(shapes, feature):
 
 
 def report(shapes, feature, shell):
-    _, guide = _rails_and_guide(shapes, feature)
+    rails, guide = _rails_and_guide(shapes, feature)
+    start = 0.0
+    if guide.closed:
+        from .periodic_spine_chain import start_station
+        start = start_station(rails, guide, feature)
     surfaces = sorted(
         (BRep_Tool.Surface_s(f.wrapped) for f in shell.faces()),
         key=lambda s: s.Bounds()[2],
@@ -177,10 +191,12 @@ def report(shapes, feature, shell):
     for t in _distinct(
         [0.0, 0.25, 0.5, 0.75, 1.0, *(v for pair in ranges for v in pair)], 1e-10
     ):
+        if guide.closed and abs(t - 1.0) < 1e-10:
+            continue
         surface = next(
             s for s in surfaces if s.Bounds()[2] - 1e-10 <= t <= s.Bounds()[3] + 1e-10
         )
-        point, normal = _frame(guide, t)
+        point, normal = _frame(guide, start + t)
         section = [surface.Value(u, t).Coord() for u in np.linspace(0, 1, 17)]
         error = max(abs((bd.Vector(p) - point).dot(normal)) for p in section)
         stations.append(
@@ -192,4 +208,4 @@ def report(shapes, feature, shell):
                 "plane_error_mm": error,
             }
         )
-    return {"mode": "spine", "patch_ranges": ranges, "stations": stations}
+    return {"mode": "spine", "patch_ranges": ranges, "stations": stations, **seam_measurements(feature, stations), **({"periodic": True} if guide.closed else {})}

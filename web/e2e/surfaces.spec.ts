@@ -764,37 +764,132 @@ async function segmentedCollars(page:Page) {
   return {id,outputs,original:await revision(page.request,id,1)};
 }
 
+async function selectSegmentedRims(page:Page,level:"g0"|"g2") {
+  for(const [title,prefix,count,side] of [["第一边","lower",3,"z_max"],["第二边","upper",2,"z_min"]] as const){
+    for(let i=0;i<count;i++){
+      if(i) await button(page,"添加"+title+"续段").click();
+      const field=i ? title+"续段 "+i : title;
+      await option(page,field+"来源",prefix+i);
+      await option(page,field+"定位",side);await option(page,field+"连续性",level);
+    }
+  }
+}
+
+async function pickSegmentedRimSeams(page:Page,size:number[]) {
+  const picks:number[][]=[];
+  for(const [title,x,z,radius,segment] of [["第一边",0,4,10,"lower2"],["第二边",1,12,12,"upper1"]] as const){
+    await button(page,"拾取"+title+"起缝点").click();
+    await button(page,"前视").click();
+    const view=label(page,"曲面选取三维视口");
+    await expect(view).toHaveAttribute("aria-busy","false");
+    const {width,height}=(await view.boundingBox())!,tan=Math.tan(19*Math.PI/180);
+    const camera=Math.hypot(...size)/2/Math.sin(Math.atan(tan*Math.min(1,width/height)))*1.15;
+    const px=height/(2*tan*(camera-radius));
+    const result=page.waitForResponse(r=>r.url().endsWith("/selection/edge"));
+    await view.click({position:{x:width/2+(x-1)*px,y:height/2-(z+(z===4?-.16:.16)-8)*px}});
+    const response=await result;
+    expect(response.ok(),await response.text()).toBe(true);
+    const pick=await response.json();
+    expect(pick.reference.source).toBe(segment);
+    picks.push(pick.point_on_edge);
+    close(Number(await label(page,title+"起缝点 Z mm").inputValue()),z);
+  }
+  return picks;
+}
+
+function checkPeriodicRulings(report:{
+  periodic:boolean;patch_ranges:number[][];stations:{spine_ratio:number;plane_error_mm:number;section_mm:number[][]}[]
+},angle:number) {
+  expect(report.periodic).toBe(true);
+  const topJoint=145*Math.PI/180;
+  const joints=[0,110*Math.PI/180,230*Math.PI/180,Math.atan2(12*Math.sin(topJoint),1+12*Math.cos(topJoint))];
+  const stops=[0,...joints.map(a=>((a-angle)/(2*Math.PI)%1+1)%1).filter(s=>s>1e-8&&s<1-1e-8),1].sort((a,b)=>a-b);
+  expect(report.patch_ranges).toHaveLength(stops.length-1);
+  for(const [i,[a,b]] of report.patch_ranges.entries()) {
+    expect(a).toBeCloseTo(stops[i],5); expect(b).toBeCloseTo(stops[i+1],5);
+  }
+  for(const station of report.stations) {
+    const t=angle+2*Math.PI*station.spine_ratio, c=Math.cos(t), s=Math.sin(t);
+    const outer=c+Math.sqrt(144-s*s);
+    expect(station.plane_error_mm).toBeLessThan(.001);
+    for(const [i,p] of station.section_mm.entries()) {
+      const u=i/(station.section_mm.length-1);
+      expect(p[0]).toBeCloseTo((10*(1-u)+outer*u)*c,3);
+      expect(p[1]).toBeCloseTo((10*(1-u)+outer*u)*s,3);
+      expect(p[2]).toBeCloseTo(4+8*u,4);
+    }
+  }
+}
+
+test("E74AB picks both ends on segmented rims, aligns the near branch and sews the full collar",async({page,request})=>{
+  test.setTimeout(260_000);
+  const {id,original,outputs}=await segmentedCollars(page);
+  let picks:number[][]=[];
+  const strip=await command(page,"surface_blend",async()=>{
+    await selectSegmentedRims(page,"g0");await option(page,"截面配对","spine");
+    await label(page,"指定起缝点").check();await option(page,"起缝法平面定位","first");
+    picks=await pickSegmentedRimSeams(page,original.measurements.size);
+  },true);
+  const first=await save(page,id,2),feature=first.document.features.at(-1);
+  expect(feature.closing_points).toEqual({first:picks[0],second:picks[1],plane_anchor:"first"});
+  const report=first.measurements.coupled_blends[strip];
+  checkPeriodicRulings(report,Math.atan2(picks[0][1],picks[0][0]));
+  expect(report.seam_offsets_mm[0]).toBeLessThan(.001);
+  expect(report.seam_offsets_mm[1]).toBeGreaterThan(.4);
+  await expect(page.getByText(/起缝拾取点到实际截面端点的距离/)).toBeVisible();
+  await button(page,"定位截面 起缝 · 脊线 0%").click();
+  await edit(page,strip,async()=>{await option(page,"起缝法平面定位","both");});
+  await button(page,"预览").click();
+  await expect(page.getByRole("alert")).toContainText("同一截面",{timeout:60_000});
+  expect((await revision(request,id,2)).document).toEqual(first.document);
+  await edit(page,strip,async()=>{await option(page,"起缝法平面定位","first");});
+  await command(page,"surface_join",async()=>{
+    for(const [i,name] of [...outputs,strip].entries()){
+      if(i>=2) await button(page,"添加曲面").click();
+      await option(page,"曲面 "+(i+1),name);
+    }
+    await fill(page,"缝合容差 mm",.001);
+  });
+  await save(page,id,3);
+  const file=await request.get(`/api/projects/${id}/revisions/3/export/step`,{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(file.ok()).toBe(true);
+  const bytes=await file.text();
+  expect(bytes.match(/= OPEN_SHELL/g)).toHaveLength(1);
+  expect(bytes.match(/= ADVANCED_FACE/g)).toHaveLength(outputs.length+report.patch_ranges.length);
+});
+
+test("E74AC real conversation moves both closing witnesses on one periodic segmented spine and restores the original revision geometry",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(330_000);
+  const {id,outputs}=await segmentedCollars(page);
+  await button(page,"设计对话").click();
+  async function ask(prompt:string,n:number) {
+    await label(page,"校验通过后直接保存").check();await label(page,"设计要求").fill(prompt);await button(page,"发送").click();
+    await expect(designTurns(page).last()).toContainText("已保存 · 修订 "+n,{timeout:135_000});
+    return revision(request,id,n);
+  }
+  const first=await ask("用五张已有支撑面建整圈直纹接管 collar。下圈依次取 lower0、lower1、lower2 的 Z 最大边，上圈依次取 upper0、upper1 的 Z 最小边。各段 G0，以整条下圈边链为闭合脊线，截面按脊线法平面配对。精确起缝点是 (10,0,4) 和 (13,0,12) mm。保留五张支撑面和接管可见。",2);
+  const f=first.document.features.at(-1);
+  expect(f).toMatchObject({id:"collar",first:{source:"lower0"},first_chain:[{source:"lower1"},{source:"lower2"}],
+    second:{source:"upper0"},second_chain:[{source:"upper1"}],spine:{use:"first"},closing_points:{first:[10,0,4],second:[13,0,12]}});
+  expect(first.document.outputs.toSorted()).toEqual([...outputs,"collar"].toSorted());
+  checkPeriodicRulings(first.measurements.coupled_blends.collar,0);
+  const moved=await ask("沿用刚才的接管。只把精确起缝移到第一边 (-10,0,4)、第二边 (-11,0,12) mm，保留两圈每一段支撑、原脊线及输出。",3);
+  expect(moved.document.features.at(-1)).toEqual({...f,closing_points:{first:[-10,0,4],second:[-11,0,12]}});
+  checkPeriodicRulings(moved.measurements.coupled_blends.collar,Math.PI);
+  const back=await ask("把这对起缝改回最初的 (10,0,4) 与 (13,0,12) mm，其他设置沿用。",4);
+  expect(back.document).toEqual(first.document);
+  expect(back.measurements.coupled_blends.collar).toEqual(first.measurements.coupled_blends.collar);
+});
+
 test("E74O picks a closing point on a continuation of each segmented rim and delivers one sewn duct",async({page,request})=>{
   test.setTimeout(360_000);
   const {id,outputs,original}=await segmentedCollars(page);
   const picks: number[][]=[];
   const strip=await command(page,"surface_blend",async()=>{
     await label(page,"指定起缝点").check();
-    for(const [title,prefix,count,side] of [["第一边","lower",3,"z_max"],["第二边","upper",2,"z_min"]] as const){
-      for(let i=0;i<count;i++){
-        if(i) await button(page,"添加"+title+"续段").click();
-        const field=i ? title+"续段 "+i : title;
-        await option(page,field+"来源",prefix+i);
-        await option(page,field+"定位",side);await option(page,field+"连续性","g2");
-      }
-    }
-    for(const [title,x,z,radius,segment] of [["第一边",0,4,10,"lower2"],["第二边",1,12,12,"upper1"]] as const){
-      await button(page,"拾取"+title+"起缝点").click();
-      await button(page,"前视").click();
-      const view=label(page,"曲面选取三维视口");
-      await expect(view).toHaveAttribute("aria-busy","false");
-      const {width,height}=(await view.boundingBox())!,tan=Math.tan(19*Math.PI/180);
-      const camera=Math.hypot(...original.measurements.size)/2/Math.sin(Math.atan(tan*Math.min(1,width/height)))*1.15;
-      const px=height/(2*tan*(camera-radius));
-      const result=page.waitForResponse(r=>r.url().endsWith("/selection/edge"));
-      await view.click({position:{x:width/2+(x-1)*px,y:height/2-(z+(z===4?-.16:.16)-8)*px}});
-      const response=await result;
-      expect(response.ok(),await response.text()).toBe(true);
-      const pick=await response.json();
-      expect(pick.reference.source).toBe(segment);
-      picks.push(pick.point_on_edge);
-      close(Number(await label(page,title+"起缝点 Z mm").inputValue()),z);
-    }
+    await selectSegmentedRims(page,"g2");
+    picks.push(...await pickSegmentedRimSeams(page,original.measurements.size));
   },true);
   const first=await save(page,id,2);
   const feature=first.document.features.at(-1), report=first.measurements.coupled_blends[strip];

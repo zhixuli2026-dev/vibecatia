@@ -140,7 +140,7 @@ class Chain:
         segment, low, high = self.at(t)
         return segment.point((t - low) / (high - low))
 
-    def seam_at(self, witness, tolerance):
+    def fraction_at(self, witness, tolerance):
         candidates = []
         for i, segment in enumerate(self.segments):
             local = _edge_fraction(segment.edge, witness, tolerance)
@@ -155,7 +155,10 @@ class Chain:
         length = sum(seg.length for seg in self.segments)
         if any(abs((r - candidates[0] + .5) % 1.0 - .5) * length > 2*tolerance for r in candidates):
             raise ValueError("起缝点同时命中不同的边链位置，请避开交叉处重新拾取。")
-        self.origin = candidates[0]
+        return candidates[0]
+
+    def seam_at(self, witness, tolerance):
+        self.origin = self.fraction_at(witness, tolerance)
 
     def interior_joints(self):
         if not self.closed:

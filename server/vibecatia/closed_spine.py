@@ -25,14 +25,15 @@ def guide_start(guide, feature, boundaries):
     tol = feature.position_tolerance
     witnesses = [bd.Vector(points.first), bd.Vector(points.second)]
     origin_on_guide = None
-    for (edge, _), point in zip(boundaries, witnesses):
+    sides = points.anchored_sides()
+    for i, ((edge, _), point) in enumerate(zip(boundaries, witnesses)):
         ratio = _closing_fraction(edge, tuple(point), tol)
-        if edge.is_same(guide):
+        if i in sides and edge.is_same(guide):
             origin_on_guide = ratio
     sample = _rail_sampler(guide, "g1", True)
     if origin_on_guide is None:
         curve = _limit_curve(guide)
-        project = GeomAPI_ProjectPointOnCurve(gp_Pnt(*witnesses[0]), curve)
+        project = GeomAPI_ProjectPointOnCurve(gp_Pnt(*witnesses[sides[0]]), curve)
         candidates = [
             _closing_fraction(guide, project.Point(i).Coord(), tol)
             for i in range(1, project.NbPoints() + 1)
@@ -40,14 +41,18 @@ def guide_start(guide, feature, boundaries):
         candidates.append(0.0)
     else:
         candidates = [origin_on_guide]
+    return selected_plane(candidates, [witnesses[i] for i in sides], sample, tol)
+
+
+def selected_plane(candidates, witnesses, sample, tol):
     matches = []
     for ratio in candidates:
         point, tangent = sample(ratio)
         normal = tangent.normalized()
         if all(abs((w - point).dot(normal)) <= tol for w in witnesses) and all(
-            (point - other[2]).length > tol for other in matches
+            abs((ratio - other[1] + .5) % 1 - .5) > 1e-9 for other in matches
         ):
-            matches.append((sum((w - point).length for w in witnesses), ratio, point))
+            matches.append((sum((w - point).length for w in witnesses), ratio))
     matches.sort(key=lambda row: row[0])
     if not matches or len(matches) > 1 and matches[1][0] - matches[0][0] <= tol:
         raise ValueError("两个起缝点未能共同确定唯一的脊线法平面，请在同一截面上重新选点。")
@@ -66,6 +71,7 @@ def _trace(stations, witness, tolerance):
         raise ValueError("起始法平面的多个交点等距，请指定两侧起缝点。")
     ratio, point = start[0]
     result = [tuple(point)]
+    progress = [ratio]
     previous_step = 0.0
     accumulated = 0.0
     direction = 0.0
@@ -81,11 +87,12 @@ def _trace(stations, witness, tolerance):
         if not direction and abs(step) > 1e-8:
             direction = np.sign(step)
         accumulated += step
+        progress.append(progress[0] + accumulated)
         previous_step = step
         result.append(tuple(point))
     if abs(abs(accumulated) - 1) > 1e-7 or (point - start[0][1]).length > tolerance:
         raise AmbiguousTraversal("脊线截面未沿所选边绕行完整一周。")
-    return result, direction
+    return result, direction, progress
 
 
 def build_closed(guide, boundaries, feature):
@@ -134,7 +141,7 @@ def build_closed(guide, boundaries, feature):
         if feature.reverse_second is not None and feature.reverse_second != (tracks[0][1] != tracks[1][1]):
             raise ValueError("第二边方向与闭合脊线确定的交点顺序冲突。")
         exact = np.asarray([track[0] for track in tracks]).transpose(1, 0, 2)
-        if mode and max(np.linalg.norm(exact[0, i] - tuple(w)) for i, w in enumerate(witnesses)) > tol:
+        if mode and max(np.linalg.norm(exact[0, i] - tuple(witnesses[i])) for i in mode.anchored_sides()) > tol:
             raise ValueError("起缝点与初始法平面的实际交点不一致，请重新拾取。")
         if min(np.linalg.norm(exact[:, 1] - exact[:, 0], axis=1)) <= tol:
             raise ValueError("闭合脊线截面的跨度小于允许偏差。")

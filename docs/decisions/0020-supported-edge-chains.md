@@ -10,8 +10,12 @@
 
 保存每段原始精确边、支撑面和连续性。沿用户给定的顺序检查接头，依照两个相邻段的共同端点确定其行进方向。对整条链计算物理弧长坐标，右侧各接头通过对应函数反解到左侧位置。两边接头的并集确定分片范围。每一片只需引用实际负责该区间的一对支撑面，张力和对应点沿整条链计算。
 
-在每个区间按精确弧长截取两条支撑边，检查桥接面接合条件，并将生成的各片缝合成一张壳。STEP 保留分片的公共边，下游可继续缝合原支撑。本段弧长配对的首件使用两条开放边链。闭合复合边链后来通过了分瓣接管的 STEP 工件，下节给出开放边链沿共同脊线配对的决定。分叉路径与闭合复合链沿周期脊线配对仍需专项验收。 [闭合接管实测](../quality/implementation-status.md#两圈五瓣的偏心接管) [几何实现](../../server/vibecatia/blend_chain.py) · [独立回读](../../tests/test_blend_chain.py)
+在每个区间按精确弧长截取两条支撑边，检查桥接面接合条件，并将生成的各片缝合成一张壳。STEP 保留分片的公共边，下游可继续缝合原支撑。本段弧长配对的首件使用两条开放边链。闭合复合边链后来通过了分瓣接管的 STEP 工件，下节给出开放边链沿共同脊线配对的决定。分叉路径仍需专项验收。 [闭合接管实测](../quality/implementation-status.md#两圈五瓣的偏心接管) [几何实现](../../server/vibecatia/blend_chain.py) · [独立回读](../../tests/test_blend_chain.py)
 
 ## 开放边链沿共同脊线配对
 
-在脊线的有效参数域内求每个接头全部正交投影，并单独检验脊线端点。存在多个不同法平面解时向用户返回诊断。分片内直接求法平面与整条边链的真实交点，在相邻段的共端点去重。各片仅在相应的局部支撑边上检查连续性，再缝合并用中性文件回读共边。闭合复合链沿脊线绕行涉及跨缝追踪，需要独立验证。 [Open CASCADE 正交投影](https://dev.opencascade.org/doc/refman/html/class_geom_a_p_i___project_point_on_curve.html) · [几何实现](../../server/vibecatia/spine_chain.py)
+在脊线的有效参数域内求每个接头全部正交投影，并单独检验脊线端点。存在多个不同法平面解时向用户返回诊断。分片内直接求法平面与整条边链的真实交点，在相邻段的共端点去重。各片仅在相应的局部支撑边上检查连续性，再缝合并用中性文件回读共边。闭合复合链沿脊线绕行的分支选择与接头验收见下节。 [Open CASCADE 正交投影](https://dev.opencascade.org/doc/refman/html/class_geom_a_p_i___project_point_on_curve.html) · [几何实现](../../server/vibecatia/spine_chain.py)
+
+## 绕闭合脊线追踪分段轮廓
+
+用每个交点在整圈边链上的累计弧长区分空间上靠近的分支。连续追踪一周后，分别在已选分支上反求各支撑接头所对应的脊线位置。在这些位置与起缝处分片，各片在自己对应的支撑段上校验连续性。缝合后逐一检查相邻面的中间截线是否为同一条拓扑边，包含最后一片与第一片的接合。对得到的壳调用 Open CASCADE 的自相交检查，拒绝相交或重叠的面。追踪依赖有限次加密，边界自身的奇异分叉仍需专门建模。 [自相交检查](https://dev.opencascade.org/doc/refman/html/class_b_rep_algo_a_p_i___check.html) · [内核实现](../../server/vibecatia/periodic_spine_chain.py) · [交换回读](../../tests/test_periodic_spine_chain.py)

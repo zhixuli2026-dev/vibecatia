@@ -390,7 +390,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         const matching = feature.kind === "surface_match";
         const candidates = matching ? surfaces : [...new Set([...surfaces, ...curves])];
         const pairs = (feature.coupling_points ?? []) as {first:number;second:number}[];
-        const closing = feature.closing_points as {first:Point3;second:Point3} | undefined;
+        const closing = feature.closing_points as {first:Point3;second:Point3;plane_anchor?:"first"|"second"} | undefined;
         const spine = feature.spine as {use:"first"|"second"|"curve";source?:string} | undefined;
         const developable = feature.developable as {start?:string;end?:string;max_gaussian_per_mm2?:number;flat_tolerance_mm?:number} | undefined;
         const hasChain = ["first_chain","second_chain"].some(key=>(feature[key] as Boundary[] | undefined)?.length);
@@ -430,9 +430,10 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
         {!matching && <label>截面配对<select aria-label="截面配对" value={spine?"spine":developable?"developable":"arc"}
           onChange={e=>{
             const mode=e.target.value;
-            if(mode==="arc") setFeature({...feature,spine:undefined,developable:undefined});
+            if(mode==="arc") setFeature({...feature,spine:undefined,developable:undefined,
+              closing_points:closing ? {first:closing.first,second:closing.second} : undefined});
             else setFeature({...feature,spine:mode==="spine"?{use:"first"}:undefined,
-              developable:mode==="developable"?{}:undefined,closing_points:mode==="developable" || (mode==="spine" && hasChain)?undefined:closing,
+              developable:mode==="developable"?{}:undefined,closing_points:mode==="developable"?undefined:closing,
               coupling_points:undefined,first_law:undefined,second_law:undefined,
               tension_first:1,tension_second:1,reverse_second:undefined});
           }}>
@@ -461,11 +462,17 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
           </select></label>
           {spine.use==="curve" && <label>脊线曲线<select aria-label="脊线曲线" value={spine.source}
             onChange={e=>change("spine",{use:"curve",source:e.target.value})}>{options(curves)}</select></label>}
-          <p>{hasChain ? "每张分片在边链接头处结束。作为脊线的边链须开放，且各段在接头处相切。" : "每个截面连接法平面与两条边的交点。开放边须覆盖两端。闭合边可指定同一法平面内的两个起缝点。"}</p>
+          <p>{hasChain ? "每张分片在边链接头处结束。作为脊线的边链各段在接头处相切。整圈接管可在同一截面拾取两端的起缝点。" : "每个截面连接法平面与两条边的交点。开放边须覆盖两端。闭合边可指定同一法平面内的两个起缝点。"}</p>
         </fieldset>}
-        {!matching && !developable && (!(spine && hasChain) || closing) && <fieldset><legend>闭合轮廓起缝</legend>
+        {!matching && !developable && <fieldset><legend>闭合轮廓起缝</legend>
           <label><input type="checkbox" checked={!!closing} onChange={e=>change("closing_points",
             e.target.checked ? {first:[0,0,0],second:[0,0,0]} : undefined)}/>指定起缝点</label>
+          {spine && closing && <label>起缝法平面定位<select aria-label="起缝法平面定位" value={closing.plane_anchor ?? "both"}
+            onChange={e=>change("closing_points",{...closing,plane_anchor:e.target.value==="both" ? undefined : e.target.value})}>
+            <option value="both">两个起缝点精确共面</option>
+            <option value="first">第一点定位，第二点选择交点分支</option>
+            <option value="second">第二点定位，第一点选择交点分支</option>
+          </select></label>}
           {closing && (["first","second"] as const).map((side,i)=>{
             const title=i===0?"第一边起缝点":"第二边起缝点";
             return <div key={side}>
