@@ -260,6 +260,32 @@ def test_repair_of_another_sheet_or_an_unrelated_pick_does_not_retarget_history(
     assert ask("第一版呢？", [origin], {"other_cap"})["action"] == "clarify"
 
 
+def test_show_only_the_repaired_shell_or_final_solid_removes_overlapping_source_outputs():
+    docs, _, _ = duct()
+    for number, expected, prompt in (
+        (2, "bottom", "只显示补好的壳，先让我确认。"),
+        (3, "solid", "补剩余开口。只显示最后的实体，确认后交付 STEP。"),
+    ):
+        original = docs[number - 1]
+        changes = docs[number].features[len(original.features) :]
+        loose = agent.Plan(
+            action="change",
+            message="修补",
+            commands=[
+                *(agent.AddFeature(kind="add_feature", feature=f) for f in changes),
+                agent.SetOutputs(kind="set_outputs", outputs=[*original.outputs, expected]),
+            ],
+        )
+        fixed = agent.bind_repaired_output(loose, prompt)
+        assert fixed.commands[-1].outputs == [expected]
+        assert agent.apply_plan(agent.Draft.model_validate(original.model_dump()), fixed).outputs == [
+            expected
+        ]
+        for other in ("显示补好的壳和原壳。", "不要只显示补好的壳。", "只显示补好的壳和导轨。", "只显示补好的壳，但也保留导轨可见。"):
+            assert agent.bind_repaired_output(loose, other) is loose
+    assert agent.bind_repaired_output(loose, "Only show the final solid.").commands[-1].outputs == ["solid"]
+
+
 def test_referential_wording_uses_only_user_named_revisions(monkeypatch):
     service = agent.ModelService("http://localhost", "test")
     records = [{"destination": PART, "counts": [{"source": "skin", "loops": 2}], "base_revision": 5}]

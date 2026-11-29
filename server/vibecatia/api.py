@@ -689,6 +689,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         alternative = agent.Plan(action="change", message=option.label, commands=option.commands,
                                                  inspections=option.inspections)
                         alternative = agent.bind_picked_hole_support(alternative, request.selected_face, request.prompt)
+                        alternative = agent.bind_repaired_output(alternative, request.prompt)
                         candidate, result = validate_plan(owner, project_id, draft, alternative, request=request)
                         if any(candidate == prior[2] for prior in candidates):
                             raise agent.InvalidPlan("备选方案应产生不同的模型。")
@@ -698,6 +699,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     candidates = []
                     plan = agent.bind_picked_hole_support(plan, request.selected_face, request.prompt)
                     plan = agent.bind_opening_inspection(draft, plan, request.prompt, request.selected_feature)
+                    plan = agent.bind_repaired_output(plan, request.prompt)
                     if context is not None and plan.action == "change":
                         requested = document_exports.part_formats_after_save(request.prompt)
                         if requested:

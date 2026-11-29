@@ -578,6 +578,14 @@ class ModelService:
                 "suggests an optional detail absent from the user's specification, omit that detail. "
                 "Machining operations and edge finishing change the delivered geometry."
             )
+        if selected_face and search(r"钻|打孔|通孔|盲孔|\b(?:drill|bore|holes?)\b", request, IGNORECASE):
+            instructions += (
+                "\nFor a hole on the picked face, use selected_face as the native support and the selected "
+                "finished body as the material to drill. Keeping the plate envelope unchanged is a design "
+                "constraint. Size and volume are computed automatically from the rebuilt candidate. Leave "
+                "inspections empty unless the request separately asks to measure specific geometry. "
+                "Never synthesize an edge reference to express a bounding-box dimension."
+            )
         plan = self.complete(instructions, schema, user_input)
         if context.get("focused_part") and len(context.get("references", [])) <= 1:
             from .developable_intent import cutting_output_plan
@@ -645,7 +653,8 @@ def _validation_message(error: ValidationError) -> str:
     items = error.errors(include_input=False, include_url=False, include_context=False)
     detail = "; ".join(f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}" for issue in items[:5])
     if any("inspections" in issue["loc"] and "reference" in issue["loc"] for issue in items):
-        detail += ("。长度、角度等 inspections 需要具体几何引用。检查接缝 G0/G1/G2/G3 时使用 "
+        detail += ("。外形和体积由内核自动计算。若只要求保持外形或改变特征，请省略未要求的 inspections。"
+                   "要求检查长度、角度等时采用实际几何引用。检查接缝 G0/G1/G2/G3 时使用 "
                    "surface_checks，first 和 second 直接填两个曲面特征编号。")
     return detail
 
@@ -799,6 +808,28 @@ def check_selected_hole_constraints(draft: Draft, updated: model.Document, selec
         updated_distance = updated_values[replacement.distance.parameter].value if isinstance(replacement.distance, model.Parameter) else replacement.distance
         if abs(previous_distance) * (2 if stock.both else 1) != abs(updated_distance) * (2 if replacement.both else 1):
             raise InvalidPlan("本轮要求保持板厚。请使用当前草稿中的厚度，旧消息中的初始尺寸不用于覆盖手工修订。")
+
+
+def bind_repaired_output(plan: Plan, prompt: str) -> Plan:
+    """An explicit final repair output is the complete capped shell or closed solid."""
+    if plan.action != "change":
+        return plan
+    shell = r"(?:补好|修补好?|修复好?|修好|缝合后|修补后)(?:的)?(?:曲面壳|壳体|壳|片体)"
+    solid = r"(?:最后|最终|封好|封闭后)(?:的)?实体"
+    match = search(r"(?:^|[，,。.!！?？;；\n])\s*(?:只|仅)(?:显示|保留|输出)\s*(" + shell + "|" + solid +
+                   r")\s*(?=$|[，,。.!！?？;；\n])|(?:^|[,.!?;\n])\s*(?:only (?:show|keep|display)|(?:show|keep|display) only) "
+                   r"(?:the )?(repaired shell|capped shell|final solid|closed solid)\s*(?=$|[,.!?;\n])", prompt, IGNORECASE)
+    if not match or search(r"(?:另外|同时|也要|还要|但|也请).{0,12}(?:显示|可见|保留)|\b(?:also|except)\b", prompt, IGNORECASE):
+        return plan
+    name = (match[1] or match[2]).casefold()
+    kind = model.SurfaceClose if "实体" in name or "solid" in name else model.SurfaceCap
+    changed = [c.feature for c in plan.commands if isinstance(c, (AddFeature, ReplaceFeature))]
+    consumed = {source for feature in changed for source in model.references(feature)}
+    final = [feature.id for feature in changed if isinstance(feature, kind) and feature.id not in consumed]
+    if len(final) != 1:
+        return plan
+    commands = [command for command in plan.commands if not isinstance(command, SetOutputs)]
+    return plan.model_copy(update={"commands": [*commands, SetOutputs(kind="set_outputs", outputs=final)]})
 
 
 def check_requested_outputs(draft: Draft, updated: model.Document, prompt: str) -> None:
@@ -1271,7 +1302,8 @@ If asked to restore a trimmed window on its original cylindrical or freeform fac
 to reuse that exact supporting surface. This needs one entire inner trimming wire of a single source face.
 Keep other openings and independent outputs. Do not draw a new outline or fill every opening when one was
 selected. For the last opening, first add surface_cap on the selected edge of the current shell, then add
-surface_close with surface=<that new cap feature id>. The cap is already the complete sewn shell. If the user needs a
+surface_close with surface=<that new cap feature id>. The cap is already the complete sewn shell. An explicit request to show only the repaired shell or final solid
+sets outputs to that final feature alone; the original shell stays in the feature tree. If the user needs a
 separate patch, use surface_fill boundaries with the requested support continuity.
 For redundant short segments on a sheet, use surface_simplify with surface and short_edge_length in mm.
 Set protected_edges to the exact picked EdgeReference objects for any edges the user wants to freeze.
