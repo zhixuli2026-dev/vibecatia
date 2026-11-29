@@ -1253,6 +1253,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         context = {"history": history, "selected": selections, "selected_part_id": snapshot.get("project_id"),
                    "catalog": [], "standard_parts": standard_parts.catalogue(),
                    "focused_assembly": turn["context"].get("assembly")}
+        if len(selections) == 1 and len(picks := snapshot.get("picks", [])) == 1 and picks[0].get("opening_edge"):
+            context["selected_opening"] = True
         if references := turn["context"].get("references"):
             context.update(references=references, focused_drawing=turn["context"].get("drawing"), edit_target=turn["context"].get("edit_target"))
         owner = turn["owner"]
@@ -1339,7 +1341,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 def measure(doc, source):
                     check = inspection_model.SurfaceContinuity(first=source)
                     return {"first":source, "second":None, **geometry_request(focused["id"], doc, evaluate_surface_continuity, check)}
-                return opening_conversation.answer(question, records, focus, {s["source"] for s in selections if s.get("source")}, document_at, measure)
+                picked_sources = {name for pick in selections if (name := pick.get("source") or (pick.get("reference") or {}).get("source"))}
+                return opening_conversation.answer(question, records, focus, picked_sources, document_at, measure)
         if target:
             if service is None:
                 raise agent.ModelUnavailable("模型服务尚未配置。")

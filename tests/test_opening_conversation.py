@@ -286,6 +286,41 @@ def test_show_only_the_repaired_shell_or_final_solid_removes_overlapping_source_
     assert agent.bind_repaired_output(loose, "Only show the final solid.").commands[-1].outputs == ["solid"]
 
 
+def test_checked_opening_compiles_to_exact_cap_and_preserves_other_requested_geometry(monkeypatch):
+    from vibecatia.opening_repair_intent import RepairIntent, selected_repair
+
+    docs, two, one = duct()
+    service = agent.ModelService("http://localhost", "test")
+    base = agent.Draft.model_validate(docs[1].model_dump())
+    base.outputs.append("rim")
+    selected = model.EdgeReference.model_validate(two["openings"][0]["edge"])
+
+    def interpret(**choices):
+        def classified(self, instructions, schema, context):
+            assert context["source"] == selected.source
+            return RepairIntent(message="修补选中区域", **choices)
+
+        monkeypatch.setattr(agent.ModelService, "complete", classified)
+
+    interpret(action="cap", construction="support", cap_id="skin")
+    details = {"focused_part": {"id": "duct"}, "selected_opening": True}
+    plan = service.generate(base, "沿原来的支撑面补回并缝合，保留其余窗口。", None, selected_edge=selected, conversation=details)
+    assert plan.commands[0].feature.edge == selected
+    assert plan.commands[0].feature.construction == "support"
+    assert plan.commands[-1].outputs == ["skin", "rim"]
+    interpret(action="cap_and_close", visibility="only_result", delivery_formats=["step"])
+    selected = model.EdgeReference.model_validate(one["openings"][0]["edge"])
+    base = agent.Draft.model_validate(docs[2].model_dump())
+    final = selected_repair(service, base, "补齐并封为实体。", selected, None)
+    built = rebuild(agent.apply_plan(base, final))
+    assert built.shape.volume == pytest.approx(3000)
+    assert final.commands[-1].outputs == ["solid"] and final.delivery_formats == ["step"]
+    with pytest.raises(agent.InvalidPlan, match="敞开"):
+        selected_repair(service, base, "修补后保留其他窗口", selected, None)
+    interpret(action="other")
+    assert selected_repair(service, base, "补开口并做圆角。", selected, None) is None
+
+
 def test_referential_wording_uses_only_user_named_revisions(monkeypatch):
     service = agent.ModelService("http://localhost", "test")
     records = [{"destination": PART, "counts": [{"source": "skin", "loops": 2}], "base_revision": 5}]

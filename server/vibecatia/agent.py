@@ -439,6 +439,11 @@ class ModelService:
         group_request = request.casefold()
         context = conversation or {}
         picks = context.get("selected", [])
+        if selected_edge and context.get("selected_opening") and len(context.get("references", [])) <= 1:
+            from .opening_repair_intent import selected_repair
+            repair = selected_repair(self, draft, request, selected_edge, feedback)
+            if repair:
+                return repair
         if ((part_only or context.get("focused_part")) and len(context.get("references", [])) <= 1
                 and not context.get("group_part_request") and asks_for_openings(request)):
             try:
