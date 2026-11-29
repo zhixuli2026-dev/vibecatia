@@ -240,6 +240,116 @@ test("E42J resolves a branched repair by the planar cap actually picked in the v
   expect((await revision(request,id,2)).document.outputs).toEqual(["lower_cap","upper_cap"]);
 });
 
+test("E42K repairs a selected shell, revises the assembly and reimports its STEP from one browser conversation", async ({ page, request }) => {
+  test.skip(process.env.VIBE_E2E_REAL_MODEL !== "1", "Requires an isolated deployment with a real model.");
+  test.setTimeout(300_000);
+  const headers = { Authorization: "Bearer " + requireTestDeployment() };
+  async function post(path: string, data: unknown) {
+    const response = await request.post(path, { headers, data });
+    expect(response.ok(), await response.text()).toBe(true);
+    return response.json();
+  }
+  function persist(path: string, base: number, document: unknown) {
+    return post(path + "/revisions", { command_id: randomUUID(), base_revision: base, document });
+  }
+
+  const project = await post("/api/projects", { name: "壳体装配验证 " + randomUUID().slice(0, 8) });
+  const root = "/api/projects/" + project.id;
+  await persist(root, 0, { features: [
+    { id: "outline", kind: "sketch", profiles: [{ kind: "rectangle", width: 40, height: 30 }] },
+    { id: "base", kind: "extrude", sketch: "outline", distance: 5 }], outputs: ["base"] });
+  const duct = await post(root + "/parts", { id: randomUUID(), name: "检修壳体" });
+  const partPath = "/api/projects/" + duct.id;
+  const walls = [
+    { kind: "curve", id: "rim", closed: true, points: [[0, 0, 0], [20, 0, 0], [20, 15, 0], [0, 15, 0]] },
+    { kind: "surface_extrude", id: "walls", curve: "rim", axis: "Z", distance: 10 },
+  ];
+  await persist(partPath, 0, { features: walls, outputs: ["walls"] });
+  const report = await post(partPath + "/revisions/1/surface-continuity", { first: "walls" });
+  const bottom = report.openings.find((opening: { center_mm: number[] }) => opening.center_mm[2] < 1);
+  await persist(partPath, 1, { features: [...walls, { kind: "surface_cap", id: "shell_with_floor", edge: bottom.edge }],
+    outputs: ["shell_with_floor"] });
+  const assembly = await post(root + "/assemblies", { name: "检修总装" });
+  const assemblyPath = root + "/assemblies/" + assembly.id;
+  await persist(assemblyPath, 0, { instances: [
+    { id: "base", name: "底座", fixed: true, source: { kind: "part", project_id: project.id, revision: 1 } },
+    { id: "housing", name: "检修壳体", fixed: true, translation: [30, 0, 0],
+      source: { kind: "part", project_id: duct.id, revision: 2 } }], mates: [] });
+
+  await enter(page);
+  await button(page, "打开列表").click();
+  await page.getByLabel("打开项目", { exact: true }).selectOption(project.id);
+  await button(page, "设计对话").click();
+  const selector = page.getByLabel("参考文档", { exact: true });
+  const referencePanel = page.locator("details").filter({ has: selector });
+  await referencePanel.locator("summary").click();
+  await selector.selectOption("part/" + duct.id);
+  await expect(page.getByRole("heading", { name: "检修壳体 · 修订 2" })).toBeVisible();
+  await button(page, "俯视").click();
+  await button(page, "拾取面").click();
+  const view = page.getByLabel("设计三维视口", { exact: true });
+  await expect(view).toHaveAttribute("aria-busy", "false");
+  const bounds = (await view.boundingBox())!;
+  await view.click({ position: { x: bounds.width / 2, y: bounds.height / 2 } });
+  const diagnosis = await send(page, "检查我选的这个面所属的 shell_with_floor 片体，列出剩余开口。");
+  expect(diagnosis.context.part).toMatchObject({ project_id: duct.id, revision: 2,
+    selections: [{ kind: "face", reference: { source: "shell_with_floor" } }] });
+  const inspected = designTurns(page).last();
+  await expect(inspected).toContainText("1 个闭环、4 条开边", { timeout: 90_000 });
+  await inspected.getByRole("button", { name: "引用开口 1", exact: true }).click();
+  const repair = await send(page, "补上这个开口，与原壳缝合，再将闭壳封为实体。只显示最后的实体，等我确认保存。");
+  expect(repair.thread_id).toBe(diagnosis.thread_id);
+  const boundary = repair.context.part.selections.find((pick: { kind: string }) => pick.kind === "edge");
+  expect(boundary.reference.source).toBe("shell_with_floor");
+  await confirm(page, 3);
+  const repaired = await revision(request, duct.id, 3);
+  const newFeatures = repaired.document.features.slice(walls.length + 1);
+  expect(newFeatures).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "surface_cap", edge: boundary.reference }),
+  ]));
+  expect(repaired.measurements.solid_count).toBe(1);
+  expect(repaired.measurements.volume).toBeCloseTo(3000, 5);
+
+  if (!(await selector.isVisible())) await referencePanel.locator("summary").click();
+  await selector.selectOption("assembly/" + assembly.id);
+  await expect(page.getByRole("heading", { name: "检修总装 · 修订 1" })).toBeVisible();
+  const change = await send(page, "修改检修总装。把现有 housing 实例的来源更新为刚修好的检修壳体修订 3，"
+    + "将它从 (30,0,0) 移到 (50,0,0) 毫米。保留底座和两个实例的固定状态，确认后保存。");
+  expect(change.thread_id).toBe(diagnosis.thread_id);
+  expect(change.context.assembly).toMatchObject({ id: assembly.id, revision: 1 });
+  await confirm(page, 2);
+  const response = await request.get(assemblyPath + "/revisions/2", { headers });
+  expect(response.ok()).toBe(true);
+  const updated = await response.json();
+  expect(updated.document.instances).toHaveLength(2);
+  const housing = updated.document.instances.find((item: { id: string }) => item.id === "housing");
+  expect(housing).toMatchObject({ source: { kind: "part", project_id: duct.id, revision: 3 }, fixed: true });
+  expect(updated.measurements.placements.housing.translation).toEqual([50, 0, 0]);
+  expect(updated.measurements.placements.base.translation).toEqual([0, 0, 0]);
+  const delivered = await send(page, "下载刚保存的检修总装修订 2 的 STEP 文件。");
+  expect(delivered.thread_id).toBe(diagnosis.thread_id);
+  const download = designTurns(page).last().getByRole("button", { name: "下载 STEP", exact: true });
+  await expect(download).toBeVisible({ timeout: 90_000 });
+  const pending = page.waitForEvent("download");
+  await download.click();
+  const file = await pending;
+  const bytes = await readFile((await file.path())!);
+  expect(bytes.toString()).toContain("NEXT_ASSEMBLY_USAGE_OCCURRENCE");
+  await page.reload();
+  await expect(designTurns(page)).toHaveCount(4);
+
+  const exchange = await page.context().newPage();
+  await enter(exchange);
+  const copy = await newPart(exchange, "总装 STEP 回读 " + randomUUID().slice(0, 8));
+  await button(exchange, "零件").click();
+  await exchange.getByLabel("STEP 源文件").setInputFiles({ name: "housing-assembly.step",
+    mimeType: "application/octet-stream", buffer: bytes });
+  const reread = await save(exchange, copy, 1);
+  expect(reread.measurements.solid_count).toBe(2);
+  expect(reread.measurements.volume).toBeCloseTo(9000, 5);
+  expect(reread.measurements.size).toEqual([90, 30, 10]);
+});
+
 test("E45 uses two exact picked edges in the same conversation for a measured G2 bridge and delivers its STEP", async ({ page }) => {
   await bridgeConversation(page, "G2");
 });

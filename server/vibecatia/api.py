@@ -1349,8 +1349,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return plan_document(turn, project_id, agent.DocumentTarget(**target, instruction=turn["prompt"]), context)
         named_export = document_exports.named_export(turn["prompt"], context["catalog"])
         if named_export:
-            selected, format = named_export
-            name, number = selected["name"], selected["revision"]
+            selected, format, number = named_export
+            name = selected["name"]
+            if not 1 <= number <= selected["revision"]:
+                return {"action": "clarify", "message": f"{name} 的已保存修订为 1 至 {selected['revision']}。请选择要导出的修订。"}
             return {"action": "deliver", "message": f"{name} · 修订 {number}", "base_revision": number,
                     "formats": [format], "destination": {key: selected[key] for key in ("kind", "id", "name")}}
         named_release = document_exports.named_release(turn["prompt"], context["catalog"])
@@ -1393,8 +1395,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 feedback = str(error)
                 continue
             targets = [initial.target] if initial.target else initial.targets
-            if not targets and initial.action == "change" and project_id and "focused_part" not in context:
-                feedback = "当前工作文档在 focused_assembly 或 focused_drawing 中。修改它请以 delegate 指定该文档 ID。修改其他文档请从 catalog 选择目标。"
+            if not targets and initial.action in ("change", "deliver") and project_id and "focused_part" not in context:
+                feedback = "当前工作文档在 focused_assembly 或 focused_drawing 中。修改或交付请以 delegate 指定目标文档 ID。其他文档请从 catalog 选择。"
                 continue
             if all(item.id is None or (item.kind, str(item.id)) in available for item in targets):
                 break

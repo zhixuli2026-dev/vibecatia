@@ -15,7 +15,10 @@ from .repository import CommandConflict
 from .sheet_forming_model import SheetFormingStudy
 
 
-EXPLICIT_EXPORT = compile(r"(?:请(?:帮我)?\s*)?(?:下载|导出)\s*(.+?)\s*(STEP|IGES|STL|GLB|PDF|DXF)[。.!！]?", IGNORECASE)
+EXPLICIT_EXPORT = compile(
+    r"(?:请(?:帮我)?\s*)?(?:下载|导出)\s*(.+?)\s*(STEP|IGES|STL|GLB|PDF|DXF)(?:\s*文件)?[。.!！]?", IGNORECASE
+)
+EXPORT_REVISION = compile(r"(.+?)(?:的)?\s*修订\s*([0-9]{1,10})")
 EXPLICIT_RELEASE = compile(r"(?:使用|用|按)\s*(.+?)\s*(?:的\s*)?修订\s*([1-9][0-9]{0,9})\s*统一交付.*\bZIP\b[。.!！]?", IGNORECASE)
 DRAWING_DELIVERY = compile(r"(?:交付|导出|下载)\s*(PDF|DXF)", IGNORECASE)
 PART_DELIVERY_AFTER_SAVE = compile(
@@ -44,11 +47,18 @@ def named_export(prompt, catalogue):
     kinds = {"drawing"} if format in ("pdf", "dxf") else {"part", "assembly"}
     saved = [entry for entry in catalogue if entry["kind"] in kinds and entry["revision"] > 0]
     matches = [entry for entry in saved if entry["name"] == name]
+    revision = None
+    if not matches:
+        name = name.removeprefix("刚保存的").removeprefix("已保存的").strip()
+        if requested := EXPORT_REVISION.fullmatch(name):
+            name, revision = requested[1].strip(), int(requested[2])
+        matches = [entry for entry in saved if entry["name"] == name]
     if not matches and name == "总装":
         matches = [entry for entry in saved if entry["kind"] == "assembly" and entry["name"].endswith("总装")]
     if len(matches) != 1:
         return None
-    return matches[0], format
+    entry = matches[0]
+    return entry, format, entry["revision"] if revision is None else revision
 
 
 def named_release(prompt, catalogue):

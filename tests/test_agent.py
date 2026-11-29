@@ -81,6 +81,20 @@ def test_malformed_plan_is_replaced_once_before_use(monkeypatch, replacement_val
     assert "previous reply was invalid JSON" in sent[1]["messages"][0]["content"]
 
 
+def test_named_export_pins_the_requested_document_and_revision():
+    from vibecatia.document_exports import named_export
+
+    assembly = {"kind": "assembly", "id": "assembly", "revision": 3, "name": "检修总装"}
+    part = {"kind": "part", "id": "base", "revision": 1, "name": "底座"}
+    catalogue = [part, assembly]
+    assert named_export("下载刚保存的检修总装修订 2 的 STEP 文件。", catalogue) == (assembly, "step", 2)
+    assert named_export("导出检修总装的修订 1 的 STEP", catalogue) == (assembly, "step", 1)
+    assert named_export("下载总装的 STEP。", catalogue) == (assembly, "step", 3)
+    assert named_export("下载底座的 STEP。", catalogue) == (part, "step", 1)
+    assert named_export("下载检修总装修订 9 的 STEP", catalogue) == (assembly, "step", 9)
+    assert named_export("修改检修总装后导出 STEP。", catalogue) is None
+
+
 def test_explicit_deliveries_survive_confirmation_wording():
     from vibecatia.document_exports import part_formats_after_save
 
