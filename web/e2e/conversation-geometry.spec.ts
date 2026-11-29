@@ -206,6 +206,40 @@ test("E42G keeps inspection history with its part when two open shells share a f
   expect((await revision(request,child,2)).document.outputs).toEqual(["walls"]);
 });
 
+test("E42J resolves a branched repair by the planar cap actually picked in the viewport",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires an isolated real model");
+  test.setTimeout(210_000);
+  await enter(page);
+  const id=await newPart(page,"分支开口检查 "+randomUUID().slice(0,8));
+  const headers={Authorization:"Bearer "+requireTestDeployment()};
+  const path="/api/projects/"+id+"/revisions";
+  const wall=[{kind:"curve",id:"rim",closed:true,points:[[0,0,0],[20,0,0],[20,15,0],[0,15,0]]},
+    {kind:"surface_extrude",id:"walls",curve:"rim",axis:"Z",distance:10}];
+  let saved=await request.post(path,{headers,data:{command_id:randomUUID(),base_revision:0,document:{features:wall,outputs:["walls"]}}});
+  expect(saved.status(),await saved.text()).toBe(201);
+  await page.reload();await button(page,"打开列表").click();
+  await page.getByLabel("打开项目",{exact:true}).selectOption(id);await button(page,"设计对话").click();
+  await send(page,"检查 walls 片体的全部开口。");
+  await expect(designTurns(page).last()).toContainText("2 个闭环、8 条开边",{timeout:90_000});
+  const report=await request.post(path+"/1/surface-continuity",{headers,data:{first:"walls"}});
+  expect(report.ok()).toBe(true);
+  const caps=(await report.json()).openings.map((o:{center_mm:number[];edge:unknown})=>({
+    kind:"surface_cap",id:o.center_mm[2]>5?"upper_cap":"lower_cap",edge:o.edge}));
+  saved=await request.post(path,{headers,data:{command_id:randomUUID(),base_revision:1,
+    document:{features:[...wall,...caps],outputs:["lower_cap","upper_cap"]}}});
+  expect(saved.status(),await saved.text()).toBe(201);
+  await page.reload();await send(page,"还剩几个？");
+  await expect(designTurns(page).last()).toContainText("多个可见结果",{timeout:45_000});
+  await button(page,"俯视").click();await button(page,"拾取面").click();
+  const view=page.getByLabel("设计三维视口",{exact:true});
+  await expect(view).toHaveAttribute("aria-busy","false");const box=(await view.boundingBox())!;
+  await view.click({position:{x:box.width/2,y:box.height/2}});
+  const next=await send(page,"那还剩几个？");
+  expect(next.context.part.selections[0].reference.source).toBe("upper_cap");
+  await expect(designTurns(page).last()).toContainText("修订 2 的 upper_cap 有 1 个闭环、4 条开边",{timeout:45_000});
+  expect((await revision(request,id,2)).document.outputs).toEqual(["lower_cap","upper_cap"]);
+});
+
 test("E45 uses two exact picked edges in the same conversation for a measured G2 bridge and delivers its STEP", async ({ page }) => {
   await bridgeConversation(page, "G2");
 });
