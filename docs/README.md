@@ -44,6 +44,8 @@
 
 对话中修复旧版几何与文档引用的决定见 [0027 跨修订选区](decisions/0027-conversation-reference-repair.md)。
 
+未发送消息的私有草稿、工程修订校验和跨窗口恢复见 [0028 对话草稿](decisions/0028-conversation-composer-drafts.md)。
+
 ## 变更如何入档
 
 1. 在实现差异中找到影响读者的行为。改了产品范围、UI 操作、命令、文件格式或部署条件，就在同一 PR 更新对应正文、示例和验收用例。

@@ -112,6 +112,7 @@ class NewTurn(model.Record):
     references: Annotated[list[DocumentReference], Field(max_length=12)] = Field(default_factory=list)
     edit_target: EditingTarget | None = None
     save_when_valid: bool = False
+    draft_version: UUID | None = None
 
     @model_validator(mode="after")
     def distinct_context(self):
@@ -139,11 +140,18 @@ class NewTurn(model.Record):
                 and self.save_when_valid == context.get("save_when_valid", False))
 
 
+class ComposerWrite(model.Record):
+    base_version: UUID | None
+    version: UUID
+    content: dict | None
+
+
 class ConfirmTurn(model.Record):
     candidate: UUID
 
 
 class ReferencePreview(model.Record):
+    historical: bool = False
     project_id: UUID
     references: Annotated[list[DocumentReference], Field(min_length=1, max_length=12)]
 
@@ -162,7 +170,8 @@ def router(store, authenticate, snapshot, snapshot_assembly, confirm, confirm_gr
 
     @routes.post("/references/preview")
     def preview(request: ReferencePreview, owner: str = Depends(authenticate)):
-        return snapshot_references(owner, request.project_id, [(ref.kind, ref) for ref in request.references], None)["references"]
+        return snapshot_references(owner, request.project_id, [(ref.kind, ref) for ref in request.references], None,
+                                   current_only=not request.historical)["references"]
 
     @routes.post("/references/repair")
     def repair_reference(request: ReferenceRepair, owner: str = Depends(authenticate)):
@@ -175,6 +184,14 @@ def router(store, authenticate, snapshot, snapshot_assembly, confirm, confirm_gr
     @routes.get("/{thread_id}")
     def detail(thread_id: UUID, owner: str = Depends(authenticate)):
         return store().detail(owner, thread_id)
+
+    @routes.get("/{thread_id}/draft")
+    def read_draft(thread_id: UUID, owner: str = Depends(authenticate)):
+        return store().composer(owner, thread_id)
+
+    @routes.post("/{thread_id}/draft")
+    def write_draft(thread_id: UUID, request: ComposerWrite, owner: str = Depends(authenticate)):
+        return store().composer(owner, thread_id, request)
 
     @routes.post("/{thread_id}/turns", status_code=202)
     def send(thread_id: UUID, request: NewTurn, owner: str = Depends(authenticate)):
@@ -198,7 +215,7 @@ def router(store, authenticate, snapshot, snapshot_assembly, confirm, confirm_gr
             context = snapshot_assembly(owner, current["project_id"], request.assembly)
         if request.save_when_valid:
             context["save_when_valid"] = True
-        return store().append(owner, thread_id, request.id, request.prompt, context)
+        return store().append(owner, thread_id, request.id, request.prompt, context, request.draft_version)
 
     @routes.post("/{thread_id}/turns/{turn_id}/cancel")
     def cancel(thread_id: UUID, turn_id: UUID, owner: str = Depends(authenticate)):

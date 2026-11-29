@@ -397,6 +397,7 @@ export class CadRequestError extends Error {
 }
 
 export class StaleRevisionError extends Error {}
+export class ComposerConflictError extends Error {}
 
 export class Api {
   constructor(private readonly token: string) {}
@@ -408,6 +409,7 @@ export class Api {
     const response = await fetch("/api" + path, { ...init, headers });
     if (!response.ok) {
       const { detail } = await response.json().catch(() => ({}));
+      if (detail?.code === "composer_conflict") throw new ComposerConflictError(detail.message);
       if (detail?.code === "stale_revision") {
         if (detail.message) throw new StaleRevisionError(detail.message);
         if (detail.document_name) {

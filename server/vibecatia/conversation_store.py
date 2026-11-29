@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from json import dumps, loads
 from uuid import uuid4, uuid5
 
+from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 from . import model
@@ -33,10 +34,39 @@ class ConversationStore:
             self.repository._project(connection, owner, row["project_id"], write=lock)
         return row
 
+    @staticmethod
+    def _public_thread(row):
+        return {key:value for key,value in row.items() if key not in ("owner","composer_version","composer_content")}
+
+    @staticmethod
+    def _check_composer(row, expected):
+        if row["composer_version"] != expected:
+            raise HTTPException(409, {"code":"composer_conflict","message":"另一窗口已更新这份对话草稿，请核对后继续。"})
+
+    def composer(self, owner, identifier, change=None):
+        with self.repository._connect() as connection:
+            row = self._thread(connection, owner, identifier, lock=change is not None)
+            if change is not None:
+                if change.content is not None:
+                    from .composer_draft import validate
+                    validate(change.content, self.repository, connection, owner, row["project_id"])
+                if row["composer_version"] == change.version:
+                    if row["composer_content"] != change.content:
+                        raise CommandConflict("草稿写入编号已用于另一次修改。")
+                else:
+                    self._check_composer(row, change.base_version)
+                    connection.execute("""
+                        UPDATE design_threads SET composer_version=%s,composer_content=%s,updated_at=now()
+                        WHERE id=%s""",(change.version, Jsonb(change.content) if change.content is not None else None, identifier))
+                    return {"version":change.version,"content":change.content}
+            return {"version":row["composer_version"],"content":row["composer_content"]}
+
     def list(self, owner):
         with self.repository._connect() as connection:
             return connection.execute("""
-                SELECT t.id, t.title, t.project_id, t.created_at, t.updated_at
+                SELECT t.id, t.title, t.project_id, t.created_at, t.updated_at,
+                       t.composer_content IS NOT NULL AS has_draft,
+                       LEFT(t.composer_content->>'prompt',60) AS draft_excerpt
                 FROM design_threads t
                 WHERE t.owner = %(owner)s AND (
                     t.project_id IS NULL OR EXISTS (
@@ -57,7 +87,7 @@ class ConversationStore:
                 ON CONFLICT (id) DO NOTHING
             """, (identifier, owner, title, project_id))
             row = self._thread(connection, owner, identifier)
-            return {key: value for key, value in row.items() if key != "owner"}
+            return self._public_thread(row)
 
     def detail(self, owner, identifier):
         with self.repository._connect() as connection:
@@ -68,7 +98,7 @@ class ConversationStore:
             attachments = connection.execute(f"""
                 SELECT {ATTACHMENT_FIELDS} FROM design_attachments WHERE thread_id = %s ORDER BY created_at, id
             """, (identifier,)).fetchall()
-            return {**{key: value for key, value in row.items() if key != "owner"}, "turns": turns, "attachments": attachments}
+            return {**self._public_thread(row), "turns": turns, "attachments": attachments}
 
     def _bind(self, connection, owner, thread, name):
         project_id = thread["project_id"]
@@ -128,9 +158,9 @@ class ConversationStore:
             connection.execute("UPDATE design_threads SET updated_at = now() WHERE id = %s", (thread_id,))
             return result
 
-    def append(self, owner, identifier, turn_id, prompt, context):
+    def append(self, owner, identifier, turn_id, prompt, context, draft_version=None):
         with self.repository._connect() as connection:
-            self._thread(connection, owner, identifier, lock=True)
+            thread = self._thread(connection, owner, identifier, lock=True)
             prior = connection.execute(
                 f"SELECT {TURN_FIELDS} FROM design_turns WHERE id = %s AND thread_id = %s", (turn_id, identifier),
             ).fetchone()
@@ -142,6 +172,10 @@ class ConversationStore:
                 if prior["prompt"] != prompt or prior["context"] != replay:
                     raise CommandConflict("消息编号已用于另一条要求。")
                 return prior
+            if draft_version is not None:
+                self._check_composer(thread, draft_version)
+                connection.execute("UPDATE design_threads SET composer_version=%s,composer_content=NULL WHERE id=%s",
+                                   (turn_id, identifier))
             connection.execute("""
                 UPDATE design_turns SET state = 'superseded', updated_at = now(), lease = NULL, lease_until = NULL
                 WHERE thread_id = %s AND state IN ('queued', 'running')

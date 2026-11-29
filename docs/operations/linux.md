@@ -67,6 +67,8 @@ python -m vibecatia.backup restore /srv/backups/vibecatia/2026-11-27
 
 发布记录包括应用、内核、项目格式和部署镜像版本。升级时验证现有项目迁移、浏览器访问和 STEP 导出。需要回滚时，用兼容版本启动应用并按迁移方案恢复对应数据快照。
 
+对话草稿使用迁移 `0030_conversation_drafts`。升级时先运行 Compose 的 `migrate` 服务，为原有设计任务增加两个可空字段。已有任务可直接继续。历史消息和工程修订保留原编号。数据库整库归档包含已同步的私有草稿，尚留在标签页里的文字在下一次同步后进入归档范围。 [草稿契约](../reference/design-conversations.md#未发送消息)
+
 联合发布使用迁移 `0024_release_groups`。升级时让 API、迁移和导出 worker 使用含该迁移的同一镜像。带 `part_trace` 的新发布记录和任务要求 API 及 worker 支持该字段。回退时检查目标镜像的发布契约，并保留可读取这些记录的镜像。 [联合发布与交付清单](../reference/project-documents.md)
 
 升级到 `0027_scan_attachments` 后，已有项目可使用同一数据库、S3 桶和备份任务保存 XYZ 测点。API 与导出 worker 应同时升级。回退到旧约束前，先检查是否已存在 XYZ 对话附件。旧约束拒绝包含此类附件的数据库；迁移不会删除附件或源文件。 [扫描源文件](../reference/model-api.md#扫描配准和圆柱拟合)

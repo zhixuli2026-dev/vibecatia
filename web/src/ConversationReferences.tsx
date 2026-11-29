@@ -7,7 +7,7 @@ export type ReferencePick = DimensionPick | {kind:"cage_edge"; source:string; ve
   source?: string; path?: string[]; point?: Point3; normal?: Point3; tolerance?: number };
 export type ResolvedPick = ReferencePick & { names?: string[]; name?: string; reference?: { source: string; side?: string };
   surface?: { type: string }; point_mm?: Point3; point_on_edge?: Point3; coordinates?: Point3; measured?: { text: string } };
-export type DocumentPin = DesignDestination & { revision: number; selections: ResolvedPick[]; picks: ReferencePick[] };
+export type DocumentPin = DesignDestination & { revision: number; current_revision?:number; selections: ResolvedPick[]; picks: ReferencePick[] };
 export type RepairSource = DesignDestination & { revision: number; picks?: ReferencePick[]; selections?: {kind:ReferencePick["kind"]}[] };
 export type RepairReport = DesignDestination & { from_revision:number; revision:number;
   items:{kind:ReferencePick["kind"]; pick?:ReferencePick; reason?:string; replaced?:boolean}[] };
@@ -45,6 +45,7 @@ function describe(pick: ResolvedPick) {
 
 export function PinSummary({ pin }: { pin: DocumentPin }) {
   return <><strong>{kindNames[pin.kind]} · {pin.name}</strong> · 修订 {pin.revision}
+    {pin.current_revision && pin.current_revision!==pin.revision && <span>当前修订 {pin.current_revision} · 待核对</span>}
     {pin.selections.map((pick, index) => <span key={index}>{describe(pick)}</span>)}</>;
 }
 

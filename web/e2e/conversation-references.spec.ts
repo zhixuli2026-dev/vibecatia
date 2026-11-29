@@ -142,6 +142,10 @@ test("E76D repairs one cut-away pick in place, retains the matched pick and othe
     await expect(page.locator(".viewport-marks span").filter({hasText:"面 2"})).toHaveCount(1);
   }
   await replaceCutAway();
+  await page.reload();
+  await expect(panel.getByRole("listitem").nth(1)).toContainText("已重选");
+  await expect(page.getByRole("textbox",{name:"设计要求"})).toHaveValue(prompt);
+  await expect(pins).toContainText("左工位 / 动爪");
   await saveRevision(request,model.root,{...changed,features:[changed.features[0],{...changed.features[1],distance:16}]},2);
   await panel.getByRole("button",{name:"使用这组新版引用"}).click();
   await expect(page.getByRole("alert")).toContainText("修订 3");
@@ -282,6 +286,167 @@ test("E76H snaps a near-silhouette edge click to the real top rim of the solid",
   expect(edge.point_on_edge[0]).toBeCloseTo(20,5);
   expect(edge.point_on_edge[2]).toBeCloseTo(8,5);
   expect(turn.context.part.picks[0].point).toEqual(edge.point_on_edge);
+});
+
+test("E02A restores a private unsent three-document message on another browser session and resolves two-tab edits",async({page,browser,request})=>{
+  test.setTimeout(210_000);
+  const model=await fixture(request);
+  await prepare(page,model);
+  const text="请在核对后修改夹具的工位间隙，目标 15 mm。";
+  await page.getByLabel("本轮编辑目标").selectOption("assembly/"+model.top.id);
+  await page.getByLabel("设计要求",{exact:true}).fill(text);
+  await page.getByRole("checkbox",{name:"校验通过后直接保存",exact:true}).check();
+  const id=await page.evaluate(()=>sessionStorage.getItem("vibecatia-design-thread"));
+  const path="/api/design/threads/"+id;
+  await expect.poll(async()=>(await data(request,path+"/draft")).content?.saveWhenValid).toBe(true);
+  expect((await data(request,path)).turns).toHaveLength(0);
+  const context=await browser.newContext();const other=await context.newPage();
+  try {
+    await enter(other);
+    await other.getByLabel("打开设计对话").selectOption(id!);
+    await expect(other.getByLabel("设计要求",{exact:true})).toHaveValue(text);
+    const pins=other.getByLabel("本轮文档引用");
+    await expect(pins).toContainText("左工位 / 动爪");
+    await expect(pins).toContainText("第 2 页 · length · 24");
+    await expect(other.getByLabel("本轮编辑目标")).toHaveValue("assembly/"+model.top.id);
+    await expect(other.getByRole("checkbox",{name:"校验通过后直接保存",exact:true})).toBeChecked();
+    await other.getByLabel("设计要求",{exact:true}).fill("第二个窗口的要求");
+    await expect.poll(async()=>(await data(request,path+"/draft")).content?.prompt).toBe("第二个窗口的要求");
+    await page.getByLabel("设计要求",{exact:true}).fill("我在第一个窗口继续写");
+    const conflicts=page.getByRole("group",{name:"对话草稿冲突"});
+    await expect(conflicts).toContainText("第二个窗口的要求");
+    await expect(button(page,"发送")).toBeDisabled();
+    await conflicts.getByRole("button",{name:"保留此页草稿"}).click();
+    await expect.poll(async()=>(await data(request,path+"/draft")).content?.prompt).toBe("我在第一个窗口继续写");
+    await other.getByLabel("设计要求",{exact:true}).fill("第二个窗口尚未采用的修改");
+    await other.getByRole("button",{name:"采用服务器草稿"}).click();
+    await expect(other.getByLabel("设计要求",{exact:true})).toHaveValue("我在第一个窗口继续写");
+    await button(other,"新对话").click();await expect(other.getByLabel("设计要求",{exact:true})).toHaveValue("");
+    await other.getByLabel("打开设计对话").selectOption(id!);
+    await expect(other.getByLabel("设计要求",{exact:true})).toHaveValue("我在第一个窗口继续写");
+  } finally {await context.close();}
+});
+
+test("E02B recovers immediate reload before autosave and attributes the stored face to its original revision",async({page,request})=>{
+  test.setTimeout(170_000);
+  const model=await fixture(request);await enter(page);await button(page,"打开列表").click();
+  await page.getByLabel("打开项目",{exact:true}).selectOption(model.project.id);await button(page,"设计对话").click();
+  await button(page,"俯视").click();await button(page,"拾取面").click();
+  const view=page.getByLabel("设计三维视口",{exact:true});await expect(view).toHaveAttribute("aria-busy","false");
+  const box=(await view.boundingBox())!;await view.click({position:{x:box.width/2,y:box.height/2}});
+  await expect(page.getByLabel("本轮参考几何")).toContainText("面");
+  await page.getByLabel("设计要求",{exact:true}).fill("保留原选区并检查板厚");
+  await page.reload();
+  await expect(page.getByLabel("设计要求",{exact:true})).toHaveValue("保留原选区并检查板厚");
+  await expect(page.getByLabel("本轮参考几何")).toContainText("面");
+  const id=await page.evaluate(()=>sessionStorage.getItem("vibecatia-design-thread"));
+  await expect.poll(async()=>(await data(request,"/api/design/threads/"+id+"/draft")).content?.loose?.picks?.length).toBe(1);
+  await button(page,"打开零件工作台").click();
+  await button(page,"设计对话").click();
+  await expect(page.getByLabel("本轮参考几何")).toContainText("面");
+  await saveRevision(request,model.root,{...model.plate,features:[model.plate.features[0],{...model.plate.features[1],distance:15}]},1);
+  await page.reload();await expect(page.getByLabel("设计要求",{exact:true})).toHaveValue("保留原选区并检查板厚");
+  await expect(button(page,"发送")).toBeDisabled();
+  await button(page,"核对刚才的选区").click();
+  const panel=page.getByRole("region",{name:"核对新版引用",exact:true});
+  await expect(panel).toContainText("修订 1 → 2");
+  await panel.getByRole("button",{name:"使用这组新版引用"}).click();
+  const sent=await send(page,"检查这份已恢复的选区。");
+  expect(sent.context.part.selections[0].point_mm[2]).toBeCloseTo(15,5);
+  expect((await data(request,"/api/design/threads/"+id+"/draft")).content).toBeNull();
+  await page.reload();await expect(page.getByLabel("设计要求",{exact:true})).toHaveValue("");
+  expect((await data(request,"/api/design/threads/"+id)).turns).toHaveLength(1);
+});
+
+test("E02C journals offline edits and reconciles a lost send acknowledgement with a newer draft",async({page,request})=>{
+  await enter(page);
+  const input=page.getByRole("textbox",{name:"设计要求",exact:true});
+  await input.fill("为轴套核对材料");
+  await expect(page.getByText("草稿已同步",{exact:true})).toBeVisible();
+  const id=await page.evaluate(()=>sessionStorage.getItem("vibecatia-design-thread"));
+  const path="/api/design/threads/"+id;
+  await expect.poll(async()=>(await data(request,path+"/draft")).content?.prompt).toBe("为轴套核对材料");
+  const context=page.context();
+  await context.setOffline(true);
+  await input.fill("核对断网时写的轴套要求");
+  await expect(page.getByRole("button",{name:"重试草稿同步"})).toBeVisible();
+  await context.setOffline(false);
+  await expect.poll(async()=>(await data(request,path+"/draft")).content?.prompt).toBe("核对断网时写的轴套要求");
+  const later="继续核对第二个工位";
+  let acceptedId="";
+  await page.route("**/threads/*/turns",async route=>{
+    const response=await route.fetch();
+    expect(response.status(),await response.text()).toBe(202);
+    acceptedId=(await response.json()).id;
+    const next={schema:1,prompt:later,pins:[],editTarget:"",saveWhenValid:false,page:1,repair:null,stale:null};
+    await data(request,path+"/draft",{base_version:acceptedId,version:randomUUID(),content:next});
+    await route.abort("failed");
+  });
+  await button(page,"发送").click();
+  await expect.poll(()=>acceptedId).not.toBe("");
+  await expect(page.getByRole("alert").filter({hasText:/fetch|network|请求|连接/i}).first()).toBeVisible();
+  await page.reload();
+  await expect(input).toHaveValue(later);
+  expect((await data(request,path)).turns.map((t:{id:string})=>t.id)).toEqual([acceptedId]);
+  expect(await page.evaluate(()=>Object.keys(sessionStorage).filter(k=>k.startsWith("vibecatia-composer/")))).toEqual([]);
+  await context.setOffline(true);await input.fill("当前窗口尚未同步的私有要求");
+  await button(page,"断开连接").click();
+  expect(await page.evaluate(()=>Object.keys(sessionStorage).filter(k=>k.startsWith("vibecatia-composer/")))).toEqual([]);
+});
+
+test("E02E removes a stale loose selection while retaining the prompt and the other pinned document",async({page,request})=>{
+  const model=await fixture(request);
+  const id=randomUUID();const path="/api/design/threads/"+id;
+  await data(request,"/api/design/threads",{id,project_id:model.project.id});
+  await data(request,path+"/draft",{base_version:null,version:randomUUID(),content:{
+    schema:1,prompt:"请检查总装的工位",pins:[{kind:"assembly",id:model.top.id,name:model.top.name,revision:1,
+      picks:[{kind:"component",source:"left",path:["left","slide"]}]}],editTarget:"assembly/"+model.top.id,
+    loose:{kind:"part",id:model.project.id,name:model.project.name,revision:1,
+      picks:[{kind:"face",source:"solid",point:[0,0,8],normal:[0,0,1]}]},
+    saveWhenValid:false,page:1,stale:null,repair:null,
+  }});
+  await saveRevision(request,model.root,{...model.plate,features:[model.plate.features[0],{...model.plate.features[1],distance:14}]},1);
+  await enter(page);await page.getByLabel("打开设计对话").selectOption(id);
+  await expect(button(page,"发送")).toBeDisabled();
+  await button(page,"移除刚才的选区").click();
+  await expect(page.getByLabel("本轮文档引用")).toContainText("左工位 / 动爪");
+  await expect(page.getByLabel("设计要求",{exact:true})).toHaveValue("请检查总装的工位");
+  const turn=await send(page,"请检查总装的工位");
+  expect(turn.context.references.map((r:{id:string})=>r.id)).toEqual([model.top.id]);
+  expect(turn.context.edit_target.id).toBe(model.top.id);
+});
+
+test("E02D real model edits only the restored nested clamp target and delivers its assembly",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires the isolated real model service");
+  test.setTimeout(300_000);
+  const model=await fixture(request);await prepare(page,model);
+  await page.getByLabel("本轮编辑目标").selectOption("assembly/"+model.top.id);
+  const input=page.getByRole("textbox",{name:"设计要求",exact:true});
+  const prompt="只修改总装中刚才所选滑块所在的左工位，把该实例的 opening 工作位间隙设成 17 mm，保持右工位、夹具源、零件和检验图原状。";
+  await input.fill(prompt);await page.reload();
+  await expect(input).toHaveValue(prompt);
+  await expect(page.getByLabel("本轮编辑目标")).toHaveValue("assembly/"+model.top.id);
+  const record=page.waitForResponse(r=>r.request().method()==="POST" && r.url().endsWith("/turns"));
+  await button(page,"发送").click();
+  const response=await record;expect(response.status(),await response.text()).toBe(202);
+  const turn=await response.json();
+  expect(turn.context.references).toHaveLength(3);
+  expect(turn.context.edit_target).toEqual({kind:"assembly",id:model.top.id});
+  const last=designTurns(page).last();
+  const confirm=last.getByRole("button",{name:"确认并保存"});
+  await expect(confirm).toBeEnabled({timeout:95_000});await confirm.click();
+  await expect(last).toContainText("已保存 · 修订 2");
+  await page.reload();await expect(designTurns(page).last()).toContainText("已保存 · 修订 2");
+  const leaves:{path:string[];translation:number[]}[]=await data(request,model.assembly+"/revisions/2/occurrences");
+  for(const [station,expected] of [["left",17],["right",30]] as const){
+    const at=(member:string)=>leaves.find(leaf=>leaf.path.join("/")===station+"/"+member)!.translation[0];
+    expect(at("slide")-at("base")-40).toBeCloseTo(expected,5);
+  }
+  for(const path of [model.root,model.drawingPath,model.root+"/assemblies/"+model.clamp.id]){
+    expect((await data(request,path)).current_revision).toBe(1);
+  }
+  const step=await request.get(model.assembly+"/revisions/2/export/step",{headers:{Authorization:"Bearer "+requireTestDeployment()}});
+  expect(step.ok(),await step.statusText()).toBe(true);expect(await step.text()).toContain("ISO-10303-21");
 });
 
 test("E76B real model cuts the referenced face, sets one clamp gap and tolerances the selected second-page dimension", async ({ page, request }) => {

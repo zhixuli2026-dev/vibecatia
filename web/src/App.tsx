@@ -10,6 +10,7 @@ import { ChangeBranches, type BranchMode, type BranchSnapshot } from "./ChangeBr
 import { AnalysisWorkbench } from "./AnalysisWorkbench";
 import { AssemblyWorkbench } from "./AssemblyWorkbench";
 import { DatumEditor } from "./DatumEditor";
+import { clearComposerJournals } from "./ConversationDraft";
 import { DesignConversation } from "./DesignConversation";
 import type { AssemblyHandoff, DesignDestination, PartHandoff } from "./DesignConversation";
 import { Configurations, DesignChecks, MaterialSettings } from "./DesignSettings";
@@ -1419,6 +1420,7 @@ export function App() {
   return token ? <Workbench token={token} disconnect={() => {
     sessionStorage.removeItem(tokenKey);
     sessionStorage.removeItem("vibecatia-design-thread");
+    clearComposerJournals();
     setToken("");
   }} /> : <Connect connect={(value) => {
     sessionStorage.setItem(tokenKey, value);

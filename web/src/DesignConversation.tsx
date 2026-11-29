@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TrialTable } from "./DesignExperiments";
 import { MoldEquipmentReport } from "./MoldEquipmentReport";
 import { PlyPlacement } from "./PlyPlacement";
 import { Formboard, type BoardReport } from "./HarnessFormboard";
 import type { FormEvent } from "react";
 import type { ExportJob, FacePick, Measurements, Point3, Project, Revision } from "./api";
-import { Api, developedPatterns, StaleRevisionError } from "./api";
+import { Api, developedPatterns, StaleRevisionError, ComposerConflictError } from "./api";
 import { surfaceTypeName } from "./model";
 import { ContactResult } from "./ContactStudy";
 import type { ContactSummary } from "./ContactStudy";
@@ -13,6 +13,8 @@ import { SheetPreview } from "./DrawingWorkbench";
 import { mergePin, pinKey, PinSummary, ReferenceComposer, requestPin } from "./ConversationReferences";
 import type { DimensionPick, DocumentPin, DraftPin, ReferencePick, RepairReport, RepairSource } from "./ConversationReferences";
 import { ReferenceRepair } from "./ReferenceRepair";
+import { ConversationDraft, type ComposerContent } from "./ConversationDraft";
+import { DraftComparison } from "./DraftComparison";
 import type { Sheet } from "./drawingDocument";
 import { geometryMeasurementNames, measurementUnits } from "./GeometryMeasurements";
 import { MachiningVerification } from "./MachiningPanel";
@@ -31,6 +33,15 @@ const selectionLabels = { feature: "特征", component: "组件", face: "面", e
 type ObjectSelection = { kind: "feature" | "component"; source: string; path?: string[] };
 type Selection = ObjectSelection | {kind:"cage_edge"; source:string; vertices:[number,number]} | ({ kind: "face" | "edge" | "vertex" } & FacePick);
 export type PartHandoff = { projectId: string; revision: number; selections: Selection[] };
+function asSelection(pick:ReferencePick):Selection{
+  if(pick.kind==="cage_edge")return pick;
+  if(pick.kind==="feature" || pick.kind==="component")return {kind:pick.kind,source:pick.source!,path:pick.path};
+  if(pick.kind==="dimension")throw new Error("图纸标注需要在图纸视图恢复。");
+  return {kind:pick.kind as "face"|"edge"|"vertex",source:pick.source,point:pick.point!,normal:pick.normal??[0,0,1],tolerance:pick.tolerance??1};
+}
+function compactPin(pin:DraftPin):DraftPin{
+  return {id:pin.id,kind:pin.kind,name:pin.name,revision:pin.revision,picks:pin.picks};
+}
 type RecordedSelection = { kind: Selection["kind"]; source?: string; path?: string[]; name?: string; names?: string[]; vertices?:[number,number];
   reference?: { source: string; side?: string }; surface?: { type: string }; point_mm?: Point3; coordinates?: Point3 };
 type Check = {
@@ -72,7 +83,7 @@ type Turn = {
     edit_target?: Pick<DesignDestination, "kind" | "id">; save_when_valid?: boolean };
   result?: Result;
 };
-type ThreadInfo = { id: string; title: string; project_id: string | null };
+type ThreadInfo = { id: string; title: string; project_id: string | null; has_draft?:boolean; draft_excerpt?:string };
 type Attachment = { id: string; part_id: string; revision: number; asset_id: string; name: string; format: "step" | "iges" | "dxf" | "xyz" };
 type Thread = ThreadInfo & { turns: Turn[]; attachments?: Attachment[] };
 type SelectionMark = {id:string;position:Point3;text:string};
@@ -220,6 +231,14 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
 }) {
   const [id, setId] = useState(() => sessionStorage.getItem(activeThread));
   const [thread, setThread] = useState<Thread | null>(null);
+  const [draftSession,setDraftSession] = useState(()=>new ConversationDraft(api,id??crypto.randomUUID(),!!id,null));
+  const [composerReady,setComposerReady] = useState(draftSession.initialized);
+  const [draftBoot,setDraftBoot] = useState(0);
+  const [,renderDraft] = useState(0);
+  const activeDraft=useRef(draftSession);
+  const restoringPick=useRef<{pin:DraftPin;page:number}|null>(null);
+  const suppressDraft=useRef(false);
+  const lastCapture=useRef("");
   const [recent, setRecent] = useState<ThreadInfo[]>([]);
   const [prompt, setPrompt] = useState("");
   const [error, setError] = useState("");
@@ -258,7 +277,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   const appliedAssembly = useRef<AssemblyHandoff | undefined>(undefined);
   const appliedOccurrence = useRef<AssemblyHandoff | undefined>(undefined);
   const current = thread?.id === id ? thread : null;
-  const projectId = current ? current.project_id : !id ? project?.parent_project_id ?? project?.id : null;
+  const projectId = current ? current.project_id : !id ? project?.parent_project_id ?? project?.id ?? null : null;
   const latestTurn = current?.turns.at(-1);
   const lastDestination = current?.turns.findLast(turn => !!turn.result?.destination)?.result?.destination;
   const physicalPart = project && (project.parent_project_id ?? project.id) === projectId ? project : null;
@@ -287,6 +306,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
 
   const refresh = useCallback(async (threadId: string) => {
     const ticket = ++update.current;
+    if(activeDraft.current.id===threadId) await activeDraft.current.ensure();
     const data = await api.json<Thread>(endpoint + "/" + threadId);
     if (activeId.current === threadId && update.current === ticket) setThread(data);
     return data;
@@ -315,6 +335,13 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   }, [id, active, refresh, latestTurn?.id]);
 
   function chooseThread(threadId: string | null) {
+    const old = activeDraft.current;
+    const next = new ConversationDraft(api,threadId??crypto.randomUUID(),!!threadId,project?.parent_project_id??project?.id??null);
+    activeDraft.current=next;
+    setDraftBoot(0);
+    setDraftSession(next); setComposerReady(next.initialized);
+    restoringPick.current=null;suspendedPick.current=null;lastCapture.current="";suppressDraft.current=false;
+    old.dispose();
     setSaveWhenValid(false);
     activeId.current = threadId;
     if (threadId) sessionStorage.setItem(activeThread, threadId);
@@ -342,6 +369,13 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     seenProposal.current = null;
   }
 
+  const suspendedPick = useRef<{pin:DraftPin;page:number}|null>(null);
+  useEffect(()=>{
+    if(!active){
+      const saved=activeDraft.current.content;
+      suspendedPick.current=saved?.loose ? {pin:saved.loose,page:saved.page} : null;
+    }
+  },[active]);
   const showSaved = useCallback(async (source: string, destination?: DesignDestination, reference?: ReferenceView, workbenchNumber?: number) => {
     const ticket = ++viewGeneration.current;
     setViewBusy(true);
@@ -354,7 +388,9 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     try {
       const root = documentPath(source, destination);
       const item = await api.json<Project>(root);
-      const savedNumber = reference?.number ?? workbenchNumber ?? item.current_revision;
+      const suspended=suspendedPick.current;
+      const returning=!reference && suspended?.pin.id===destination?.id ? suspended : null;
+      const savedNumber = reference?.number ?? (returning ? item.current_revision : workbenchNumber) ?? item.current_revision;
       if (!savedNumber) {
         if (viewGeneration.current === ticket) setView(null);
         return;
@@ -376,6 +412,16 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
       if (viewGeneration.current === ticket) {
         if (reference) setGuides(reference.marks.flatMap(item=>marker(item.position)));
         setView({ ...next, destination, caption, savedNumber, inspectionPreview: !!reference, referenceMarks:reference?.marks, referenceHighlights: reference?.highlights });
+        suspendedPick.current=null;
+        if(returning && returning.pin.revision!==savedNumber) setStaleDraft(returning.pin);
+        const restore=restoringPick.current ?? returning;
+        if(restore && destination?.id===restore.pin.id && savedNumber===restore.pin.revision && !reference){
+          if(destination.kind==="drawing"){
+            setDimensions(restore.pin.picks.filter((p):p is DimensionPick=>p.kind==="dimension"));
+            setSheetPage(restore.page);
+          } else setPicks(restore.pin.picks.map(asSelection));
+          restoringPick.current=null;
+        }
       }
     } catch (failure) {
       if (viewGeneration.current === ticket) setError(message(failure));
@@ -463,8 +509,10 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
   }
 
   async function ensureThread(target: string) {
+    const session=activeDraft.current;
+    if(session.id===target) await session.ensure(projectId);
     if (id) return;
-    const created = await api.json<ThreadInfo>(endpoint, { id: target, project_id: projectId ?? null });
+    const created = session.id===target ? await api.json<ThreadInfo>(endpoint+"/"+target) : await api.json<ThreadInfo>(endpoint, { id: target, project_id: projectId ?? null });
     activeId.current = target;
     sessionStorage.setItem(activeThread, target);
     setId(target);
@@ -482,7 +530,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     const signature = JSON.stringify([file.name, file.size, file.lastModified]);
     const previous = uploadCommand.current;
     const command = previous?.signature === signature && (!id || id === previous.threadId) ? previous :
-      { signature, threadId: id ?? crypto.randomUUID(), attachmentId: crypto.randomUUID() };
+      { signature, threadId: id ?? draftSession.id, attachmentId: crypto.randomUUID() };
     uploadCommand.current = command;
     void run(async () => {
       await ensureThread(command.threadId);
@@ -523,6 +571,97 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
         if(ticket===pickSequence.current) setPendingPicks(count=>Math.max(0,count-1));
       }
     });
+  }
+
+  async function restoreComposer(session:ConversationDraft, content:ComposerContent|null){
+    if(activeDraft.current!==session) return;
+    suppressDraft.current=true;
+    if(!content){
+      setPrompt("");setPins([]);setEditTarget("");setPicks([]);setDimensions([]);setRepair(null);setStaleDraft(null);
+      setSaveWhenValid(false);restoringPick.current=null;lastCapture.current="";suppressDraft.current=false;
+      setComposerReady(true);return;
+    }
+    const savedThread=await api.json<Thread>(endpoint+"/"+session.id);
+    const scope=savedThread.project_id;
+    session.project=scope;
+    async function readPins(items:DraftPin[]){
+      if(!items.length || !scope)return [];
+      return api.json<DocumentPin[]>(endpoint+"/references/preview",
+        {project_id:scope,historical:true,references:items.map(requestPin)});
+    }
+    const [fixed,loose]=await Promise.all([readPins(content.pins),readPins(content.loose?[content.loose]:[])]);
+    if(activeDraft.current!==session)return;
+    const selected=loose[0];
+    let stale=content.stale;
+    let dest=content.repair?.report ?? selected ?? content.focus;
+    if(selected && selected.revision!==selected.current_revision){
+      stale=compactPin(selected);
+      dest={...selected,revision:selected.current_revision!};
+    } else if(selected)restoringPick.current={pin:compactPin(selected),page:content.page};
+    setPrompt(content.prompt);setPins(fixed);setEditTarget(content.editTarget);setSaveWhenValid(content.saveWhenValid);
+    setStaleDraft(stale);setRepair(content.repair);setPicks([]);setDimensions([]);setSheetPage(content.page);
+    if(dest && scope){
+      setChosenFocus({destination:dest,revision:dest.revision,turnId:savedThread.turns.at(-1)?.id});
+      await showSaved(scope,dest,undefined,dest.revision);
+      if(restoringPick.current && activeDraft.current===session){
+        // A concurrent focus load may have superseded this exact revision load.
+        await showSaved(scope,dest,undefined,dest.revision);
+      }
+    }
+    if(activeDraft.current===session){
+      setSheetPage(content.page);
+      lastCapture.current="";suppressDraft.current=false;setComposerReady(true);
+      if(session.dirty && !session.conflict)session.schedule();
+    }
+  }
+
+  useEffect(()=>{
+    const session=draftSession;
+    session.listen(()=>{if(activeDraft.current===session)renderDraft(n=>n+1);});
+    if(!session.initialized || draftBoot){
+      setComposerReady(false);
+      void session.load().then(value=>restoreComposer(session,value)).catch(failure=>{
+        if(activeDraft.current===session){session.error=message(failure);renderDraft(n=>n+1);}
+      });
+    }
+    const reconnect=()=>{if(session.dirty && session.initialized && !session.conflict)session.schedule();};
+    window.addEventListener("online",reconnect);
+    return ()=>{window.removeEventListener("online",reconnect);session.listen(()=>{});};
+  },[draftSession,draftBoot]);
+
+  useEffect(()=>()=>activeDraft.current.dispose(),[]);
+
+  function captureComposer():ComposerContent|null {
+    const loose=currentPin();
+    if(!prompt && !pins.length && !loose && !repair && !staleDraft && !saveWhenValid)return null;
+    const focus=view?.destination && view.savedNumber && !view.inspectionPreview && !view.proposal ?
+      {kind:view.destination.kind,id:view.destination.id,name:view.destination.name,revision:view.savedNumber}:undefined;
+    return {schema:1,prompt,pins:pins.map(compactPin),loose:loose&&compactPin(loose),
+      focus,editTarget,saveWhenValid,page:sheetPage,
+      repair:repair && {source:{id:repair.source.id,name:repair.source.name,kind:repair.source.kind,
+        revision:repair.source.revision,picks:repair.source.picks,selections:repair.source.selections?.map(({kind})=>({kind}))},
+        report:{id:repair.report.id,kind:repair.report.kind,name:repair.report.name,from_revision:repair.report.from_revision,revision:repair.report.revision,items:repair.report.items},index:repair.index},stale:staleDraft&&compactPin(staleDraft)};
+  }
+
+  useLayoutEffect(()=>{
+    if(!active || !composerReady || suppressDraft.current || restoringPick.current || viewBusy ||
+       pendingPicks || busy || (id && !current) || !draftSession.initialized)return;
+    const content=captureComposer();
+    const signature=JSON.stringify(content);
+    if(signature===lastCapture.current)return;
+    lastCapture.current=signature;
+    if(!content && !draftSession.content)return;
+    draftSession.change(content,projectId);
+    if(content && !id){
+      activeId.current=draftSession.id;sessionStorage.setItem(activeThread,draftSession.id);
+      setId(draftSession.id);setThread({id:draftSession.id,title:"新设计任务",project_id:projectId,turns:[]});
+    }
+  });
+
+  function switchThread(next:string|null){
+    if(draftSession.dirty && !draftSession.conflict){
+      void run(async()=>{await draftSession.flush();chooseThread(next);});
+    } else chooseThread(next);
   }
 
   function geometryPicks() {
@@ -611,9 +750,11 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     });
   }
 
+  const staleComposerReference = !!staleDraft || pins.some(p=>p.current_revision && p.current_revision!==p.revision);
+
   function send(event: FormEvent) {
     event.preventDefault();
-    if (!prompt.trim() || busy || pendingPicks || repair || needsSavedView || switchingDocument || (id && !current)) return;
+    if (!prompt.trim() || !composerReady || staleComposerReference || draftSession.conflict || busy || pendingPicks || repair || needsSavedView || switchingDocument || (id && !current)) return;
     const content = prompt.trim();
     const selections = geometryPicks();
     const part = projectId && view?.revision && !view.inspectionPreview ? { project_id: view.destination?.id ?? projectId,
@@ -629,23 +770,29 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     const context = references ? { references, edit_target: selectedTarget && { id: selectedTarget.id, kind: selectedTarget.kind } }
       : { part, assembly };
     const signature = JSON.stringify({ prompt: content, projectId, context, saveWhenValid });
-    const previous = submission.current;
+    const remembered = draftSession.sending;
+    const previous = submission.current ?? (remembered ? {signature:remembered.signature,threadId:draftSession.id,turnId:remembered.id} : null);
     const command = previous?.signature === signature && (!id || id === previous.threadId) ? previous :
-      { signature, threadId: id ?? crypto.randomUUID(), turnId: crypto.randomUUID() };
+      { signature, threadId: id ?? draftSession.id, turnId: crypto.randomUUID() };
     submission.current = command;
     void run(async () => {
       const target = command.threadId;
       await ensureThread(target);
+      draftSession.change(captureComposer(),projectId);
+      const draftVersion=await draftSession.flush();
+      draftSession.markSending(command.turnId,signature);
       try {
         await api.json<Turn>(endpoint + "/" + target + "/turns", { id: command.turnId, prompt: content, ...context,
-          save_when_valid: saveWhenValid || undefined });
+          save_when_valid: saveWhenValid || undefined, draft_version:draftVersion??undefined });
       } catch (failure) {
+        if(failure instanceof ComposerConflictError) await draftSession.checkConflict();
         if (failure instanceof StaleRevisionError && draft && !pins.some(p=>pinKey(p)===pinKey(draft))) setStaleDraft(draft);
         throw failure;
       }
+      draftSession.accepted(command.turnId);
       setStaleDraft(null);
       submission.current = null;
-      if (contextual) { setPins([]); setEditTarget(""); setPicks([]); setDimensions([]); }
+      setPins([]); setEditTarget(""); setPicks([]); setDimensions([]);
       setPrompt("");
       setSaveWhenValid(false);
       if ((view?.proposal || view?.inspectionPreview) && projectId) {
@@ -771,12 +918,12 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     <div className="conversation-thread">
       <div className="conversation-heading">
         <h1>{current?.title ?? "开始设计"}</h1>
-        <button type="button" disabled={busy} onClick={() => chooseThread(null)}>新对话</button>
+        <button type="button" disabled={busy} onClick={() => switchThread(null)}>新对话</button>
       </div>
       {recent.length > 0 && <select aria-label="打开设计对话" disabled={busy} value={id ?? ""}
-        onChange={event => chooseThread(event.target.value || null)}>
+        onChange={event => switchThread(event.target.value || null)}>
         <option value="">选择最近的对话</option>
-        {recent.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+        {recent.map(item => <option key={item.id} value={item.id}>{item.has_draft ? (item.draft_excerpt || item.title)+" · 草稿" : item.title}</option>)}
       </select>}
       <ol className="conversation-history" ref={list} aria-label="设计消息">
         {current?.turns.map(turn => {
@@ -898,7 +1045,12 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
       </ol>
       <form className="conversation-composer" onSubmit={send}>
         {error && <p role="alert" className="error">{error}</p>}
-        {staleDraft && !repair && <button type="button" disabled={busy} onClick={()=>beginRepair(staleDraft)}>核对刚才的选区</button>}
+        {staleDraft && !repair && <div aria-label="原修订的临时选区">
+          <button type="button" disabled={busy} onClick={()=>beginRepair(staleDraft)}>核对刚才的选区</button>
+          <button type="button" disabled={busy} onClick={()=>{
+            setStaleDraft(null);setPicks([]);setDimensions([]);
+          }}>移除刚才的选区</button>
+        </div>}
         {repair && <ReferenceRepair report={repair.report} active={repair.index} busy={busy || viewBusy} ready={repairViewReady}
           canPick={!!replacement} select={repick} replace={acceptReplacement} apply={useRepaired} recheck={()=>beginRepair(repair.source)}
           cancel={()=>{setRepair(null);setPicks([]);setDimensions([]);setPickMode(null);}}/>}
@@ -922,7 +1074,17 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
           </button>)}
           <button type="button" onClick={clearPicks}>清空选区</button>
         </div>}
-        <textarea aria-label="设计要求" value={prompt} onChange={event => setPrompt(event.target.value)}
+        {draftSession.conflict && <div role="group" aria-label="对话草稿冲突">
+          <p>另一窗口已经更新这份草稿。</p>
+          <DraftComparison label="此页草稿" value={draftSession.content}/>
+          <DraftComparison label="服务器草稿" value={draftSession.conflict.content}/>
+          <button type="button" disabled={busy} onClick={()=>void run(async()=>{await draftSession.resolve(true);})}>保留此页草稿</button>
+          <button type="button" disabled={busy} onClick={()=>void run(async()=>{await restoreComposer(draftSession,await draftSession.resolve(false));})}>采用服务器草稿</button>
+        </div>}
+        {draftSession.error && !draftSession.conflict && <div role="alert">{draftSession.error}
+          <button type="button" disabled={busy} onClick={()=>composerReady?void run(async()=>{await draftSession.flush();}):setDraftBoot(n=>n+1)}>重试草稿同步</button></div>}
+        {draftSession.status && !draftSession.conflict && <small role="status" aria-label="对话草稿状态">{draftSession.status}</small>}
+        <textarea aria-label="设计要求" disabled={busy || !composerReady} value={prompt} onChange={event => setPrompt(event.target.value)}
           placeholder="例如：做一块 80 × 50 × 6 mm 的安装板" rows={3} maxLength={12000} onKeyDown={event => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
               event.preventDefault();
@@ -939,7 +1101,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
           <button type="button" disabled={busy || (!!id && !current)} onClick={() => attachmentInput.current?.click()}>添加几何文件</button>
           <label className="save-intent"><input type="checkbox" checked={saveWhenValid} disabled={busy}
             onChange={event => setSaveWhenValid(event.target.checked)} />校验通过后直接保存</label>
-          <button className="primary" disabled={busy || !!pendingPicks || !!repair || needsSavedView || switchingDocument || !prompt.trim() || (!!id && !current)}>发送</button>
+          <button className="primary" disabled={busy || !composerReady || staleComposerReference || !!draftSession.conflict || !!pendingPicks || !!repair || needsSavedView || switchingDocument || !prompt.trim() || (!!id && !current)}>发送</button>
         </div>
       </form>
     </div>

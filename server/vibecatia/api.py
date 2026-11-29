@@ -1003,6 +1003,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                        "definition": mark, "measured": report})
                 selected = {"id": str(identifier), "revision": item.revision, "source": document["source"], "selections": selections}
             result["references"].append({**selected, "kind": kind, "id": str(identifier), "name": row["name"],
+                                         **({"current_revision": row["current_revision"]} if not current_only else {}),
                                          "picks": [pick.model_dump(mode="json", exclude_none=True) for pick in item.selections]})
             if kind not in result or (edit_target and edit_target.id == identifier and edit_target.kind == kind):
                 result[kind] = selected
