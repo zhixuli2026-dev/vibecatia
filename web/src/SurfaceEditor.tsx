@@ -550,11 +550,17 @@ export function SurfaceEditor({ document, selected, existing, initial, apply, ca
       case "surface_heal": {
         const fixed = feature.fixed as Boundary, moving = feature.moving as Boundary;
         const reference = feature.rigid_reference as { fixed: Boundary; moving: Boundary } | undefined;
+        const frozen = feature.frozen_boundary as Boundary | undefined;
         return <>{boundary("固定边", fixed, value => change("fixed", value), surfaces, false)}
           {boundary("移动边", moving, value => setFeature({ ...feature, moving: value,
             rigid_reference: reference && { ...reference, moving: value.source === moving.source ? reference.moving : { source: value.source } },
+            frozen_boundary: frozen && (value.source === moving.source ? frozen : {source:value.source}),
           }), surfaces, false)}
-          <label className="feature-check"><input type="checkbox" checked={!!reference}
+          <label className="feature-check"><input type="checkbox" checked={!!frozen} disabled={!!reference}
+            onChange={event => change("frozen_boundary", event.target.checked ? {source:moving.source} : undefined)} />
+            冻结移动片体上的边</label>
+          {frozen && boundary("冻结边", frozen, value => change("frozen_boundary", value), [moving.source], false)}
+          <label className="feature-check"><input type="checkbox" checked={!!reference} disabled={!!frozen}
             onChange={event => change("rigid_reference", event.target.checked
               ? { fixed: { source: fixed.source }, moving: { source: moving.source } } : undefined)} />双边刚性对齐</label>
           {reference && <>

@@ -1297,6 +1297,12 @@ A datum_point can use layout:{source,instance,hole} to follow the exact transfor
 datum on request for reuse in another document. Preserve named instances and published datum identities
 when changing a dimension or the shared definition in later messages; modifying a single placement
 must not recreate the component or move its siblings. The layout can itself be the document output.
+For closing a straight seam on a connected multi-face sheet while freezing another straight edge on the moving sheet,
+use surface_heal with fixed (target), moving (edge to fit), frozen_boundary (edge held in place on moving.source),
+and maximum_displacement in mm. Use side or the exact picked edge for all three boundaries. This bounded affine deformation
+preserves shared seams and holds the frozen edge pointwise. Keep the separate fixed support as requested. To sew the
+repaired sheet, add surface_join with the fixed support and the repair result. Change an existing repair's displacement
+limit with replace_feature and retain its three boundary references.
 For rigid alignment constrained by two edge pairs, set rigid_reference to the second pair. Its moving edge
 must belong to the same movable face; the two fixed edges can be on separate supports. Ask for both pairs and the permitted displacement.
 Use surface_join with tolerance for topological stitching, surface_close for converting a closed shell to a

@@ -530,6 +530,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const displayedFlat = flat ?? developed;
   const laminate = measurements?.laminates?.[selected];
   const layupMethod = laminate?.drape?.method === "orthotropic_energy" ? "能量铺放" : "球面铺放";
+  const frozenRepair = measurements?.frozen_boundary_repairs?.[selected];
   const shortEdgeRepair = measurements?.short_edge_repairs?.[selected];
   const panelRetention = measurements?.panel_retention?.[selected];
   const regionDeformation = measurements?.region_deformations?.[selected];
@@ -1154,6 +1155,13 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
               {(measurements.curve_length ?? 0) > 0 && <div><dt>曲线长度</dt><dd>{number.format(measurements.curve_length!)} mm</dd></div>}
             </dl>
           </section>}
+          {frozenRepair && <section className="measurements" aria-label="冻结边修复结果">
+            <h3>冻结边修复结果</h3><dl>
+              <div><dt>修复面数</dt><dd>{frozenRepair.face_count}</dd></div>
+              <div><dt>片体位移上界</dt><dd>{number.format(frozenRepair.displacement_bound_mm)} mm</dd></div>
+              <div><dt>修复后接缝间隙</dt><dd>{number.format(frozenRepair.seam_gap_mm)} mm</dd></div>
+              <div><dt>冻结边复测偏差</dt><dd>{number.format(frozenRepair.frozen_deviation_mm)} mm</dd></div>
+            </dl></section>}
           {shortEdgeRepair && <section className="measurements" aria-label="短边处理结果">
             <h3>短边处理结果</h3><dl>
               <div><dt>长度阈值</dt><dd>{number.format(shortEdgeRepair.threshold_mm)} mm</dd></div>

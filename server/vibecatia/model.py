@@ -1760,9 +1760,13 @@ class SurfaceHeal(SurfaceEdgePair):
     id: Identifier
     maximum_displacement: Annotated[FiniteFloat, Field(ge=1e-7, le=10)]
     rigid_reference: SurfaceEdgePair | None = Field(default=None, exclude_if=lambda value: value is None)
+    frozen_boundary: SurfaceBoundary | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def rigid_pair(self):
+        if self.frozen_boundary and (self.rigid_reference or self.frozen_boundary.source != self.moving.source
+                                     or self.fixed.source == self.moving.source):
+            raise ValueError("Frozen-edge repair needs a boundary on the moving sheet and a separate fixed target.")
         if self.rigid_reference and (self.rigid_reference.moving.source != self.moving.source or
                                      self.fixed.source == self.moving.source or
                                      self.rigid_reference.fixed.source == self.moving.source):
@@ -2238,6 +2242,8 @@ def suppression_source(feature: Feature) -> Identifier | None:
         return feature.source
     if isinstance(feature, Boolean):
         return feature.base
+    if isinstance(feature, SurfaceHeal) and feature.frozen_boundary:
+        return feature.moving.source
     if isinstance(feature, SurfaceCap):
         return feature.edge.source
     if isinstance(feature, SurfaceSimplify) and feature.short_edge_length is not None:

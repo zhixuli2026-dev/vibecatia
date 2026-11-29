@@ -89,7 +89,8 @@ def edited_shells(commands):
     return {
         feature["id"]
         for command in commands or ()
-        if isinstance(feature := command.get("feature"), dict) and feature.get("kind") in operations
+        if isinstance(feature := command.get("feature"), dict)
+        and (feature.get("kind") in operations or feature.get("kind") == "surface_heal" and feature.get("frozen_boundary"))
     }
 
 

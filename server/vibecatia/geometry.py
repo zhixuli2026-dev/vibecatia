@@ -8,6 +8,8 @@ from pathlib import Path
 from uuid import UUID
 
 import build123d as bd
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
 
 from . import (constrained_profiles, datum_geometry as datum, dxf_sketch, geometry_assets, knowledge, laminate, layout_view, machining, model, mold_tooling,
                part_operations as part, pmi, sheet_metal, sketch_edit, sketch_projection, surface_operations, surface_region_deform)
@@ -25,6 +27,15 @@ class GeometryError(ValueError):
 
     def as_detail(self):
         return {"feature": self.feature, "message": str(self), **({"guide_lines": self.guide_lines} if self.guide_lines else {})}
+
+
+def face_area(face):
+    if face.geom_type == bd.GeomType.BSPLINE and face.inner_wires():
+        # Integrate around the actual trimming curves, including rational conics after an affine repair.
+        properties = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face.wrapped, properties, 1e-10)
+        return properties.Mass()
+    return face.area
 
 
 @dataclass
@@ -86,7 +97,7 @@ class Result:
         open_geometry = [item for shape in self.output_shapes for item in geometry_assets.components(shape)
                          if not item.solids()]
         if open_geometry:
-            result["surface_area"] = sum(face.area for shape in open_geometry for face in shape.faces())
+            result["surface_area"] = sum(face_area(face) for shape in open_geometry for face in shape.faces())
             result["curve_length"] = sum(edge.length for shape in open_geometry if not shape.faces() for edge in shape.edges())
         return result
 
@@ -507,6 +518,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
     thread_history = {}
     region_deformations = {}
     short_edge_repairs = {}
+    frozen_repairs = {}
     sources = assets or {}
     suppressed = set(document.suppressed)
     aliases = {}
@@ -618,6 +630,9 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                 shape, frame_reports[feature.id] = structural_frame.build(feature, skeleton, dim)
             elif isinstance(feature, model.SurfaceCornerPatch) and feature.retention:
                 shape = surface_operations.surface_corner_patch.patch(shapes, feature, panel_retention)
+            elif isinstance(feature, model.SurfaceHeal) and feature.frozen_boundary:
+                from .surface_editing import heal
+                shape = heal(shapes, feature, frozen_repairs)
             elif isinstance(feature, model.SurfaceSimplify) and feature.short_edge_length is not None:
                 from .surface_editing import simplify_short_edges
                 shape, short_edge_repairs[feature.id] = simplify_short_edges(shapes[feature.surface], feature, dim(feature.short_edge_length))
@@ -695,6 +710,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
         engineering["coupled_blends"] = coupled_blends
     if short_edge_repairs:
         engineering["short_edge_repairs"] = short_edge_repairs
+    if frozen_repairs:
+        engineering["frozen_boundary_repairs"] = frozen_repairs
     if region_deformations:
         engineering["region_deformations"] = region_deformations
     if document.machining_plans:
