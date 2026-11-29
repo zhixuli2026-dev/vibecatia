@@ -1548,6 +1548,58 @@ test("E53 distinguishes G2 from G3 and constructs a measured G3 bridge to two ex
   await expect(button(page, "斑马纹")).toBeVisible();
 });
 
+test("E42A repairs one diagnosed opening, rebuilds after increasing wall height, then closes and rereads the solid",async({page})=>{
+  test.setTimeout(210_000);
+  await enter(page);
+  const id=await part(page,"E42A 双口框体");
+  const rim=await curve(page,[[0,0,0],[20,0,0],[20,15,0],[0,15,0]],{closed:true});
+  const walls=await extrude(page,rim,"Z",10);
+  await save(page,id,1);
+  async function openings(surface:string){
+    await button(page,"模型检查").click();
+    await page.getByText("曲面连续性",{exact:true}).click();
+    await option(page,"第一曲面",surface);
+    const inside=page.getByRole("checkbox",{name:"检查壳内接缝与开边"});
+    if(!await inside.isChecked())await inside.check();
+    const reply=page.waitForResponse(r=>r.request().method()==="POST" && r.url().endsWith("/surface-continuity"));
+    await button(page,"测量曲面连续性").click();
+    const response=await reply;
+    expect(response.ok(),await response.text()).toBe(true);
+    return response.json() as Promise<{openings:{edges:number[];seed_index:number;closed:boolean;length_mm:number}[];
+      open_boundaries:{points:Point[]}[]}>;
+  }
+  const original=await openings(walls);
+  expect(original.openings.map(o=>[o.closed,o.length_mm,o.edges.length])).toEqual([[true,70,4],[true,70,4]]);
+  const bottom=original.openings.findIndex(o=>Math.abs(original.open_boundaries[o.seed_index].points[4][2])<1e-5)+1;
+  expect(bottom).toBeGreaterThan(0);
+  await button(page,"定位开口 "+bottom).click();
+  await button(page,"修补开口 "+bottom).click();
+  const first=await apply(page);
+  const restored=await save(page,id,2);
+  expect(restored.document.outputs).toEqual([first]);
+  close(restored.measurements.surface_area,1000);
+  await edit(page,walls,()=>fill(page,"曲面拉伸距离 mm",14));
+  await save(page,id,3);
+  const current=await openings(first);
+  expect(current.openings).toHaveLength(1);
+  for(const boundary of current.open_boundaries)for(const point of boundary.points)close(point[2],14);
+  await option(page,"检查零件修订","1");
+  await page.getByText("曲面连续性",{exact:true}).click();
+  await expect(button(page,"定位开口 "+bottom)).toBeVisible();
+  await expect(page.getByRole("button",{name:/^修补开口 /})).toHaveCount(0);
+  await option(page,"检查零件修订","3");
+  await page.getByText("曲面连续性",{exact:true}).click();await button(page,"修补开口 1").click();
+  const last=await apply(page);
+  await command(page,"surface_close",()=>option(page,"源曲面",last));
+  const solid=await save(page,id,4);
+  expect(solid.measurements.solid_count).toBe(1);close(solid.measurements.volume,4200);
+  const bytes=await download(page,"step",4);
+  const copy=await part(page,"E42A 交付回读");
+  await label(page,"STEP 源文件").setInputFiles({name:"case.step",mimeType:"application/octet-stream",buffer:bytes});
+  const reread=await save(page,copy,1);
+  expect(reread.measurements.solid_count).toBe(1);close(reread.measurements.volume,4200);
+});
+
 test("E42 locates an open shell, restores the missing face, closes a solid and round-trips its machined STEP", async ({ page }) => {
   await enter(page);
   const id = await part(page, "E42 基于片体封闭的座体");

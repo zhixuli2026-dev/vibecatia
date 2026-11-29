@@ -84,6 +84,52 @@ async function bridgeConversation(page: Page, level: "G2" | "G3") {
   await expect(turn.getByRole("button", { name: "下载 STEP", exact: true })).toBeVisible();
 }
 
+test("E42B uses one diagnosed rim in a real conversation, preserves the second opening, then delivers the closed duct",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires an isolated deployment with a real model");
+  test.setTimeout(320_000);
+  await enter(page);
+  const id=await newPart(page,"E42B 两端开口的外壳 "+randomUUID().slice(0,8));
+  const headers={Authorization:"Bearer "+requireTestDeployment()};
+  const initial=await request.post("/api/projects/"+id+"/revisions",{headers,data:{command_id:randomUUID(),base_revision:0,
+    document:{features:[{id:"rim",kind:"curve",curve_type:"polyline",closed:true,points:[[0,0,0],[20,0,0],[20,15,0],[0,15,0]]},
+      {id:"walls",kind:"surface_extrude",curve:"rim",axis:"Z",distance:10}],outputs:["walls"]}}});
+  expect(initial.status(),await initial.text()).toBe(201);
+  await page.reload();await button(page,"打开列表").click();
+  await page.getByLabel("打开项目",{exact:true}).selectOption(id);await button(page,"设计对话").click();
+  const start=await send(page,"只检查 walls 片体的壳内接缝和所有开边，显示每个开口的测量结果，暂时保持零件原样。");
+  const diagnosis=designTurns(page).first();
+  const reference=diagnosis.getByRole("button",{name:"引用开口 2",exact:true});
+  await expect(reference).toBeVisible({timeout:90_000});await reference.click();
+  await expect(page.getByLabel("本轮文档引用")).toContainText("walls");
+  const picked=await send(page,"只补上我刚引用的这个开口，按 G0 与原壳缝合，另一个开口保持敞开。只显示补好的壳，先让我确认。");
+  expect(picked.thread_id).toBe(start.thread_id);
+  const selected=picked.context.part.selections.find((s:{kind:string})=>s.kind==="edge");
+  await confirm(page,2);
+  const repaired=await revision(request,id,2);
+  const cap=repaired.document.features.find((f:{kind:string})=>f.kind==="surface_cap");
+  expect(cap.edge).toEqual(selected.reference);
+  expect(repaired.document.outputs).toEqual([cap.id]);
+  expect(repaired.measurements.surface_area).toBeCloseTo(1000,5);
+  const check=await request.post("/api/projects/"+id+"/revisions/2/surface-continuity",{headers,data:{first:cap.id}});
+  expect(check.ok(),await check.text()).toBe(true);
+  const found=await check.json();expect(found.openings).toHaveLength(1);
+  const z=found.open_boundaries[found.openings[0].seed_index].points[4][2];
+  expect(Math.abs(z-selected.point_on_edge[2])).toBeCloseTo(10,5);
+  await send(page,"现在检查刚补好的壳，定位剩下的开口，把开边测量结果放在对话里。");
+  const remaining=designTurns(page).last().getByRole("button",{name:"引用开口 1",exact:true});
+  await expect(remaining).toBeVisible({timeout:90_000});await remaining.click();
+  await expect(page.getByLabel("本轮文档引用")).toContainText(cap.id);
+  await send(page,"补上这个剩余开口，与壳缝合，再将闭壳封为实体。只显示最后的实体，确认后交付 STEP。");
+  await confirm(page,3);
+  const solid=await revision(request,id,3);
+  expect(solid.measurements.solid_count).toBe(1);expect(solid.measurements.volume).toBeCloseTo(3000,5);
+  const pending=page.waitForEvent("download");
+  await designTurns(page).last().getByRole("button",{name:"下载 STEP",exact:true}).click();
+  const file=await pending;
+  expect((await readFile((await file.path())!)).toString().match(/ADVANCED_FACE\(/g)).toHaveLength(6);
+  await page.reload();await expect(designTurns(page)).toHaveCount(4);
+});
+
 test("E45 uses two exact picked edges in the same conversation for a measured G2 bridge and delivers its STEP", async ({ page }) => {
   await bridgeConversation(page, "G2");
 });

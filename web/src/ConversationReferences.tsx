@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import type { Api, Point3 } from "./api";
+import type { Api, EdgeReference, Point3 } from "./api";
 import type { DesignDestination } from "./DesignConversation";
 
 export type DimensionPick = { kind: "dimension"; page: number; annotation: string };
 export type ReferencePick = DimensionPick | {kind:"cage_edge"; source:string; vertices:[number,number]} | { kind: "feature" | "component" | "face" | "edge" | "vertex";
-  source?: string; path?: string[]; point?: Point3; normal?: Point3; tolerance?: number };
+  source?: string; path?: string[]; point?: Point3; normal?: Point3; tolerance?: number; opening_edge?:EdgeReference };
 export type ResolvedPick = ReferencePick & { names?: string[]; name?: string; reference?: { source: string; side?: string };
   surface?: { type: string }; point_mm?: Point3; point_on_edge?: Point3; coordinates?: Point3; measured?: { text: string } };
 export type DocumentPin = DesignDestination & { revision: number; current_revision?:number; selections: ResolvedPick[]; picks: ReferencePick[] };

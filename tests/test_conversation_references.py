@@ -200,3 +200,37 @@ def test_reference_repair_tracks_moving_occurrence_and_drawing_anchor_and_preser
     assert (
         len(history["turns"]) == 1 and history["turns"][0]["context"]["part"]["picks"] == legacy["selections"]
     )
+
+
+def test_conversation_pins_a_diagnosed_opening_and_repairs_only_while_the_shell_is_still_visible(client):
+    auth = {"Authorization": "Bearer " + "a" * 40}
+    def post(path, body, status=200):
+        response = client.post(path, headers=auth, json=body)
+        assert response.status_code == status, response.text
+        return response.json()
+    project = post("/api/projects", {"name":"开口修补"}, 201)["id"]
+    root = "/api/projects/" + project
+    rim = {"id":"rim","kind":"curve","closed":True,"points":[[0,0,0],[20,0,0],[20,15,0],[0,15,0]]}
+    walls = {"id":"walls","kind":"surface_extrude","curve":"rim","axis":"Z","distance":10}
+    def save_at(base, features, output):
+        post(root + "/revisions", {"command_id":str(uuid4()),"base_revision":base,
+                                   "document":{"features":features,"outputs":[output]}}, 201)
+    save_at(0,[rim,walls],"walls")
+    report=post(root+"/revisions/1/surface-continuity",{"first":"walls"})
+    low,high=sorted(report["openings"],key=lambda o:o["center_mm"][2])
+    point=report["open_boundaries"][low["seed_index"]]["points"][4]
+    pick={"kind":"edge","source":"walls","point":point,"tolerance":.01,"opening_edge":low["edge"]}
+    ref={"kind":"part","project_id":project,"revision":1,"selections":[pick]}
+    api="/api/design/threads/references/"
+    pin,=post(api+"preview",{"project_id":project,"references":[ref]})
+    assert pin["selections"][0]["reference"] == low["edge"] and pin["picks"] == [pick]
+    bad={**ref,"selections":[{**pick,"opening_edge":high["edge"]}]}
+    post(api+"preview",{"project_id":project,"references":[bad]},422)
+    save_at(1,[rim,{**walls,"distance":15}],"walls")
+    match,=post(api+"repair",{"project_id":project,"reference":ref})["items"]
+    assert match["pick"]["opening_edge"] == low["edge"]
+    save_at(2,[rim,{**walls,"distance":15},{"id":"bottom","kind":"surface_cap","edge":low["edge"]}],"bottom")
+    changed,=post(api+"repair",{"project_id":project,"reference":ref})["items"]
+    assert "可见输出" in changed["reason"]
+    old,=post(api+"preview",{"project_id":project,"references":[ref],"historical":True})
+    assert old["picks"] == [pick] and old["current_revision"] == 3

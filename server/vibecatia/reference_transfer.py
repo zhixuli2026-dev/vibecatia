@@ -54,7 +54,7 @@ def _round_face(source, old_body, body, face, point):
     if len(rims) != 2 or face.geom_type not in (bd.GeomType.CYLINDER, bd.GeomType.CONE):
         raise ValueError("曲面的边界不足以确定对应位置，请在当前修订重选。")
     ends = [
-        topology.resolve_edge(body, topology._reference_for_edge(source, old_body, edge)) for edge in rims
+        topology.resolve_edge(body, topology.edge_reference(source, old_body, edge)) for edge in rims
     ]
     surface = _one(
         [
@@ -143,7 +143,7 @@ def _vertex(source, old_body, body, point):
     witnesses = []
     for edge in old_body.edges():
         if any(v.is_same(old) for v in edge.vertices()):
-            reference = topology._reference_for_edge(source, old_body, edge)
+            reference = topology.edge_reference(source, old_body, edge)
             witnesses.append(topology.resolve_edge(body, reference))
     if len(witnesses) < 2:
         raise ValueError("顶点缺少可追踪的相邻边。")
@@ -188,6 +188,21 @@ def _transfer(pick, old_result, result, old_features, features):
         ):
             raise ValueError("控制笼拓扑已改变，请重选控制棱。")
         return pick
+    if kind == "edge" and pick.get("opening_edge"):
+        from .surface_openings import resolve_opening_pick
+
+        reference = model.EdgeReference.model_validate(pick["opening_edge"])
+        hit = resolve_opening_pick(old_result, reference, pick["point"], pick["tolerance"])
+        old = topology.resolve_edge(old_result.features[source], reference)
+        if any(old_result.pickable_outputs(source)) and not any(result.pickable_outputs(source)):
+            raise ValueError("原先所选的壳已经不再是可见输出，请检查当前壳的开口。")
+        if source not in result.features:
+            raise ValueError("新版中找不到开口所在曲面。")
+        new = topology.resolve_edge(result.features[source], reference)
+        point = _on_edge(old, new, bd.Vector(hit["point_on_edge"]))
+        reference = topology.edge_reference(source, result.features[source], new)
+        checked = resolve_opening_pick(result, reference, point, pick["tolerance"])
+        return {**pick, "point": checked["point_on_edge"], "opening_edge": checked["reference"]}
     candidates = list(old_result.pickable_outputs(source))
     point = bd.Vector(pick["point"])
     if kind == "face":

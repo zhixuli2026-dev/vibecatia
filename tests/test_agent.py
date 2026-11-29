@@ -7,6 +7,29 @@ from test_geometry import plate
 from vibecatia.agent import Draft, InvalidPlan, ModelService, ModelUnavailable, PickedPairIntent, Plan, apply_plan, check_selected_hole_constraints
 from vibecatia.geometry import rebuild
 from vibecatia.model import Document
+from vibecatia.agent import bind_opening_inspection, describe_openings
+
+def test_opening_request_is_backed_by_an_internal_check_of_the_intended_sheet():
+    draft=Draft.model_validate({"features":[
+        {"kind":"curve","id":"rim","points":[[0,0,0],[6,0,0]]},
+        {"kind":"surface_extrude","id":"wall","curve":"rim","axis":"Y","distance":4},
+        {"kind":"surface_extrude","id":"wall2","curve":"rim","axis":"Z","distance":4},
+    ],"outputs":["wall2"]})
+    loose=Plan(action="inspect",message="已经检查。")
+    request="定位刚补好的壳的自由边"
+    plan=bind_opening_inspection(draft,loose,request,"wall")
+    assert [(c.first,c.second) for c in plan.surface_checks] == [("wall2",None)]
+    measured={"surface_checks":[{"first":"wall2","second":None,"openings":[{"closed":True}],"open_boundaries":[{},{}]}]}
+    assert describe_openings(plan,measured,request).message == "wall2 有 1 个闭环、2 条开边。"
+    named=bind_opening_inspection(draft,loose,"检查wall的开口",None)
+    assert named.surface_checks[0].first == "wall"
+    both=draft.model_copy(update={"outputs":["wall","wall2"]})
+    assert bind_opening_inspection(both,loose,"检查开口",None).action == "clarify"
+    assert len(bind_opening_inspection(both,loose,"检查所有曲面的开口",None).surface_checks) == 2
+    assert not bind_opening_inspection(draft,loose,"不要测量开口，查看表面积。").surface_checks
+    clarify=Plan(action="clarify",message="要 G0 还是 G1？")
+    assert bind_opening_inspection(draft,clarify,"先检查开口，再补上窗口。") == clarify
+
 
 
 @pytest.mark.parametrize("responses,expected_calls", [

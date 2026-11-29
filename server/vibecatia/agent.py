@@ -4,7 +4,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from re import IGNORECASE, findall, search, sub
+from re import IGNORECASE, escape, findall, search, sub
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -624,6 +624,61 @@ def check_group_part_finishes(plan: Plan, context: dict) -> None:
             raise InvalidPlan(f"原始零件要求没有指定 {kind}。请保留指定的轮廓和孔，省略分派说明自行添加的边缘加工。")
 
 
+def asks_for_openings(prompt):
+    prompt = sub(r"(?:不要|无需|不用|跳过)(?:检查|测量|定位|列出|查看)[^，。；！？,;!?]*|"
+                 r"\b(?:do not|don't|skip)\s+(?:inspect\w*|measur\w*|locat\w*|list\w*|check\w*)[^,.;!?]*",
+                 "", prompt, flags=IGNORECASE)
+    return bool(search(r"开口|开边|自由边|裁剪环|\b(?:openings?|open (?:edges?|rims?)|free (?:edges?|boundaries))\b", prompt, IGNORECASE)
+                and search(r"检查|测量|定位|列出|显示|查看|检查结果|\b(?:inspect|measure|locate|list|show|check)\b", prompt, IGNORECASE))
+
+
+def bind_opening_inspection(draft, plan, prompt, selected=None):
+    if plan.action not in ("inspect", "clarify") or not asks_for_openings(prompt):
+        return plan
+    surfaces = [f.id for f in draft.features if f.id not in draft.suppressed and (
+        isinstance(f, model.SURFACE_FEATURES) or isinstance(f, model.AssetImport) and f.format in ("step", "iges"))]
+    named = [name for name in surfaces if search(r"(?<![A-Za-z0-9_.-])" + escape(name) + r"(?![A-Za-z0-9_.-])", prompt)]
+    visible = [name for name in draft.outputs if name in surfaces]
+    checks = list(plan.surface_checks)
+    proposed = [c.first for c in checks if c.second is None and c.first in visible]
+    if named:
+        targets = named
+    elif selected in surfaces and (selected in visible or search(r"选中|刚选|拾取|\b(?:selected|picked)\b", prompt, IGNORECASE)):
+        targets = [selected]
+    elif len(visible) == 1 or visible and search(r"所有(?:可见)?曲面|全部片体|\b(?:all|each) (?:visible )?(?:sheets?|shells?)\b", prompt, IGNORECASE):
+        targets = visible
+    elif proposed:
+        targets = proposed
+    else:
+        if plan.action == "inspect" and visible:
+            return Plan(action="clarify", message="请指定要检查开口的曲面：" + "、".join(visible) + "。")
+        return plan
+    if plan.action == "clarify" and search(r"修补|补上|补回|去掉|改成|\b(?:fill|cap|patch|remove)\b", prompt, IGNORECASE):
+        return plan
+    for name in targets:
+        if not any(c.first == name and c.second is None for c in checks):
+            checks.append(inspection_model.SurfaceContinuity(first=name))
+    if len(checks) > 4:
+        raise InvalidPlan("请指定本轮要检查开口的曲面，每轮最多检查四组。")
+    return plan.model_copy(update={"action":"inspect", "surface_checks":checks})
+
+
+def describe_openings(plan, measurements, prompt):
+    if plan.action != "inspect" or not asks_for_openings(prompt):
+        return plan
+    lines = []
+    for check in (measurements or {}).get("surface_checks", []):
+        if check.get("second") is not None or "openings" not in check:
+            continue
+        closed = sum(group["closed"] for group in check["openings"])
+        branches = len(check["openings"]) - closed
+        line = f'{check["first"]} 有 {closed} 个闭环、{len(check["open_boundaries"])} 条开边'
+        if branches:
+            line += f"，另外有 {branches} 组分支或未闭合的边"
+        lines.append(line + "。")
+    return plan.model_copy(update={"message":" ".join(lines)}) if lines else plan
+
+
 def bind_picked_hole_support(plan: Plan, face: model.PlanarFaceReference | None, prompt: str) -> Plan:
     """Use the picked finished face when a new drill on it refers to an earlier support."""
     if face is None or plan.action != "change":
@@ -1152,7 +1207,15 @@ must not recreate the component or move its siblings. The layout can itself be t
 For rigid alignment constrained by two edge pairs, set rigid_reference to the second pair. Its moving edge
 must belong to the same movable face; the two fixed edges can be on separate supports. Ask for both pairs and the permitted displacement.
 Use surface_join with tolerance for topological stitching, surface_close for converting a closed shell to a
-solid without adding thickness, and surface_fill boundaries with support continuity when closing a local hole.
+solid without adding thickness. For a missing panel or an open shell rim selected by the user, use
+surface_cap with edge=<the exact saved edge reference>, continuity=g0, g1 or g2 and tolerance in mm.
+This follows only that connected free-edge circuit, fills it and sews the patch to the source shell.
+If asked to restore a trimmed window on its original cylindrical or freeform face, set construction="support"
+to reuse that exact supporting surface. This needs one entire inner trimming wire of a single source face.
+Keep other openings and independent outputs. Do not draw a new outline or fill every opening when one was
+selected. For the last opening, first add surface_cap on the selected edge of the current shell, then add
+surface_close with surface=<that new cap feature id>. The cap is already the complete sewn shell. If the user needs a
+separate patch, use surface_fill boundaries with the requested support continuity.
 To fill one closed curve, including a planar polygon, use {"kind":"surface_fill","id":"panel","curve":"border"}.
 Use surface_loft only for two or more distinct sections. Optional guided lofting requires two distinct guide
 curves meeting the corresponding section ends. An unrelated construction line is not a loft guide.

@@ -2028,6 +2028,15 @@ class SurfaceRegionDeform(Record):
         return self
 
 
+class SurfaceCap(Record):
+    kind: Literal["surface_cap"]
+    id: Identifier
+    edge: EdgeReference
+    construction: Literal["fill", "support"] = Field(default="fill", exclude_if=lambda value: value == "fill")
+    continuity: ContinuityLevel = "g0"
+    tolerance: Annotated[FiniteFloat, Field(ge=1e-6, le=0.1)] = 0.001
+
+
 class SurfaceJoin(Record):
     kind: Literal["surface_join"]
     id: Identifier
@@ -2085,7 +2094,7 @@ class SurfaceClose(Record):
 
 
 CURVE_FEATURES = (Curve, CurveExtend, CurveProjection, SurfaceIntersection, SurfaceBoundaryCurve)
-SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, SurfaceFill, SurfaceJoin, SurfaceTrim, SurfaceExtend,
+SURFACE_FEATURES = (SurfaceExtrude, SurfaceRevolve, SurfaceLoft, SurfaceSweep, SurfaceFill, SurfaceCap, SurfaceJoin, SurfaceTrim, SurfaceExtend,
                     SurfaceOffset, SurfaceBlend, SurfaceHeal, SurfaceExtract, SurfaceDevelop, SurfaceUntrim, SurfaceSimplify, SurfaceFillet,
                     SurfaceControlNet, SurfacePoleEdit, SurfaceRemoveFaces, SurfaceReparameterize, SurfaceMatch, SurfaceCorner,
                     SurfaceCornerPatch, SurfaceRegionDeform, ScanCylinder, ScanFreeform)
@@ -2096,7 +2105,7 @@ Feature = Annotated[
     | RectangularPattern | CircularPattern | Holes | EdgeTreatment | Pocket | Groove | Rib | Shell | DraftFaces | SheetMetal | SheetTray | RolledWall | ConicalHopper | CircularFlange
     | SheetEmboss | CompositeLaminate | MoldTooling | StructuralFrame | RecognizedSheet | ScanCylinder | ScanFreeform | SubdivisionCage | BranchedCage | AssetImport
     | Curve | CurveExtend | CurveProjection | SurfaceIntersection | SurfaceExtrude | SurfaceRevolve | SurfaceLoft
-    | SurfaceSweep | SurfaceFill | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
+    | SurfaceSweep | SurfaceFill | SurfaceCap | SurfaceJoin | SurfaceTrim | SurfaceExtend | SurfaceOffset | SurfaceThicken | SurfaceClose
     | SurfaceBlend | SurfaceHeal | SurfaceBoundaryCurve | SurfaceExtract | SurfaceDevelop | SurfaceUntrim | SurfaceSimplify | SurfaceFillet
     | SurfaceControlNet | SurfacePoleEdit | SurfaceRemoveFaces | SurfaceReparameterize | SurfaceMatch | SurfaceCorner | SurfaceCornerPatch
     | SurfaceRegionDeform,
@@ -2183,6 +2192,8 @@ def references(feature: Feature) -> tuple[str, ...]:
         return (*sources, feature.rigid_reference.fixed.source) if feature.rigid_reference else sources
     if isinstance(feature, (SurfaceBoundaryCurve, SurfaceFillet)):
         return (feature.boundary.source,)
+    if isinstance(feature, SurfaceCap):
+        return (feature.edge.source,)
     if isinstance(feature, SurfaceJoin):
         return tuple(feature.surfaces)
     if isinstance(feature, SurfaceTrim) and feature.tool:
@@ -2219,6 +2230,8 @@ def suppression_source(feature: Feature) -> Identifier | None:
         return feature.source
     if isinstance(feature, Boolean):
         return feature.base
+    if isinstance(feature, SurfaceCap):
+        return feature.edge.source
     if isinstance(feature, (SurfaceTrim, SurfaceExtend, SurfaceOffset)):
         return feature.surface
     if isinstance(feature, CurveExtend):

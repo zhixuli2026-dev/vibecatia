@@ -15,7 +15,7 @@ Revision = Annotated[int, Field(ge=1)]
 DocKind = Literal["part", "assembly", "drawing"]
 PickKind = Literal["feature", "component", "face", "edge", "vertex", "dimension", "cage_edge"]
 Pick = Annotated[
-    chat.FeatureSelection | chat.ComponentSelection | chat.FaceSelection | chat.BoundarySelection
+    chat.FeatureSelection | chat.ComponentSelection | chat.FaceSelection | chat.PartBoundarySelection
     | chat.DrawingSelection | chat.CageEdgeSelection, Field(discriminator="kind")
 ]
 Picks = Annotated[list[Pick], Field(max_length=12)]
@@ -38,6 +38,8 @@ class Pin(Document):
 
     @model_validator(mode="after")
     def compatible(self):
+        if self.kind != "part" and any(getattr(p, "opening_edge", None) for p in self.picks):
+            raise ValueError("只有零件曲面可使用开口边引用。")
         if (self.kind == "drawing" and not self.picks) or any(p.kind not in PICK_TYPES[self.kind] for p in self.picks):
             raise ValueError("请检查文档类型和选区。")
         return self

@@ -4,6 +4,8 @@
 
 浏览器对话的验收还包括设计中断后续写。E02A–E 把同一份零件、总装和图纸放入草稿，检查跨窗口恢复、选区随修订更新及真实模型只修改目标工位。几何能力覆盖仍按下表的各工作台和实际工件核对。 [中断恢复判据](../quality/product-e2e-requirements.md)
 
+达索的 Healing Assistant 还覆盖全局与局部接合、几何间隙检查、小边处理和变形约束。VibeCATIA 的 E42A–D 针对其中的开口定位与填补，另外验收在选中开口后让 AI 继续修改、从原支撑面恢复裁剪窗口以及 STEP 回读。自动消除任意小边、对分支自由边自动分区，以及带冻结边约束的多面全局修复仍需各自工件。 [达索 Healing Assistant](https://3dswym.3dexperience.3ds.com/wiki/catia-user-community/catia-healing-assistant-1-ha1_NHm37FoeQi2lRkMawdIUKg) · [局部修补契约](../reference/model-api.md#按开口修补片体)
+
 ## 基线与口径
 
 九组机械设计缺口表保存 `ea4e4e3` 的首轮结果；专项工作台表按后续已验收工件更新。E68–E76 的首个工程样件均已通过浏览器验收，包括倾斜草图、螺纹和变半径圆角、中性文件特征识别、同源夹具工作位、装配孔、生产图纸、自由曲面、512 实例大装配及跨文档对话。E71 已验证按数值设置工作位，也验证了外部止挡面驱动内部夹爪。[各版实测记录](../quality/implementation-status.md)

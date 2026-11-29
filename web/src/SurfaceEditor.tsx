@@ -48,6 +48,7 @@ function starter(kind: string, doc: Document, curve: string, curves: string[], s
     case "surface_loft": return { ...base, sections: curves.slice(-2), ruled: false };
     case "surface_sweep": return { ...base, curve, path: curves.find(item => item !== curve) };
     case "surface_fill": return { ...base, curve };
+    case "surface_cap": return { ...base, continuity: "g0", tolerance: 0.001 };
     case "surface_join": return { ...base, surfaces: surfaces.slice(-2), tolerance: 0.001 };
     case "surface_blend": return { ...base, first: { source: surfaces.findLast(item => item !== surface), side: "x_max", continuity: "g1" },
       second: { source: surface, side: "x_min", continuity: "g1" }, tension_first: 1, tension_second: 1 };
@@ -76,11 +77,11 @@ function starter(kind: string, doc: Document, curve: string, curves: string[], s
   }
 }
 
-type Props = { document: Document; selected: string; existing?: Feature;
+type Props = { document: Document; selected: string; existing?: Feature; initial?: Feature;
   apply: (document: Document, id: string) => void; cancel: () => void;
   capture?: (request: SurfaceCapture) => void; picker?: ReactNode };
 
-export function SurfaceEditor({ document, selected, existing, apply, cancel, capture, picker }: Props) {
+export function SurfaceEditor({ document, selected, existing, initial, apply, cancel, capture, picker }: Props) {
   const inputs = existing ? document.features.slice(0, document.features.findIndex(feature => feature.id === existing.id)) : document.features;
   const exchangeKinds = ["step_import", "iges_import"];
   const curves = inputs.filter(feature => ["sketch", "constrained_sketch", "dxf_import", ...exchangeKinds, ...curveKinds]
@@ -95,7 +96,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
     if (kind === "surface_loft" || kind === "surface_sweep") return curves.length > 1;
     if (kind === "surface_blend") return new Set([...curves,...surfaces]).size > 1;
     if (["surface_join", "surface_heal", "surface_match"].includes(kind)) return surfaces.length > 1;
-    if (["surface_boundary", "surface_trim", "surface_extend", "surface_offset", "surface_thicken", "surface_close", "surface_fillet", "surface_pole_edit",
+    if (["surface_cap", "surface_boundary", "surface_trim", "surface_extend", "surface_offset", "surface_thicken", "surface_close", "surface_fillet", "surface_pole_edit",
       "surface_extract", "surface_untrim", "surface_simplify", "surface_remove_faces", "surface_reparameterize", "surface_corner", "surface_corner_patch",
       "composite_laminate", "surface_region_deform"].includes(kind)) return surfaces.length > 0;
     if (kind === "surface_fill") return curves.length > 0 || surfaces.length > 0;
@@ -112,7 +113,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
     }
     return value;
   };
-  const [feature, setFeature] = useState<Feature>(() => existing ?? create("curve"));
+  const [feature, setFeature] = useState<Feature>(() => existing ?? initial ?? create("curve"));
   const [keep, setKeep] = useState(false);
   const parameters = Object.keys(document.parameters);
   const change = (key: string, value: unknown) => setFeature(previous => ({ ...previous, [key]: value }));
@@ -337,6 +338,21 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
           </fieldset>)}
           <button type="button" disabled={points.length >= 8} onClick={() => change("passing_points", [...points, [0, 0, 0]])}>添加通过点</button>
           {decimal("tolerance", "填面位置容差 mm", 0.001, 0.000001, 0.1)}
+        </>;
+      }
+      case "surface_cap": {
+        const edge = feature.edge as EdgeReference | undefined;
+        return <>
+          <p>{edge ? "开口所在曲面 · " + edge.source : "在待修补的开口上拾取一条边。"}</p>
+          {capture && <button type="button" onClick={() => capture({ kind:"edge", receive:value=>change("edge", value) })}>
+            {edge ? "重选开口边" : "拾取开口边"}</button>}
+          {!capture && !edge && <p>先保存带有开边的曲面，再拾取。</p>}
+          <label>修补方式<select aria-label="修补方式" value={String(feature.construction ?? "fill")}
+            onChange={event=>change("construction",event.target.value)}>
+            <option value="fill">按接边连续性填补</option><option value="support">沿原支撑面恢复</option>
+          </select></label>
+          {feature.construction !== "support" && select("continuity","补片接边连续性",["g0","g1","g2"],"g0")}
+          {decimal("tolerance","补片缝合容差 mm",0.001,0.000001,0.1)}
         </>;
       }
       case "surface_join": return <>{operands("surfaces", "曲面", surfaces, 32)}
@@ -772,7 +788,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
   function submit(event: FormEvent) {
     event.preventDefault();
     const features = existing ? document.features.map(item => item.id === existing.id ? feature : item) : [...document.features, feature];
-    const sources = [feature.kind === "surface_match" ? undefined : feature.first, feature.second, feature.boundary, feature.moving,
+    const sources = [feature.kind === "surface_match" ? undefined : feature.first, feature.second, feature.boundary, feature.moving, feature.edge,
       ...((feature.first_chain ?? []) as Boundary[]), ...((feature.second_chain ?? []) as Boundary[]),
       ...((feature.boundaries ?? []) as Boundary[])].map(item => typeof item === "object" && item ? (item as Boundary).source : item);
     const spine = feature.spine as {source?:string} | undefined;
@@ -796,7 +812,7 @@ export function SurfaceEditor({ document, selected, existing, apply, cancel, cap
       <div className="feature-fields">{fields()}</div>
       {!existing && !["curve", "surface_corner_patch", "surface_develop"].includes(feature.kind) && <label className="feature-check"><input type="checkbox" checked={keep}
         onChange={event => setKeep(event.target.checked)} />保留源几何可见</label>}
-      <button type="submit" className="primary" disabled={(!!feature.retention && (feature.retention as PanelRetention).sources.length < 2) ||
+      <button type="submit" className="primary" disabled={(feature.kind === "surface_cap" && !feature.edge) || (!!feature.retention && (feature.retention as PanelRetention).sources.length < 2) ||
         (feature.kind === "surface_region_deform" && ((!feature.periodic_pole && feature.driver === feature.motion) || feature.amplitude === 0))}>应用曲面命令</button>
     </form>
   </section>;

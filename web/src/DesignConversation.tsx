@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { OpeningList, type Opening } from "./SurfaceOpenings";
 import { TrialTable } from "./DesignExperiments";
 import { MoldEquipmentReport } from "./MoldEquipmentReport";
 import { PlyPlacement } from "./PlyPlacement";
@@ -48,7 +49,7 @@ type Check = {
   first: string; second: string | null; status: "g0" | "g1" | "g2" | "g3" | "disconnected"; minimum_boundary_distance_mm: number | null;
   maximum_normal_angle_deg: number | null; maximum_curvature_difference_per_mm?: number | null;
   maximum_curvature_gradient_difference_per_mm2?: number | null;
-  boundaries: { points: Point3[] }[]; open_boundaries?: { points: Point3[] }[];
+  boundaries: { points: Point3[] }[]; open_boundaries?: { points: Point3[] }[]; openings?: Opening[];
 };
 type Proximity = { status: "interference" | "contact" | "clearance"; gap_mm: number; overlap_mm3: number };
 type Measured = Measurements & {
@@ -997,7 +998,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
               </div>}
               {result?.measurements?.surface_checks?.map(check => <div className="conversation-check" key={check.first + "/" + check.second}>
                 <strong>{check.first}{check.second && " / " + check.second}</strong>
-                <span>{continuity[check.status]}
+                <span>{!check.second && check.status==="disconnected" ? "没有面间接缝" : continuity[check.status]}
                   {check.minimum_boundary_distance_mm != null && " · " + formatNumber.format(check.minimum_boundary_distance_mm) + " mm"}
                   {check.maximum_normal_angle_deg !== null && " · " + formatNumber.format(check.maximum_normal_angle_deg) + "°"}
                   {check.maximum_curvature_difference_per_mm != null && " · " + formatNumber.format(check.maximum_curvature_difference_per_mm) + " 1/mm"}
@@ -1005,6 +1006,15 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
                   {check.open_boundaries && " · 开边 " + check.open_boundaries.length}</span>
                 {!!check.boundaries.length && currentTurn && <button type="button"
                   onClick={() => setGuides(check.boundaries.map(boundary => boundary.points))}>定位接合边</button>}
+                {check.openings && <OpeningList items={check.openings} busy={busy || viewBusy} locate={currentTurn && view?.destination?.id===result.destination?.id &&
+                  ((revision && view?.savedNumber===revision) || (!revision && view?.proposal)) ? item=>
+                  setGuides(item.edges.map(i=>check.open_boundaries![i].points)) : undefined}
+                  action="引用开口" act={revision && result.destination?.kind==="part" ? item=>{
+                    if(!item.edge || item.seed_index==null)return;
+                    const points=check.open_boundaries![item.seed_index].points;
+                    resolvePin({...result.destination!,revision,picks:[{kind:"edge",source:item.edge.source,
+                      point:points[Math.floor(points.length/2)],tolerance:0.01,opening_edge:item.edge}]});
+                  } : undefined}/>}
                 {!!check.open_boundaries?.length && currentTurn && <button type="button"
                   onClick={() => setGuides((check.open_boundaries ?? []).map(boundary => boundary.points))}>定位开边</button>}
               </div>)}

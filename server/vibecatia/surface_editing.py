@@ -29,6 +29,7 @@ from scipy.spatial.transform import Rotation
 
 from . import inspection_model, model, topology
 from .surface_parameters import _spline_description, tensor_face
+from .surface_openings import affected_faces, opening_for_edge, verify_cap, verify_remaining
 from .surface_quality import _connection, _curvature_form, _curvature_gradient, boundary_length, sewn_shell
 
 
@@ -332,20 +333,24 @@ def fill(feature, shapes, wire, dim):
     else:
         edges = [(edge, face, boundary.continuity) for boundary in feature.boundaries
                  for edge, face in resolve_boundary(shapes[boundary.source], boundary)]
-    loops = bd.Wire.combine([edge for edge, _, _ in edges], tol=feature.tolerance)
+    holes = [wire(name) for name in feature.inner_curves]
+    points = [bd.Vector(tuple(map(dim, item))) for item in feature.passing_points]
+    passing = [edge for name in feature.passing_curves for edge in wire(name).edges()]
+    return _fill_edges(feature.id, feature.tolerance, edges, holes, points, passing, feature.boundaries)
+
+
+def _fill_edges(identifier, tolerance, edges, holes, points, passing, supports):
+    loops = bd.Wire.combine([edge for edge, _, _ in edges], tol=tolerance)
     if len(loops) != 1 or not loops[0].is_closed:
         raise ValueError("外边界须按容差形成一条闭合线框。")
-    points = [bd.Vector(tuple(map(dim, item))) for item in feature.passing_points]
-    holes = [wire(name) for name in feature.inner_curves]
-    passing = [edge for name in feature.passing_curves for edge in wire(name).edges()]
     witnesses = [*points, *(edge.position_at(i / 8) for edge in passing for i in range(9))]
     if any(not loop.is_closed for loop in holes):
         raise ValueError("填充的内环必须闭合。")
-    request = inspection_model.SurfaceContinuity(first=feature.id, position_tolerance=feature.tolerance,
+    request = inspection_model.SurfaceContinuity(first=identifier, position_tolerance=tolerance,
                                                  curvature_tolerance=0.001)
 
     def meets_constraints(patch):
-        return (patch.is_valid and all(patch.distance_to(point) <= feature.tolerance for point in witnesses)
+        return (patch.is_valid and all(patch.distance_to(point) <= tolerance for point in witnesses)
                 and all(_meets(_profile_report(edge, support or patch, patch, request), level, request)
                         for edge, support, level in edges))
 
@@ -355,13 +360,13 @@ def fill(feature, shapes, wire, dim):
             return patch
     except (RuntimeError, ValueError):
         pass
-    if not holes and len(edges) == 4 and feature.boundaries is not None:
+    if not holes and len(edges) == 4 and supports is not None:
         for first in range(len(edges)):
             for second in range(first + 1, len(edges)):
-                if edges[first][2] == edges[second][2] == "g0" or edges[first][0].distance_to(edges[second][0]) <= feature.tolerance:
+                if edges[first][2] == edges[second][2] == "g0" or edges[first][0].distance_to(edges[second][0]) <= tolerance:
                     continue
-                options = model.SurfaceBlend(kind="surface_blend", id=feature.id, first=feature.boundaries[0].model_dump(),
-                                             second=feature.boundaries[-1].model_dump(), position_tolerance=feature.tolerance)
+                options = model.SurfaceBlend(kind="surface_blend", id=identifier, first=supports[0].model_dump(),
+                                             second=supports[-1].model_dump(), position_tolerance=tolerance)
                 options = options.model_copy(update={"first": options.first.model_copy(update={"continuity": edges[first][2]}),
                                                      "second": options.second.model_copy(update={"continuity": edges[second][2]})})
                 try:
@@ -372,9 +377,9 @@ def fill(feature, shapes, wire, dim):
                 except (RuntimeError, ValueError):
                     continue
     if holes or any(level == "g2" for _, _, level in edges):
-        patch = _plate_patch(edges, loops[0], holes, points, passing, feature.tolerance)
+        patch = _plate_patch(edges, loops[0], holes, points, passing, tolerance)
     else:
-        tool = BRepOffsetAPI_MakeFilling(Tol3d=feature.tolerance / 5, TolAng=radians(0.1))
+        tool = BRepOffsetAPI_MakeFilling(Tol3d=tolerance / 5, TolAng=radians(0.1))
         for edge, support, level in edges:
             if level == "g0":
                 tool.Add(edge.wrapped, GeomAbs_C0)
@@ -385,12 +390,43 @@ def fill(feature, shapes, wire, dim):
         for edge in passing:
             tool.Add(edge.wrapped, GeomAbs_C0, False)
         tool.Build()
-        if not tool.IsDone() or tool.G0Error() > feature.tolerance:
+        if not tool.IsDone() or tool.G0Error() > tolerance:
             raise ValueError("无法在允许偏差内通过填面边界和约束点。")
         patch = bd.Face(tool.Shape())
     if not meets_constraints(patch):
         raise ValueError("填面结果未达到边界连续性或通过点允许偏差，请检查支撑面和边界。")
     return patch
+
+
+def cap_opening(surface, feature):
+    return cap_with_patch(surface, feature)[0]
+
+
+def cap_with_patch(surface, feature):
+    seed = topology.resolve_edge(surface, feature.edge)
+    selected, remaining = opening_for_edge(surface, seed)
+    edges = [(edge, face, feature.continuity) for face, edge in selected]
+    if feature.construction == "support":
+        face = selected[0][0]
+        holes = [loop for loop in face.inner_wires() if len(loop.edges()) == len(edges)
+                 and all(any(e.is_same(edge) for e in loop.edges()) for edge, _, _ in edges)]
+        if len(holes) != 1 or not all(other.is_same(face) for other, _ in selected):
+            raise ValueError("沿原支撑面恢复要求开口完整对应同一张面的一条内裁剪环。")
+        builder = BRepBuilderAPI_MakeFace(BRep_Tool.Surface_s(face.wrapped), holes[0].wrapped, True)
+        if not builder.IsDone():
+            raise ValueError("无法在原支撑面上恢复选中的内裁剪环。")
+        patch = bd.Face(builder.Face())
+        if not patch.is_valid:
+            raise ValueError("原支撑面上的修补区域无效，请检查裁剪环。")
+    else:
+        support = model.SurfaceBoundary(source=feature.edge.source, continuity=feature.continuity)
+        patch = _fill_edges(feature.id, feature.tolerance, edges, [], [], [], [support, support])
+    verify_cap(surface, patch, [edge for _, edge in selected], feature.tolerance)
+    affected, others = affected_faces(surface, selected[0][0])
+    repaired = sewn_shell([*affected, patch], feature.tolerance)
+    result = bd.Compound(children=[repaired, *others]) if others else repaired
+    verify_remaining(result, remaining, feature.tolerance)
+    return result, patch
 
 
 def _rail_sampler(edge, level, precise):

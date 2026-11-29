@@ -14,6 +14,8 @@ from OCP.GeomLProp import GeomLProp_SLProps
 from OCP.gp import gp_Dir, gp_Pnt, gp_Vec
 from scipy.optimize import minimize_scalar
 
+from .surface_openings import boundary_groups, free_boundaries
+
 
 class SurfaceError(ValueError):
     def __init__(self, message, edges):
@@ -84,8 +86,7 @@ def _boundaries(surface):
 
 
 def _free_edges(boundaries):
-    return [edge for face, edge in boundaries if not BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped)
-            and sum(edge.is_same(other) for _, other in boundaries) == 1]
+    return [edge for _, edge in free_boundaries(boundaries)]
 
 
 def _closest(edge, point):
@@ -318,8 +319,23 @@ def continuity(shapes, request):
         if report["status"] == "g2" and gradient is not None and gradient <= request.curvature_gradient_tolerance:
             report["status"] = "g3"
     if second is None:
+        from .topology import edge_reference
+        free = free_boundaries(indexed[0])
         report["open_boundaries"] = [
-            {"length_mm": edge.length, "points": _edge_points(edge)}
-            for edge in _free_edges(indexed[0])
+            {"length_mm": edge.length, "points": _edge_points(edge)} for _, edge in free
         ]
+        report["openings"] = []
+        for members, closed in boundary_groups(free):
+            bounds = bd.Compound(children=[free[i][1] for i in members]).bounding_box()
+            item = {"edges": members, "closed": closed, "length_mm": sum(free[i][1].length for i in members),
+                    "center_mm": tuple((bounds.min + bounds.max) * 0.5)}
+            if closed:
+                for index in members:
+                    try:
+                        item["edge"] = edge_reference(request.first, first, free[index][1]).model_dump(mode="json")
+                        item["seed_index"] = index
+                        break
+                    except ValueError:
+                        continue
+            report["openings"].append(item)
     return report

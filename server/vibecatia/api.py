@@ -40,7 +40,7 @@ from .repository import (
 from .settings import Settings
 from .source_import import EXTENSIONS, MAX_SOURCE_BYTES, check_source
 from .worker import (evaluate, evaluate_difference, evaluate_inspections, evaluate_measurement, evaluate_section, evaluate_surface_continuity,
-                     evaluate_surface_curvature, export_flat_pattern, pick_edge, pick_face, pick_vertex, recognize_step, sketch_with_history)
+                     evaluate_surface_curvature, export_flat_pattern, pick_edge, pick_face, pick_opening_edge, pick_vertex, recognize_step, sketch_with_history)
 from . import geometry_sets
 
 RevisionNumber = Annotated[int, ApiPath(ge=1)]
@@ -690,6 +690,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 else:
                     candidates = []
                     plan = agent.bind_picked_hole_support(plan, request.selected_face, request.prompt)
+                    plan = agent.bind_opening_inspection(draft, plan, request.prompt, request.selected_feature)
                     if context is not None and plan.action == "change":
                         requested = document_exports.part_formats_after_save(request.prompt)
                         if requested:
@@ -697,6 +698,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "delivery_formats": list(dict.fromkeys([*plan.delivery_formats, *requested])),
                             })
                     document, measurements = validate_plan(owner, project_id, draft, plan, expected_size, request=request)
+                    plan = agent.describe_openings(plan, measurements, request.prompt)
             except agent.ModelUnavailable as error:
                 raise HTTPException(503, {"code": "model_unavailable", "message": str(error)}) from error
             except agent.InvalidPlan as error:
@@ -854,7 +856,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 reference = {key: value for key, value in hit.items() if key not in ("vertices", "triangles")}
                 reference.setdefault("point_mm", item.point)
             elif item.kind == "edge":
-                hit = geometry_request(part.project_id, document, pick_edge, item.point, item.tolerance, item.source)
+                if item.opening_edge:
+                    hit = geometry_request(part.project_id, document, pick_opening_edge, item.opening_edge, item.point, item.tolerance)
+                else:
+                    hit = geometry_request(part.project_id, document, pick_edge, item.point, item.tolerance, item.source)
                 reference = {"reference": hit["reference"], "point_mm": item.point, "point_on_edge": hit["point_on_edge"]}
             else:
                 hit = geometry_request(part.project_id, document, pick_vertex, item.point, item.tolerance, item.source)
@@ -1344,6 +1349,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 else:
                     initial = service.generate(draft, request.prompt, feature, feedback=feedback, selected_face=request.selected_face,
                                                selected_edge=request.selected_edge, conversation=context)
+                    if initial.action == "clarify":
+                        initial = agent.bind_opening_inspection(draft, initial, request.prompt, feature)
             except agent.InvalidPlan as error:
                 feedback = str(error)
                 continue

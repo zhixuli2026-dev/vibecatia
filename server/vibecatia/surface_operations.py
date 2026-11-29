@@ -16,7 +16,7 @@ from OCP.gp import gp_Pnt, gp_Vec
 from . import inspection_model, model, surface_corner_patch, surface_editing, surface_parameters, surface_spline
 from .datum_geometry import axis as datum_axis
 from .parameters import ANGLE, SCALAR
-from .surface_quality import close_shell, continuity, sewn_shell
+from .surface_quality import close_shell, continuity
 
 
 OPERATIONS = (*model.CURVE_FEATURES, *model.SURFACE_FEATURES, model.SurfaceThicken, model.SurfaceClose)
@@ -158,7 +158,7 @@ def _split_wires(surface, wires):
     return bd.Shape.cast(operation.Shape()).faces()
 
 
-def build(feature, shapes, dim, datums):
+def build(feature, shapes, dim, datums, sheet_members):
     if isinstance(feature, model.Curve):
         if feature.helix is not None:
             helix = feature.helix
@@ -219,6 +219,12 @@ def build(feature, shapes, dim, datums):
     if isinstance(feature, model.SurfaceSweep):
         return surface_parameters.sweep(_wire(shapes, feature.curve), _wire(shapes, feature.path), feature,
                                         lambda name: _wire(shapes, name), dim)
+    if isinstance(feature, model.SurfaceCap):
+        source = feature.edge.source
+        base = _surface(shapes, source)
+        result, patch = surface_editing.cap_with_patch(base, feature)
+        sheet_members[feature.id] = {**sheet_members.get(source, {source: base.faces()}), feature.id: [patch]}
+        return result
     if isinstance(feature, model.SurfaceFill):
         return surface_editing.fill(feature, shapes, lambda name: _wire(shapes, name), dim)
     if isinstance(feature, model.SurfaceMatch):
@@ -246,8 +252,10 @@ def build(feature, shapes, dim, datums):
     if isinstance(feature, model.SurfaceJoin):
         if len(set(feature.surfaces)) != len(feature.surfaces):
             raise ValueError("请为缝合选择不同的曲面。")
-        faces = [face for name in feature.surfaces for face in _surface(shapes, name).faces()]
-        shell = sewn_shell(faces, feature.tolerance)
+        from .surface_openings import join_material
+        shell, members = join_material({name:_surface(shapes, name) for name in feature.surfaces},
+                                       sheet_members, feature.tolerance)
+        sheet_members[feature.id] = members
         if feature.angle_tolerance is not None:
             request = inspection_model.SurfaceContinuity(first=feature.id, position_tolerance=feature.tolerance,
                                                          angle_tolerance=feature.angle_tolerance)

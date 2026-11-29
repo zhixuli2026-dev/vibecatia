@@ -413,7 +413,7 @@ def _copies(feature, source, shapes, datums, dim):
 
 
 def _build(feature: model.Feature, shapes: dict[str, bd.Shape], datums, dim,
-           assets: dict[UUID, Path]) -> bd.Shape:
+           assets: dict[UUID, Path], sheet_members) -> bd.Shape:
     if isinstance(feature, model.AssetImport):
         path = assets.get(feature.asset_id)
         if path is None:
@@ -421,7 +421,7 @@ def _build(feature: model.Feature, shapes: dict[str, bd.Shape], datums, dim,
         loader = {"step": bd.import_step, "iges": geometry_assets.import_iges, "dxf": dxf_sketch.read}
         return loader[feature.format](path)
     if isinstance(feature, surface_operations.OPERATIONS):
-        return surface_operations.build(feature, shapes, dim, datums)
+        return surface_operations.build(feature, shapes, dim, datums, sheet_members)
     if isinstance(feature, model.Sketch):
         return _sketch(feature, _feature_plane(feature, shapes, datums, dim), dim)
     if isinstance(feature, model.Extrude):
@@ -495,6 +495,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
         return _value(value, values, expected)
 
     shapes, sketches, flat_profiles, datums, laminates, molds = {}, {}, {}, {}, {}, {}
+    sheet_members = {}
     panel_retention = {}
     coupled_blends, developed_faces = {}, {}
     frame_reports = {}
@@ -515,6 +516,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                 if fallback in shapes:
                     shapes[feature.id] = copy(shapes[fallback])
                     aliases[feature.id] = aliases.get(fallback, fallback)
+                    if isinstance(feature, model.SurfaceCap) or fallback in sheet_members:
+                        sheet_members[feature.id] = sheet_members.get(fallback, {fallback: shapes[fallback].faces()})
                     if fallback in thread_history:
                         thread_history[feature.id] = thread_history[fallback]
                 continue
@@ -617,7 +620,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
             elif isinstance(feature, model.SurfaceRegionDeform):
                 shape, region_deformations[feature.id] = surface_region_deform.deform(shapes[feature.surface], feature)
             else:
-                shape = _build(feature, shapes, datums, dim, sources)
+                shape = _build(feature, shapes, datums, dim, sources, sheet_members)
                 if isinstance(feature, model.SurfaceDevelop):
                     from .trimmed_development import cut_pattern
                     developed_faces[feature.id] = cut_pattern(shape, feature.flat_tolerance_mm, tuple(map(dim,feature.seam_point)) if feature.seam_point is not None else None)

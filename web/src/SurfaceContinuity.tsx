@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { Api } from "./api";
-import type { Point3, Revision } from "./api";
+import type { EdgeReference, Point3, Revision } from "./api";
+import { OpeningList, type Opening } from "./SurfaceOpenings";
 import { sheetSurfaceKinds } from "./model";
 
 type Result = { status: "g3" | "g2" | "g1" | "g0" | "disconnected"; minimum_boundary_distance_mm: number | null;
@@ -9,15 +10,15 @@ type Result = { status: "g3" | "g2" | "g1" | "g0" | "disconnected"; minimum_boun
   maximum_curvature_gradient_difference_per_mm2?: number | null;
   boundaries: { gap_mm: number; angle_deg: number; angle_at?: Point3; sample_count?: number; points: Point3[];
     curvature_gradient_difference_per_mm2?: number | null; curvature_gradient_at?: Point3 | null }[];
-  open_boundaries?: { length_mm: number; points: Point3[] }[] };
+  open_boundaries?: { length_mm: number; points: Point3[] }[]; openings?: Opening[] };
 type Selection = { first: string; second: string | null; position_tolerance: number; angle_tolerance: number;
   curvature_tolerance?: number | null; curvature_gradient_tolerance?: number | null };
 type Saved = { revision: number; selection: Selection; report: Result };
 const labels = { g3: "G3 曲率变化率连续", g2: "G2 曲率连续", g1: "G1 切向连续", g0: "G0 位置连续", disconnected: "未找到匹配的完整边界" };
 const number = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 6 });
 
-export function SurfaceContinuity({ api, endpoint, disabled, show }: {
-  api: Api; endpoint: string; disabled: boolean; show: (mesh: ArrayBuffer, lines: Point3[][]) => void;
+export function SurfaceContinuity({ api, endpoint, disabled, show, repair }: {
+  api: Api; endpoint: string; disabled: boolean; repair?: (edge:EdgeReference)=>void; show: (mesh: ArrayBuffer, lines: Point3[][]) => void;
 }) {
   const [surfaces, setSurfaces] = useState<string[] | null>(null);
   const [first, setFirst] = useState("");
@@ -115,7 +116,7 @@ export function SurfaceContinuity({ api, endpoint, disabled, show }: {
     {result && recorded && <>
       <p>{recorded.first}{recorded.second && " / " + recorded.second}</p>
       <dl role="status">
-      <div><dt>结果</dt><dd>{labels[result.status]}</dd></div>
+      <div><dt>结果</dt><dd>{!recorded.second && result.status==="disconnected" ? "没有面间接缝" : labels[result.status]}</dd></div>
       <div><dt>匹配边界</dt><dd>{result.boundaries.length}</dd></div>
       {result.minimum_boundary_distance_mm != null && <div><dt>最小边界距离</dt><dd>{number.format(result.minimum_boundary_distance_mm)} mm</dd></div>}
       {result.open_boundaries && <div><dt>开边</dt><dd>{result.open_boundaries.length}</dd></div>}
@@ -140,6 +141,10 @@ export function SurfaceContinuity({ api, endpoint, disabled, show }: {
         show(mesh, [...result.boundaries.map(item => item.points), [[x, y - 1, z], [x, y + 1, z]],
           [[x, y, z - 1], [x, y, z + 1]]]);
       })}>定位最大法向夹角</button>}
+      {result.openings && <OpeningList items={result.openings} busy={busy || disabled} locate={item => void run(async()=>{
+        const mesh=await api.mesh(endpoint+"/surface-continuity/mesh",recorded);
+        show(mesh,item.edges.map(i=>result.open_boundaries![i].points));
+      })} act={repair ? item=>{if(item.edge)repair(item.edge);} : undefined} action="修补开口" />}
       {!!result.open_boundaries?.length && <button type="button" disabled={busy || disabled} onClick={() => void run(async () => {
         const mesh = await api.mesh(endpoint + "/surface-continuity/mesh", recorded);
         show(mesh, (result.open_boundaries ?? []).map(item => item.points));

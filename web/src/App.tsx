@@ -42,7 +42,7 @@ import { StandardParts } from "./StandardParts";
 import type { AgentProposal, ConstrainedSketch, Document, EdgeSelection, ExportFormat, ExportJob, FacePick, FaceSelection, PickedSurface, Feature,
   Measurements, Point3, Project, Revision, RevisionSummary, SketchSolution, SourceFormat } from "./api";
 import { addFeature, addGeometrySource, canSupplySolid, emptyDocument, faceLabel, surfaceTypeName, isDatum, isSketch, isSurfaceTool, kinds, mountingPlate,
-  newConstrainedSketch, sourceExtensions } from "./model";
+  newConstrainedSketch, nextFeatureId, sourceExtensions } from "./model";
 import { SketchEditor } from "./SketchEditor";
 import { Viewport } from "./Viewport";
 
@@ -912,7 +912,13 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           currentRevision={revision} revisions={history} enabled={queuedExports} editable={canEditProject} />
       </div>}
       {project && workspace === "inspection" && <div className="assembly-pane">
-        <InspectionWorkbench key={project.id} token={token} project={project} revisions={history} />
+        <InspectionWorkbench key={project.id} token={token} project={project} revisions={history}
+          editableRevision={canEditProject && !branchMode && !dirty ? revision : undefined}
+          repairOpening={edge => {
+            setWorkspace("part");
+            setSurfaceCapture(null);
+            setSurfaceEditing({kind:"surface_cap",id:nextFeatureId(draft,"surface_cap"),edge,continuity:"g0",tolerance:0.001});
+          }} />
       </div>}
       <div className="part-workspace" hidden={workspace !== "part"}>
       {project && !canEditProject ? <ReadOnlyPart key={project.id + revision} api={api} project={project.id}
@@ -995,7 +1001,8 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
             selection={edgeSelection} pickHint={surfaceCapture === "idle" ? undefined :
               { edge: "请在目标边的中段点击。", closing: "请在闭合边上点击起缝位置。", face: "请在目标面的内部点击。", vertex: "请在共用角点内侧附近点击。" }[surfaceCapture.kind]} />
         </div>}
-        existing={surfaceEditing === "new" ? undefined : surfaceEditing} apply={(next, id) => {
+        initial={surfaceEditing === "new" ? undefined : surfaceEditing}
+        existing={surfaceEditing === "new" ? undefined : draft.features.find(item => item.id === surfaceEditing.id)} apply={(next, id) => {
           updateDraft(next);
           setSelected(id);
           setSurfaceEditing(null);

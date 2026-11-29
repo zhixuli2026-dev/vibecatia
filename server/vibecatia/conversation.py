@@ -55,7 +55,17 @@ class BoundarySelection(model.Record):
     tolerance: Annotated[FiniteFloat, Field(ge=0.01, le=5)] = 1
 
 
-Selection = Annotated[FeatureSelection | FaceSelection | BoundarySelection | CageEdgeSelection, Field(discriminator="kind")]
+class PartBoundarySelection(BoundarySelection):
+    opening_edge: model.EdgeReference | None = None
+
+    @model_validator(mode="after")
+    def matching_opening(self):
+        if self.opening_edge and (self.kind != "edge" or self.source != self.opening_edge.source):
+            raise ValueError("开口边必须属于选中的零件曲面。")
+        return self
+
+
+Selection = Annotated[FeatureSelection | FaceSelection | PartBoundarySelection | CageEdgeSelection, Field(discriminator="kind")]
 AssemblySelection = Annotated[ComponentSelection | FaceSelection | BoundarySelection, Field(discriminator="kind")]
 
 

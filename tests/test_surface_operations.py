@@ -16,7 +16,7 @@ from vibecatia.model import Document, SurfaceBlend, SurfaceFill, SurfaceFillet
 from vibecatia.surface_editing import blend, fill, fillet
 from vibecatia.surface_operations import _surface_extension, continuity
 from vibecatia.surface_quality import close_shell, sewn_shell
-from vibecatia.topology import _reference_for_edge
+from vibecatia.topology import edge_reference
 
 
 def curve(name, points, *, closed=False, spline=False):
@@ -100,7 +100,7 @@ def test_curved_projected_corner_panels_share_native_third_order_seams(tmp_path)
     for field, body, coordinate in zip(("u_min", "u_max", "v_min", "v_max"), initial.output_shapes,
                                       (point(0, 4), point(10, 4), point(5, 0), point(5, 8))):
         edge = min(body.edges(), key=lambda item: item.distance_to(bd.Vector(coordinate)))
-        feature[field] = {"source": body.label, "edge": _reference_for_edge(body.label, body, edge), "continuity": "g3"}
+        feature[field] = {"source": body.label, "edge": edge_reference(body.label, body, edge), "continuity": "g3"}
     model = make([*supports, feature], "patch")
     step = tmp_path / "curved-panels.step"
     model.export(step, "step")
@@ -386,7 +386,7 @@ def test_curved_support_continuity_and_variable_radius_fillet():
     edge = next(item for item in shell.edges() if sum(any(other.is_same(item) for other in face.edges())
                                                      for face in shell.faces()) == 2)
     feature = SurfaceFillet(kind="surface_fillet", id="fillet", boundary={"source": "shell",
-                            "edge": _reference_for_edge("shell", shell, edge)}, radius=1, end_radius=2)
+                            "edge": edge_reference("shell", shell, edge)}, radius=1, end_radius=2)
     outcome = fillet({"shell": shell}, feature, float)
     assert outcome.is_valid and len(outcome.faces()) == 3
 

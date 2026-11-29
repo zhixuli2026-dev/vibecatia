@@ -18,7 +18,7 @@ export const kinds: Record<string, string> = {
   recognized_sheet: "识别折弯板",
   curve: "空间曲线", curve_extend: "曲线延伸", curve_projection: "曲线投影", surface_intersection: "曲面求交线",
   surface_extrude: "曲面拉伸", surface_revolve: "曲面旋转", surface_loft: "曲面放样", surface_sweep: "曲面扫掠",
-  surface_fill: "曲面填充", surface_join: "曲面缝合", surface_trim: "曲面分割", surface_extend: "曲面延伸",
+  surface_fill: "曲面填充", surface_join: "曲面缝合", surface_cap: "修补壳体开口", surface_trim: "曲面分割", surface_extend: "曲面延伸",
   surface_offset: "曲面偏置", surface_thicken: "曲面加厚", surface_close: "封闭曲面生成实体",
   surface_blend: "曲面桥接", surface_heal: "接缝修复", surface_boundary: "提取曲面边界",
   surface_extract: "提取单面", surface_develop: "按修剪边界展开", surface_untrim: "撤去修剪", surface_simplify: "合并同底层曲面",
@@ -31,7 +31,7 @@ export const kinds: Record<string, string> = {
 
 export const curveKinds = ["curve", "curve_extend", "curve_projection", "surface_intersection", "surface_boundary"];
 export const sheetSurfaceKinds = ["surface_extrude", "surface_revolve", "surface_loft", "surface_sweep",
-  "surface_fill", "surface_join", "surface_trim", "surface_extend", "surface_offset", "surface_blend", "surface_heal",
+  "surface_fill", "surface_join", "surface_cap", "surface_trim", "surface_extend", "surface_offset", "surface_blend", "surface_heal",
   "surface_extract", "surface_develop", "surface_untrim", "surface_simplify", "surface_fillet", "surface_control_net", "surface_pole_edit",
   "surface_remove_faces", "surface_reparameterize", "surface_match", "surface_corner", "surface_corner_patch", "surface_region_deform", "scan_cylinder", "scan_freeform"];
 export const sourceExtensions: Record<SourceFormat, string> = { step: ".step,.stp", iges: ".iges,.igs", dxf: ".dxf", xyz: ".xyz" };

@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Api } from "./api";
-import type { EdgeSelection, FacePick, FaceSelection, Point3, Project, RevisionSummary, SketchPoint } from "./api";
+import type { EdgeReference, EdgeSelection, FacePick, FaceSelection, Point3, Project, RevisionSummary, SketchPoint } from "./api";
 import { GeometryMeasurements } from "./GeometryMeasurements";
 import type { PickGeometry, Probe } from "./GeometryMeasurements";
 import { SurfaceContinuity } from "./SurfaceContinuity";
@@ -138,8 +138,8 @@ export function MotionPanel({ api, endpoint, pair, disabled }: {
   </details>;
 }
 
-export function InspectionWorkbench({ token, project, revisions }: {
-  token: string; project: Project; revisions: RevisionSummary[];
+export function InspectionWorkbench({ token, project, revisions, editableRevision, repairOpening }: {
+  token: string; project: Project; revisions: RevisionSummary[]; editableRevision?:number; repairOpening:(edge:EdgeReference)=>void;
 }) {
   const api = new Api(token);
   const [target, setTarget] = useState(0);
@@ -253,6 +253,7 @@ export function InspectionWorkbench({ token, project, revisions }: {
             }} />
           <SectionPanel key={endpoint} api={api} endpoint={endpoint} disabled={busy} />
           <SurfaceContinuity key={"continuity-" + endpoint} api={api} endpoint={endpoint} disabled={busy}
+            repair={revision === editableRevision ? repairOpening : undefined}
             show={(view, lines) => {
               if (activeEndpoint.current !== endpoint) return;
               setDifference(null); setMesh(view); setBoundary(lines); setPicked(null); setPicking(null);

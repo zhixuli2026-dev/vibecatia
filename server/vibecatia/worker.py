@@ -97,6 +97,16 @@ def pick_edge(document: model.Document, point, tolerance, source=None, assets=No
         return {"error": {"feature": getattr(error, "feature", "selection"), "message": str(error)}}
 
 
+def pick_opening_edge(document, reference, point, tolerance, assets=None):
+    from .geometry import GeometryError, rebuild
+    from .surface_openings import resolve_opening_pick
+
+    try:
+        return resolve_opening_pick(rebuild(document, assets), reference, point, tolerance)
+    except (GeometryError, ValueError) as error:
+        return {"error": {"feature": reference.source, "message": str(error)}}
+
+
 def evaluate_assembly(document, definitions, assets, path=None, format="step", inspection=None, label="VibeCATIA Assembly"):
     from .assembly import evaluate as assemble
 

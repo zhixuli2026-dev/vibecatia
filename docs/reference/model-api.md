@@ -287,6 +287,14 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 
 再指定 `curvature_gradient_tolerance` 请求 G3，单位为 `1/mm²`。内核计算第二基本形式的协变导数，在共同的切向坐标系比较，避免底层 UV 比例和法向反转改变判定。报告包括各接缝和总最大差、坐标以及最高通过的连续性等级。支撑面出现奇点或缺少可用三阶导数时返回空的变化率结果。G3 桥接的同名公差默认 `0.0001`，填面支持到 G2。
 
+### 按开口修补片体
+
+`POST /api/projects/{id}/revisions/{n}/surface-continuity` 只传 `first` 时检查该曲面的自由边。报告保留逐条的 `open_boundaries`，另外返回 `openings`。每项包含有共同拓扑顶点的自由边索引 `edges`、能否构成单一闭环 `closed`、总边长 `length_mm` 和包围盒中心 `center_mm`。能唯一定位时还返回一条精确边引用 `edge` 及其在自由边表中的索引 `seed_index`。开口编号只用于展示这次测量结果。圆柱的参数接缝和多张面共享的接边均从自由边表排除。 [开口分组](../../server/vibecatia/surface_openings.py)
+
+`surface_cap` 接受报告的 `edge` 或在视口拾取的一条自由边。默认 `construction="fill"`，按整个闭环构造补片，`continuity` 可选 G0、G1 或 G2。各支撑边都要满足选定的连续性。`tolerance` 是毫米缝合公差，可选 0.000001 至 0.1，默认 0.001。若要恢复被裁掉的原始皮面，使用 `construction="support"`。选中的开口必须完整对应同一张支撑面的一条内裁剪环。曲面的原始参数化和曲率随补片保存。返回的曲面特征已经包含补片和源壳。
+
+补片覆盖已有面、内部穿过其他片体，或缝合会改变其他开边时，重建给出诊断。源零件有多个分离片体时，仅对选中开口所在的连通部分缝合。两个修补特征可以顺序执行，也可从同一源壳分别修补两端，再用 `surface_join` 合并。后者在重建时按共同的源特征识别已经包含的面。抑制一次修补可恢复该处开口。补好最后一处后可用 `surface_close` 生成实体。 [选择性修补工件](../../tests/test_surface_openings.py)
+
 ### 曲面内部曲率
 
 `POST /api/projects/{id}/revisions/{revision}/surface-curvature` 接收 `feature` 与每轴 `samples`，范围 7 至 33。以保存的真实裁剪面进行 UV 域分类和二阶导数计算，对若干网格峰值做局部最优化，并在真实裁剪边的二维参数曲线上单独搜索边界峰值。返回主曲率、高斯曲率、平均曲率、面内或边界类别、UV 和三维见证点。每次支持 16 个面、128 条边。报告的方法标志为 `sampled_and_locally_refined`。配套 `/surface-curvature/mesh` 提供固定修订的特征网格与前端叠加。

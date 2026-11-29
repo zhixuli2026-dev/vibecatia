@@ -158,7 +158,7 @@ def resolve_edge(body, reference: model.EdgeReference):
     return candidates[0]
 
 
-def _reference_for_edge(identifier, body, edge):
+def edge_reference(identifier, body, edge):
     neighbors = [face for face in body.faces() if face.geom_type == bd.GeomType.PLANE
                  and any(edge.is_same(candidate) for candidate in face.edges())]
     if len(neighbors) == 2:
@@ -201,7 +201,7 @@ def select_edge(shapes, point, tolerance, *, circular_rim=False):
     if len(matches) > 1 and matches[1][0] - matches[0][0] < min(tolerance / 5, 0.15):
         raise ValueError("拾取处靠近多条边，请在目标边中段重选。")
     _, identifier, body, edge = matches[0]
-    reference = _reference_for_edge(identifier, body, edge)
+    reference = edge_reference(identifier, body, edge)
     _, on_edge, _ = edge.distance_to_with_closest_points(hit)
     return {"reference": reference.model_dump(mode="json"),
             "point_on_edge": tuple(on_edge),
