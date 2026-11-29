@@ -560,7 +560,12 @@ test("E07 E09 E13 creates a moving nested guide assembly and delivers pinned CAD
   const unsaved = await read(request, "/api/projects/" + proposed.project_id + "/parts");
   expect(unsaved.find(part => part.id === proposed.project_id).current_revision).toBe(0);
   expect(unsaved.every(part => part.current_revision === 0)).toBe(true);
+  const confirmPath = taskPath + "/turns/" + proposed.turns.at(-1).id + "/confirm";
+  const saved = page.waitForResponse(reply => reply.request().method() === "POST" &&
+    new URL(reply.url()).pathname === confirmPath, { timeout: 90_000 });
   await group.click();
+  const confirmed = await saved;
+  expect(confirmed.ok(), await confirmed.text()).toBe(true);
   await expect(lastTurn(page)).toContainText("已保存 安装底座 · 修订 1");
   const task = await read(request, taskPath);
   const id = task.project_id;
