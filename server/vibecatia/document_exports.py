@@ -19,7 +19,9 @@ EXPLICIT_EXPORT = compile(r"(?:请(?:帮我)?\s*)?(?:下载|导出)\s*(.+?)\s*(S
 EXPLICIT_RELEASE = compile(r"(?:使用|用|按)\s*(.+?)\s*(?:的\s*)?修订\s*([1-9][0-9]{0,9})\s*统一交付.*\bZIP\b[。.!！]?", IGNORECASE)
 DRAWING_DELIVERY = compile(r"(?:交付|导出|下载)\s*(PDF|DXF)", IGNORECASE)
 PART_DELIVERY_AFTER_SAVE = compile(
-    r"(?:确认(?:并)?保存|确认|保存)\s*(?:(?:后|之后|以后)\s*[，,]?\s*(?:再(?:次)?\s*)?|[，,]\s*再(?:次)?\s*)[，,]?\s*"
+    r"(?:确认(?:并)?保存|确认|保存)\s*(?:"
+    r"(?:之后|以后|后)\s*[，,]?\s*(?:(?:然后|随后|接着|再(?:次)?)\s*)?|"
+    r"[，,]\s*(?:然后|随后|接着|再(?:次)?)\s*)[，,]?\s*"
     r"(?:交付|导出|下载)\s*((?:STEP|IGES|STL|GLB)(?:\s*[、，,和及]\s*(?:STEP|IGES|STL|GLB))*)"
     r"(?![A-Za-z0-9_])", IGNORECASE,
 )

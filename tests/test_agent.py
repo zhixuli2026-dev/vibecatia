@@ -81,6 +81,16 @@ def test_malformed_plan_is_replaced_once_before_use(monkeypatch, replacement_val
     assert "previous reply was invalid JSON" in sent[1]["messages"][0]["content"]
 
 
+def test_explicit_deliveries_survive_confirmation_wording():
+    from vibecatia.document_exports import part_formats_after_save
+
+    assert part_formats_after_save("先让我确认，然后交付 STEP。") == ["step"]
+    assert part_formats_after_save("确认并保存之后，随后导出 IGES 和 STL。") == ["iges", "stl"]
+    assert part_formats_after_save("确认后再下载 GLB。") == ["glb"]
+    assert part_formats_after_save("先让我确认，然后不要交付 STEP。") == []
+    assert part_formats_after_save("保存之前导出 STEP。") == []
+
+
 def test_bridge_probe_error_explains_how_to_correct_the_plans_inspection(monkeypatch):
     face = {"kind":"face","reference":{"source":"leftsheet"}}
     invalid = {"action":"inspect", "message":"检查两个支撑", "inspections":[{"kind":"angle","first":face,"second":face}]}
