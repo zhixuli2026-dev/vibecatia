@@ -115,9 +115,23 @@ test("E42B uses one diagnosed rim in a real conversation, preserves the second o
   const found=await check.json();expect(found.openings).toHaveLength(1);
   const z=found.open_boundaries[found.openings[0].seed_index].points[4][2];
   expect(Math.abs(z-selected.point_on_edge[2])).toBeCloseTo(10,5);
-  await send(page,"刚补好的壳现在还剩几个开口？把位置也告诉我。");
-  const remaining=designTurns(page).last().getByRole("button",{name:"引用开口 1",exact:true});
-  await expect(remaining).toBeVisible({timeout:90_000});await remaining.click();
+  await page.reload();
+  await send(page,"那还剩几个？");
+  const counted=designTurns(page).last();
+  await expect(counted).toContainText("1 个闭环、4 条开边",{timeout:90_000});
+  await send(page,"比较修补前后的开口数。");
+  const compared=designTurns(page).last();
+  const table=compared.getByRole("region",{name:"开口修订对比"});
+  await expect(table).toBeVisible({timeout:90_000});
+  await expect(table.getByRole("row").nth(1).getByRole("cell")).toHaveText(["2","8","0"]);
+  await expect(table.getByRole("row").nth(2).getByRole("cell")).toHaveText(["1","4","0"]);
+  await table.getByRole("button",{name:"修订 1 · walls"}).click();
+  await expect(page.getByRole("heading",{name:/修订 1 · 引用回看/})).toBeVisible();
+  await table.getByRole("button",{name:"修订 2 · "+cap.id}).click();
+  await expect(page.getByRole("heading",{name:/修订 2 · 引用回看/})).toBeVisible();
+  await button(page,"查看已保存模型").click();
+  const remaining=compared.getByRole("button",{name:"引用开口 1",exact:true});
+  await expect(remaining).toBeVisible();await remaining.click();
   await expect(page.getByLabel("本轮文档引用")).toContainText(cap.id);
   await send(page,"补上这个剩余开口，与壳缝合，再将闭壳封为实体。只显示最后的实体，确认后交付 STEP。");
   await confirm(page,3);
@@ -127,7 +141,69 @@ test("E42B uses one diagnosed rim in a real conversation, preserves the second o
   await designTurns(page).last().getByRole("button",{name:"下载 STEP",exact:true}).click();
   const file=await pending;
   expect((await readFile((await file.path())!)).toString().match(/ADVANCED_FACE\(/g)).toHaveLength(6);
-  await page.reload();await expect(designTurns(page)).toHaveCount(4);
+  await page.reload();await expect(designTurns(page)).toHaveCount(5);
+  await send(page,"还剩几个？");
+  await expect(designTurns(page).last()).toContainText("0 个闭环、0 条开边",{timeout:90_000});
+  await send(page,"修订 1 当时呢？");
+  const historical=designTurns(page).last();
+  await expect(historical).toContainText("2 个闭环、8 条开边",{timeout:90_000});
+  await historical.getByRole("button",{name:"回看 walls · 修订 1",exact:true}).click();
+  await expect(page.getByRole("heading",{name:/修订 1 · 引用回看/})).toBeVisible();
+  await send(page,"现在还有几个？");
+  await expect(designTurns(page).last()).toContainText("修订 3",{timeout:90_000});
+  await expect(designTurns(page).last()).toContainText("0 个闭环、0 条开边");
+  expect((await revision(request,id,3)).measurements.volume).toBeCloseTo(3000,5);
+});
+
+test("E42G keeps inspection history with its part when two open shells share a feature name",async({page,request})=>{
+  test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires an isolated real model");
+  test.setTimeout(200_000);
+  await enter(page);
+  const host=await newPart(page,"母件双开口 "+randomUUID().slice(0,8));
+  const headers={Authorization:"Bearer "+requireTestDeployment()};
+  const part=await request.post("/api/projects/"+host+"/parts",{headers,data:{id:randomUUID(),name:"带底子件"}});
+  expect(part.status(),await part.text()).toBe(201);
+  const child=(await part.json()).id;
+  const rim={kind:"curve",id:"rim",closed:true,points:[[0,0,0],[20,0,0],[20,15,0],[0,15,0]]};
+  for(const [id,name] of [[host,"walls"],[child,"original"]]){
+    const sheet=await request.post("/api/projects/"+id+"/revisions",{headers,data:{command_id:randomUUID(),base_revision:0,
+      document:{features:[rim,{kind:"surface_extrude",id:name,curve:"rim",axis:"Z",distance:10}],outputs:[name]}}});
+    expect(sheet.status(),await sheet.text()).toBe(201);
+  }
+  const childPath="/api/projects/"+child;
+  const diagnosed=await request.post(childPath+"/revisions/1/surface-continuity",{headers,data:{first:"original"}});
+  expect(diagnosed.ok()).toBe(true);
+  const lower=(await diagnosed.json()).openings[0].edge;
+  const doc=(await revision(request,child,1)).document;
+  const capped=await request.post(childPath+"/revisions",{headers,data:{command_id:randomUUID(),base_revision:1,
+    document:{...doc,features:[...doc.features,{kind:"surface_cap",id:"walls",edge:lower}],outputs:["walls"]}}});
+  expect(capped.status(),await capped.text()).toBe(201);
+  await page.reload();await button(page,"打开列表").click();
+  await page.getByLabel("打开项目",{exact:true}).selectOption(host);await button(page,"设计对话").click();
+  await send(page,"只检查当前零件的 walls 曲面开口，列出自由边。");
+  await expect(designTurns(page).last()).toContainText("2 个闭环、8 条开边",{timeout:90_000});
+  const docs=page.locator("details").filter({has:page.getByLabel("参考文档",{exact:true})});
+  await docs.locator("summary").click();
+  await page.getByLabel("参考文档",{exact:true}).selectOption("part/"+child);
+  await expect(page.getByRole("heading",{name:"带底子件 · 修订 2"})).toBeVisible();
+  const other=await send(page,"还有几个？");
+  expect(other.context.part.project_id).toBe(child);
+  await expect(designTurns(page).last()).toContainText("请指定这次要检查的文档和片体",{timeout:45_000});
+  expect(await designTurns(page).last().getByRole("button",{name:/引用开口/}).count()).toEqual(0);
+  await send(page,"只检查带底子件的 walls 曲面，测量开口。");
+  await expect(designTurns(page).last()).toContainText("1 个闭环、4 条开边",{timeout:90_000});
+  await send(page,"我想翻回第一版看看，当时这个数是多少来着？");
+  const past=designTurns(page).last();
+  await expect(past).toContainText("2 个闭环、8 条开边",{timeout:45_000});
+  await past.getByRole("button",{name:"回看 original · 修订 1"}).click();
+  await expect(page.getByRole("heading",{name:"带底子件 · 修订 1 · 引用回看"})).toBeVisible();
+  const again=await send(page,"现在还剩几个？");
+  expect(again.context.part).toMatchObject({project_id:child,revision:2,selections:[]});
+  await expect(designTurns(page).last()).toContainText("修订 2 的 walls 有 1 个闭环",{timeout:45_000});
+  await page.reload();
+  await expect(designTurns(page)).toHaveCount(5);
+  expect((await revision(request,host,1)).document.outputs).toEqual(["walls"]);
+  expect((await revision(request,child,2)).document.outputs).toEqual(["walls"]);
 });
 
 test("E45 uses two exact picked edges in the same conversation for a measured G2 bridge and delivers its STEP", async ({ page }) => {

@@ -41,7 +41,7 @@ from .settings import Settings
 from .source_import import EXTENSIONS, MAX_SOURCE_BYTES, check_source
 from .worker import (evaluate, evaluate_difference, evaluate_inspections, evaluate_measurement, evaluate_section, evaluate_surface_continuity,
                      evaluate_short_edges, evaluate_surface_curvature, export_flat_pattern, pick_edge, pick_face, pick_opening_edge, pick_vertex, recognize_step, sketch_with_history)
-from . import geometry_sets
+from . import geometry_sets, opening_conversation
 
 RevisionNumber = Annotated[int, ApiPath(ge=1)]
 logger = logging.getLogger(__name__)
@@ -1204,6 +1204,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             entry = {"prompt": item["prompt"], "selection": item["context"], "state": item["state"], "action": result.get("action"),
                      "assistant": result.get("message"), "document": result.get("destination"),
                      "confirmed_revision": (result.get("commit") or {}).get("revision")}
+            if result.get("action") == "inspect" and (openings := opening_conversation.facts(result)):
+                entry["checked_revision"] = result.get("base_revision")
+                entry["shell_openings"] = openings
             if entry["confirmed_revision"] and result.get("geometry_moves"):
                 entry["geometry_moves"] = result["geometry_moves"]
             if entry["confirmed_revision"] and result.get("cage_edits"):
@@ -1312,6 +1315,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     raise StaleSelection(record["current_revision"], ref["name"])
 
         target = turn["context"].get("edit_target")
+        question = opening_conversation.question(turn["prompt"])
+        interpret = getattr(service, "opening_followup", None)
+        referential = question is None and interpret and opening_conversation.contextual_wording(turn["prompt"])
+        if project_id and (question or referential):
+            earlier = question.revisions[-1] if question and question.compare and question.revisions else revision
+            records = store.opening_topic(turn, earlier)
+            if records and referential:
+                try:
+                    question = interpret(turn["prompt"], records)
+                except agent.InvalidPlan:
+                    question = None
+            if records and question:
+                focus = context.get("focused_part")
+                mismatched_target = target and (not focus or target["kind"] != "part" or target.get("id") != focus["id"])
+                if mismatched_target or len(references or ()) > 1:
+                    return {"action":"clarify", "message":"请指定这次要检查开口的零件和片体。", "opening_topic":records[0]["destination"]}
+                def document_at(number):
+                    row = repository().revision(owner, focused["id"], number)
+                    return resolve_draft_links(owner, focused["id"], model.Document.model_validate(row["document"]))
+                def measure(doc, source):
+                    check = inspection_model.SurfaceContinuity(first=source)
+                    return {"first":source, "second":None, **geometry_request(focused["id"], doc, evaluate_surface_continuity, check)}
+                return opening_conversation.answer(question, records, focus, {s["source"] for s in selections if s.get("source")}, document_at, measure)
         if target:
             if service is None:
                 raise agent.ModelUnavailable("模型服务尚未配置。")

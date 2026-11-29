@@ -48,6 +48,8 @@
 
 开口定位、按原曲面修补和同源壳合并见 [0029 曲面开口](decisions/0029-shell-opening-repair.md)。短边阈值及冻结边见 [0030 片体短边处理](decisions/0030-short-sheet-edges.md)。
 
+追问壳体开口、比较模型修订，以及从子零件历史视图继续对话见 [0031 开口计数的文档与修订](decisions/0031-revision-aware-shell-inspection.md)。
+
 ## 变更如何入档
 
 1. 在实现差异中找到影响读者的行为。改了产品范围、UI 操作、命令、文件格式或部署条件，就在同一 PR 更新对应正文、示例和验收用例。

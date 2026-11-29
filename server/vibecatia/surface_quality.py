@@ -283,7 +283,7 @@ def continuity(shapes, request):
     if first is None or request.second and second is None:
         raise ValueError("连续性测量需要当前修订中存在的曲面特征。")
     surfaces = [first, second] if second is not None else [first]
-    if any(not shape.faces() or shape.solids() for shape in surfaces):
+    if any(not shape.faces() or second is not None and shape.solids() for shape in surfaces):
         raise ValueError("连续性测量需要曲面或曲面壳。")
     indexed = [_boundaries(shape) for shape in surfaces]
     limit = 64 if second is not None else 256

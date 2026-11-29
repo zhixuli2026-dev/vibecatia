@@ -334,6 +334,31 @@ class ConversationStore:
                 UPDATE design_turns SET result = %s, updated_at = now() WHERE id = %s RETURNING {TURN_FIELDS}
             """, (Jsonb(result), turn_id)).fetchone()
 
+    def opening_topic(self, turn, earlier_than=None):
+        from .opening_conversation import previous_reports
+
+        with self.repository._connect() as connection:
+            self._thread(connection, turn["owner"], turn["thread_id"])
+            with connection.cursor(name="thread_opening_inspections") as rows:
+                rows.itersize = 4
+                rows.execute("""
+                    SELECT turn.state, result->>'action' AS action,
+                           COALESCE(result->'destination', result->'opening_topic') AS destination,
+                           (result->>'base_revision')::int AS base_revision,
+                           result#>'{measurements,surface_checks}' AS checks,
+                           jsonb_path_exists(result, '$.measurements.geometric_checks[0]') AS other_checks,
+                           (result ? 'opening_topic' AND result->>'action' = 'clarify') AS awaiting,
+                           proposal.plan->'commands' AS confirmed_commands
+                    FROM design_turns AS turn
+                    LEFT JOIN agent_proposals AS proposal
+                      ON proposal.id = (turn.result#>>'{commit,candidate}')::uuid
+                     AND proposal.project_id = (turn.result#>>'{destination,id}')::uuid
+                     AND turn.result#>>'{commit,revision}' IS NOT NULL
+                     AND turn.result#>>'{destination,kind}' = 'part'
+                    WHERE turn.thread_id = %s AND turn.sequence < %s ORDER BY turn.sequence DESC
+                """, (turn["thread_id"], turn["sequence"]))
+                return previous_reports(rows, earlier_than)
+
     def history(self, turn):
         with self.repository._connect() as connection:
             self._thread(connection, turn["owner"], turn["thread_id"])

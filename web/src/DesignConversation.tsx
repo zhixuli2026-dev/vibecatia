@@ -52,7 +52,10 @@ type Check = {
   boundaries: { points: Point3[] }[]; open_boundaries?: { points: Point3[] }[]; openings?: Opening[];
 };
 type Proximity = { status: "interference" | "contact" | "clearance"; gap_mm: number; overlap_mm3: number };
+type OpeningCount = {source:string; loops:number; free_edges:number; branches:number};
+type OpeningComparison = {from_revision:number; to_revision:number; items:{before:OpeningCount; after:OpeningCount; delta:number}[]};
 type Measured = Measurements & {
+  opening_comparison?:OpeningComparison;
   service_paths?:Record<string,ServiceReport>;
   surface_checks?: Check[]; instance_count?: number; constraints?: { degrees_of_freedom: number };
   harness_circuits?:Record<string,{formboard?:BoardReport}>;
@@ -95,7 +98,7 @@ function savedMarks(items:{kind:string;point_mm?:Point3;coordinates?:Point3}[]):
     return point && title ? [{id:String(index+1),position:point,text:title+" "+(index+1)}] : [];
   });
 }
-type View = { referenceMarks?:SelectionMark[]; bytes?: ArrayBuffer; sheet?: Sheet; revision?: Revision; caption: string; proposal?: string;
+type View = { headNumber?:number; referenceMarks?:SelectionMark[]; bytes?: ArrayBuffer; sheet?: Sheet; revision?: Revision; caption: string; proposal?: string;
   destination?: DesignDestination; savedNumber?: number; componentNames?: Record<string, string>; inspectionPreview?: boolean;
   occurrences?: { path: string[]; names: string[] }[]; referenceHighlights?: string[] };
 type ReferenceView = { number: number; marks: SelectionMark[]; highlights: string[]; dimensions?: DimensionPick[] };
@@ -173,6 +176,24 @@ function DeliveryFile({ api, path, revision, format, active }: { api: Api; path:
     </>}
     {(error || job?.error) && <p className="error" role="alert">{error || job?.error}</p>}
   </div>;
+}
+
+function OpeningComparisonTable({comparison, busy, revisit}:{
+  comparison:OpeningComparison; busy:boolean; revisit:(revision:number, source:string)=>void;
+}) {
+  const rows = comparison.items.flatMap(({before, after}) => [
+    {revision:comparison.from_revision, count:before, side:"before"},
+    {revision:comparison.to_revision, count:after, side:"after"},
+  ]);
+  return <section className="conversation-measurements" aria-label="开口修订对比">
+    <table><caption>开口修订对比</caption><thead><tr><th>修订与片体</th><th>闭环</th><th>开边</th><th>分支边组</th></tr></thead>
+      <tbody>{rows.map(({revision,count,side})=><tr key={side+count.source}>
+        <th scope="row"><button type="button" disabled={busy} onClick={()=>revisit(revision,count.source)}>
+          修订 {revision} · {count.source}</button></th>
+        <td>{count.loops}</td><td>{count.free_edges}</td><td>{count.branches}</td>
+      </tr>)}</tbody>
+    </table>
+  </section>;
 }
 
 function Quantities({ value, locateMotion, locateMechanism }: {
@@ -412,7 +433,7 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
       }
       if (viewGeneration.current === ticket) {
         if (reference) setGuides(reference.marks.flatMap(item=>marker(item.position)));
-        setView({ ...next, destination, caption, savedNumber, inspectionPreview: !!reference, referenceMarks:reference?.marks, referenceHighlights: reference?.highlights });
+        setView({ ...next, destination, caption, savedNumber, headNumber:item.current_revision, inspectionPreview: !!reference, referenceMarks:reference?.marks, referenceHighlights: reference?.highlights });
         suspendedPick.current=null;
         if(returning && returning.pin.revision!==savedNumber) setStaleDraft(returning.pin);
         const restore=restoringPick.current ?? returning;
@@ -758,10 +779,12 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
     if (!prompt.trim() || !composerReady || staleComposerReference || draftSession.conflict || busy || pendingPicks || repair || needsSavedView || switchingDocument || (id && !current)) return;
     const content = prompt.trim();
     const selections = geometryPicks();
-    const part = projectId && view?.revision && !view.inspectionPreview ? { project_id: view.destination?.id ?? projectId,
-      revision: view.revision.revision, selections } : undefined;
-    const assembly = view?.destination?.kind === "assembly" && view.savedNumber && !view.inspectionPreview
-      ? { id: view.destination.id, revision: view.savedNumber, selections } : undefined;
+    const workRevision = view?.inspectionPreview ? view.headNumber : view?.revision?.revision ?? view?.savedNumber;
+    const liveSelections = view?.inspectionPreview ? [] : selections;
+    const part = projectId && view?.revision && workRevision ? { project_id: view.destination?.id ?? projectId,
+      revision: workRevision, selections:liveSelections } : undefined;
+    const assembly = view?.destination?.kind === "assembly" && workRevision
+      ? { id: view.destination.id, revision: workRevision, selections:liveSelections } : undefined;
     const draft = currentPin();
     const pinned = draft && pins.find(item=>pinKey(item)===pinKey(draft));
     if(pinned && draft && pinned.revision!==draft.revision){beginRepair(pinned);return;}
@@ -996,6 +1019,8 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
               {!!result?.standard_sources?.length && <div className="conversation-chips" aria-label="标准件来源">
                 {result.standard_sources.map(source => <span key={source.id}>{source.name} · 修订 {source.revision}</span>)}
               </div>}
+              {result?.measurements?.opening_comparison && <OpeningComparisonTable comparison={result.measurements.opening_comparison}
+                busy={viewBusy} revisit={(n,source)=>projectId && void showSaved(projectId,result.destination,{number:n,marks:[],highlights:[source]})} />}
               {result?.measurements?.surface_checks?.map(check => <div className="conversation-check" key={check.first + "/" + check.second}>
                 <strong>{check.first}{check.second && " / " + check.second}</strong>
                 <span>{!check.second && check.status==="disconnected" ? "没有面间接缝" : continuity[check.status]}
@@ -1006,6 +1031,9 @@ export function DesignConversation({ api, active, project, workbenchRevision, ha
                   {check.open_boundaries && " · 开边 " + check.open_boundaries.length}</span>
                 {!!check.boundaries.length && currentTurn && <button type="button"
                   onClick={() => setGuides(check.boundaries.map(boundary => boundary.points))}>定位接合边</button>}
+                {check.openings && revision && result.action === "inspect" && <button type="button" disabled={viewBusy}
+                  onClick={()=>projectId && void showSaved(projectId,result.destination,{number:revision,marks:[],highlights:[check.first]})}>
+                  回看 {check.first} · 修订 {revision}</button>}
                 {check.openings && <OpeningList items={check.openings} busy={busy || viewBusy} locate={currentTurn && view?.destination?.id===result.destination?.id &&
                   ((revision && view?.savedNumber===revision) || (!revision && view?.proposal)) ? item=>
                   setGuides(item.edges.map(i=>check.open_boundaries![i].points)) : undefined}
