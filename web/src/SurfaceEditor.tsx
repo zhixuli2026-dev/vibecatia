@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { DatumAxisReference, Dimension, Document, EdgeReference, Feature, Point3 } from "./api";
+import { ShortEdgeCandidates, type InspectEdges } from "./ShortEdgeCandidates";
 import { DatumAxisSelect } from "./DatumSelection";
 import type { Axis } from "./DatumSelection";
 import { QuantityField } from "./FeatureEditor";
@@ -79,9 +80,9 @@ function starter(kind: string, doc: Document, curve: string, curves: string[], s
 
 type Props = { document: Document; selected: string; existing?: Feature; initial?: Feature;
   apply: (document: Document, id: string) => void; cancel: () => void;
-  capture?: (request: SurfaceCapture) => void; picker?: ReactNode };
+  capture?: (request: SurfaceCapture) => void; picker?: ReactNode; inspectEdges?: InspectEdges };
 
-export function SurfaceEditor({ document, selected, existing, initial, apply, cancel, capture, picker }: Props) {
+export function SurfaceEditor({ document, selected, existing, initial, apply, cancel, capture, picker, inspectEdges }: Props) {
   const inputs = existing ? document.features.slice(0, document.features.findIndex(feature => feature.id === existing.id)) : document.features;
   const exchangeKinds = ["step_import", "iges_import"];
   const curves = inputs.filter(feature => ["sketch", "constrained_sketch", "dxf_import", ...exchangeKinds, ...curveKinds]
@@ -713,7 +714,33 @@ export function SurfaceEditor({ document, selected, existing, initial, apply, ca
           </>}
         </>}
       </>;
-      case "surface_simplify": case "surface_close": return select("surface", "源曲面", surfaces);
+      case "surface_simplify": {
+        const protectedEdges = (feature.protected_edges ?? []) as EdgeReference[];
+        const threshold = feature.short_edge_length as Dimension | undefined;
+        const freeze = (edge:EdgeReference) => {
+          if (edge.source === feature.surface && !protectedEdges.some(item => JSON.stringify(item) === JSON.stringify(edge))) {
+            change("protected_edges", [...protectedEdges, edge]);
+          }
+        };
+        return <>
+          {select("surface", "源曲面", surfaces, "", surface => setFeature({...feature, surface, protected_edges:undefined}))}
+          <label>简化方式<select aria-label="简化方式" value={threshold == null ? "faces" : "edges"} onChange={e =>
+            setFeature({...feature, short_edge_length:e.target.value === "edges" ? .1 : undefined, protected_edges:undefined})}>
+            <option value="faces">合并同底层曲面</option><option value="edges">处理短边并保留分面</option></select></label>
+          {threshold != null && <>
+            {dimension("short_edge_length","短边最大长度 mm",.1)}
+            {inspectEdges && <ShortEdgeCandidates key={JSON.stringify([feature.surface,threshold])} frozen={protectedEdges}
+              query={offset=>inspectEdges(String(feature.surface),threshold,offset)} freeze={freeze} />}
+            {capture && <button type="button" disabled={protectedEdges.length >= 32} onClick={() =>
+              capture({kind:"edge",receive:freeze})}>在三维中拾取冻结边</button>}
+            {protectedEdges.map((edge,i)=><div className="feature-row" key={JSON.stringify(edge)}>
+              <span>{edge.source} · 冻结边 {i+1}</span>
+              <button type="button" onClick={()=>change("protected_edges",protectedEdges.filter((_,j)=>j !== i))}>解冻边 {i+1}</button>
+            </div>)}
+          </>}
+        </>;
+      }
+      case "surface_close": return select("surface", "源曲面", surfaces);
       case "surface_remove_faces": {
         const points = feature.points as Point[];
         return <>{select("surface", "源曲面", surfaces)}

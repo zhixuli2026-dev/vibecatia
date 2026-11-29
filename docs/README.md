@@ -46,7 +46,7 @@
 
 未发送消息的私有草稿、工程修订校验和跨窗口恢复见 [0028 对话草稿](decisions/0028-conversation-composer-drafts.md)。
 
-开口定位、按原曲面修补和同源壳合并见 [0029 曲面开口](decisions/0029-shell-opening-repair.md)。
+开口定位、按原曲面修补和同源壳合并见 [0029 曲面开口](decisions/0029-shell-opening-repair.md)。短边阈值及冻结边见 [0030 片体短边处理](decisions/0030-short-sheet-edges.md)。
 
 ## 变更如何入档
 

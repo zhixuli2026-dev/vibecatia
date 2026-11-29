@@ -105,6 +105,53 @@ def simplify(surface):
     return result
 
 
+def short_edge_candidates(surface, limit):
+    if not surface.faces() or surface.solids():
+        raise ValueError("短边处理需要一张面或片体。")
+    if limit <= 0:
+        raise ValueError("短边长度必须大于零。")
+    return [edge for edge in surface.edges() if 1e-8 < edge.length <= limit + 1e-9]
+
+
+def inspect_short_edges(surface, request):
+    candidates = sorted(short_edge_candidates(surface, request.maximum_length_mm),
+                        key=lambda e: (e.length, tuple(e.position_at(.5))))
+    page = []
+    for edge in candidates[request.offset:request.offset + 25]:
+        item = {"length_mm": edge.length, "point_mm": tuple(edge.position_at(.5))}
+        try:
+            item["reference"] = topology.edge_reference(request.surface, surface, edge).model_dump(mode="json")
+        except ValueError:
+            pass
+        page.append(item)
+    return {"total": len(candidates), "items": page}
+
+
+def simplify_short_edges(surface, feature, limit):
+    source_edges = list(surface.edges())
+    candidates = short_edge_candidates(surface, limit)
+    frozen = {topology.resolve_edge(surface, ref) for ref in feature.protected_edges}
+    eligible = {v for edge in candidates for v in edge.vertices()}
+    protected_vertices = {v for edge in frozen for v in edge.vertices()}
+    operation = ShapeUpgrade_UnifySameDomain(surface.wrapped, True, False, False)
+    operation.SetSafeInputMode(True)
+    for vertex in surface.vertices():
+        if vertex not in eligible or vertex in protected_vertices:
+            operation.KeepShape(vertex.wrapped)
+    operation.Build()
+    result = bd.Shape.cast(operation.Shape())
+    if (not result.is_valid or len(surface.faces()) != len(result.faces())
+            or abs(surface.area - result.area) > max(1e-6, surface.area * 1e-8)):
+        raise ValueError("短边处理改变了支撑面或面积。")
+    edges = list(result.edges())
+    if any(edge not in edges for edge in frozen):
+        raise ValueError("冻结边未完整保留，请重新选择短边。")
+    report = {"threshold_mm": limit, "original_edges": len(source_edges), "result_edges": len(edges),
+              "protected_edges": len(frozen), "original_short_edges": len(candidates),
+              "remaining_short_edges": sum(1e-8 < e.length <= limit + 1e-9 for e in edges)}
+    return result, report
+
+
 def fillet(shapes, feature, dim):
     surface = shapes[feature.boundary.source]
     if not isinstance(surface, bd.Shell):

@@ -1824,6 +1824,14 @@ class SurfaceSimplify(Record):
     kind: Literal["surface_simplify"]
     id: Identifier
     surface: Identifier
+    short_edge_length: Dimension | None = Field(default=None, exclude_if=lambda value: value is None)
+    protected_edges: Annotated[list[EdgeReference], Field(max_length=32)] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def check_protected_edges(self):
+        if self.protected_edges and (self.short_edge_length is None or any(e.source != self.surface for e in self.protected_edges)):
+            raise ValueError("冻结边必须来自待处理的曲面，并指定短边长度。")
+        return self
 
 
 class SurfaceRemoveFaces(Record):
@@ -2232,6 +2240,8 @@ def suppression_source(feature: Feature) -> Identifier | None:
         return feature.base
     if isinstance(feature, SurfaceCap):
         return feature.edge.source
+    if isinstance(feature, SurfaceSimplify) and feature.short_edge_length is not None:
+        return feature.surface
     if isinstance(feature, (SurfaceTrim, SurfaceExtend, SurfaceOffset)):
         return feature.surface
     if isinstance(feature, CurveExtend):

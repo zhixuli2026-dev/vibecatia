@@ -162,6 +162,19 @@ def evaluate_surface_continuity(document, request, output=None, assets=None):
         return {"error": {"feature": getattr(error, "feature", "surface_continuity"), "message": str(error)}}
 
 
+def evaluate_short_edges(document, request, assets=None):
+    from .geometry import GeometryError, rebuild
+    from .surface_editing import inspect_short_edges
+
+    try:
+        shape = rebuild(document, assets).features.get(request.surface)
+        if shape is None:
+            raise ValueError("该修订找不到要检查的曲面。")
+        return inspect_short_edges(shape, request)
+    except (GeometryError, ValueError, RuntimeError) as error:
+        return {"error": {"feature": getattr(error, "feature", request.surface), "message": str(error)}}
+
+
 def evaluate_surface_curvature(document, request, output=None, assets=None):
     from .geometry import GeometryError, Result, rebuild
     from .surface_curvature import report

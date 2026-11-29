@@ -270,6 +270,7 @@ export type Measurements = {
     max_smooth_angle_deg:number; crease_angle_deg:Record<string,number>; samples_per_seam:number;
     interfaces:Record<string,{area_mm2:number;center_mm:Point3}>}>;
   surface_area?: number;
+  short_edge_repairs?: Record<string, {threshold_mm:number; original_edges:number; result_edges:number; original_short_edges:number; remaining_short_edges:number; protected_edges:number}>;
   panel_retention?: Record<string, { maximum_deviation_mm: number; maximum_at: Point3; rms_deviation_mm: number; sample_count: number }>;
   region_deformations?: Record<string, { maximum_upper_bound_mm: number; maximum_at?: Point3 | null; face_count: number;
     inner_loops: number; shared_edges: number; continuity?: "preserve" | "g2" | "g3"; periodic_pole?: [number, number];

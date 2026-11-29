@@ -506,6 +506,7 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
     clouds, scan_surfaces, scan_patches = {}, {}, {}
     thread_history = {}
     region_deformations = {}
+    short_edge_repairs = {}
     sources = assets or {}
     suppressed = set(document.suppressed)
     aliases = {}
@@ -617,6 +618,9 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
                 shape, frame_reports[feature.id] = structural_frame.build(feature, skeleton, dim)
             elif isinstance(feature, model.SurfaceCornerPatch) and feature.retention:
                 shape = surface_operations.surface_corner_patch.patch(shapes, feature, panel_retention)
+            elif isinstance(feature, model.SurfaceSimplify) and feature.short_edge_length is not None:
+                from .surface_editing import simplify_short_edges
+                shape, short_edge_repairs[feature.id] = simplify_short_edges(shapes[feature.surface], feature, dim(feature.short_edge_length))
             elif isinstance(feature, model.SurfaceRegionDeform):
                 shape, region_deformations[feature.id] = surface_region_deform.deform(shapes[feature.surface], feature)
             else:
@@ -689,6 +693,8 @@ def rebuild(document: model.Document, assets: dict[UUID, Path] | None = None) ->
         engineering["developed_faces"] = developed_faces
     if coupled_blends:
         engineering["coupled_blends"] = coupled_blends
+    if short_edge_repairs:
+        engineering["short_edge_repairs"] = short_edge_repairs
     if region_deformations:
         engineering["region_deformations"] = region_deformations
     if document.machining_plans:

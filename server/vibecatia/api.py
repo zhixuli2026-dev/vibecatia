@@ -40,7 +40,7 @@ from .repository import (
 from .settings import Settings
 from .source_import import EXTENSIONS, MAX_SOURCE_BYTES, check_source
 from .worker import (evaluate, evaluate_difference, evaluate_inspections, evaluate_measurement, evaluate_section, evaluate_surface_continuity,
-                     evaluate_surface_curvature, export_flat_pattern, pick_edge, pick_face, pick_opening_edge, pick_vertex, recognize_step, sketch_with_history)
+                     evaluate_short_edges, evaluate_surface_curvature, export_flat_pattern, pick_edge, pick_face, pick_opening_edge, pick_vertex, recognize_step, sketch_with_history)
 from . import geometry_sets
 
 RevisionNumber = Annotated[int, ApiPath(ge=1)]
@@ -451,6 +451,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = geometry_request(project_id, document, evaluate_surface_continuity, request)
         repository().save_surface_inspection(owner, project_id, revision, request.model_dump(mode="json"), result)
         return result
+
+    @app.post("/api/projects/{project_id}/revisions/{revision}/short-edges")
+    def get_short_edges(project_id: UUID, revision: RevisionNumber, request: inspection_model.ShortEdgeInspection,
+                        owner: str = Depends(authenticate)):
+        row = repository().revision(owner, project_id, revision)
+        document = resolve_draft_links(owner, project_id, model.Document.model_validate(row["document"]))
+        return geometry_request(project_id, document, evaluate_short_edges, request)
 
     @app.get("/api/projects/{project_id}/revisions/{revision}/surface-continuity")
     def saved_surface_continuity(project_id: UUID, revision: RevisionNumber, owner: str = Depends(authenticate)):

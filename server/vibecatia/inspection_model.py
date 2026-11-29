@@ -78,6 +78,12 @@ class SurfaceContinuity(Record):
         return self
 
 
+class ShortEdgeInspection(Record):
+    surface: Identifier
+    maximum_length_mm: Annotated[FiniteFloat, Field(gt=0)]
+    offset: Annotated[int, Field(ge=0)] = 0
+
+
 class SurfaceCurvature(Record):
     feature: Identifier
     samples: Annotated[int, Field(ge=7, le=33)] = 17

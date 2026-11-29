@@ -530,6 +530,7 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
   const displayedFlat = flat ?? developed;
   const laminate = measurements?.laminates?.[selected];
   const layupMethod = laminate?.drape?.method === "orthotropic_energy" ? "能量铺放" : "球面铺放";
+  const shortEdgeRepair = measurements?.short_edge_repairs?.[selected];
   const panelRetention = measurements?.panel_retention?.[selected];
   const regionDeformation = measurements?.region_deformations?.[selected];
   const mold = measurements?.molds?.[selected];
@@ -993,6 +994,11 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
           setSelected(feature.id); setDatumEditing(null);
         }} cancel={() => setDatumEditing(null)} /> :
       project && surfaceEditing ? <SurfaceEditor document={draft} selected={selected}
+        inspectEdges={revision && !dirty && !branchMode ? (surface,threshold,offset)=>{
+          const mm=typeof threshold === "number" ? threshold : measurements?.parameter_values?.[threshold.parameter]?.value;
+          if(mm == null) throw new Error("保存并重新计算长度参数后再检查短边。");
+          return api.json(basePath()+`/revisions/${revision}/short-edges`,{surface, maximum_length_mm:mm, offset});
+        } : undefined}
         capture={revision && committedMesh && !branchMode ? setSurfaceCapture : undefined}
         picker={surfaceCapture && <div className="surface-picker">
           <Viewport mesh={committedMesh} label="曲面选取三维视口" twoSided
@@ -1148,6 +1154,13 @@ function Workbench({ token, disconnect }: { token: string; disconnect: () => voi
               {(measurements.curve_length ?? 0) > 0 && <div><dt>曲线长度</dt><dd>{number.format(measurements.curve_length!)} mm</dd></div>}
             </dl>
           </section>}
+          {shortEdgeRepair && <section className="measurements" aria-label="短边处理结果">
+            <h3>短边处理结果</h3><dl>
+              <div><dt>长度阈值</dt><dd>{number.format(shortEdgeRepair.threshold_mm)} mm</dd></div>
+              <div><dt>短边</dt><dd>{shortEdgeRepair.original_short_edges} → {shortEdgeRepair.remaining_short_edges}</dd></div>
+              <div><dt>全部边</dt><dd>{shortEdgeRepair.original_edges} → {shortEdgeRepair.result_edges}</dd></div>
+              <div><dt>冻结边</dt><dd>{shortEdgeRepair.protected_edges}</dd></div>
+            </dl></section>}
           {panelRetention && <section className="measurements" aria-label="联动曲面偏差">
             <h2>联动曲面偏差</h2>
             <dl><div><dt>最大偏差</dt><dd>{number.format(panelRetention.maximum_deviation_mm)} mm</dd></div>

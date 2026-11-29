@@ -1231,6 +1231,9 @@ Keep other openings and independent outputs. Do not draw a new outline or fill e
 selected. For the last opening, first add surface_cap on the selected edge of the current shell, then add
 surface_close with surface=<that new cap feature id>. The cap is already the complete sewn shell. If the user needs a
 separate patch, use surface_fill boundaries with the requested support continuity.
+For redundant short segments on a sheet, use surface_simplify with surface and short_edge_length in mm.
+Set protected_edges to the exact picked EdgeReference objects for any edges the user wants to freeze.
+This limited merge preserves supporting faces, holes and sharp corners. Without short_edge_length the feature merges same-domain faces as before.
 To fill one closed curve, including a planar polygon, use {"kind":"surface_fill","id":"panel","curve":"border"}.
 Use surface_loft only for two or more distinct sections. Optional guided lofting requires two distinct guide
 curves meeting the corresponding section ends. An unrelated construction line is not a loft guide.

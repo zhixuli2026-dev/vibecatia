@@ -295,6 +295,12 @@ DXF 从模型空间读取位于 Z = 0 的直线、圆、圆弧和二维多段线
 
 补片覆盖已有面、内部穿过其他片体，或缝合会改变其他开边时，重建给出诊断。源零件有多个分离片体时，仅对选中开口所在的连通部分缝合。两个修补特征可以顺序执行，也可从同一源壳分别修补两端，再用 `surface_join` 合并。后者在重建时按共同的源特征识别已经包含的面。抑制一次修补可恢复该处开口。补好最后一处后可用 `surface_close` 生成实体。 [选择性修补工件](../../tests/test_surface_openings.py)
 
+### 片体短边处理
+
+`surface_simplify` 可指定 `short_edge_length`（毫米或长度参数）及最多 32 个来自同一源面的 `protected_edges`。只允许在阈值内边的端点处合并同几何域的相邻边。冻结边的两个端点均受保护，保留各张支撑面和内环。锐角和无法同域合并的短边可在结果中继续存在。抑制短边处理后输出恢复为源片体。省略 `short_edge_length` 的既有文档沿用同域分面简化行为。
+
+`POST /api/projects/{id}/revisions/{n}/short-edges` 接收 `surface`、`maximum_length_mm` 和可选 `offset`，按实际长度排序，每页最多 25 项。返回总数、实际边长、弧长中点及可唯一解析的精确边引用。`measurements.short_edge_repairs[id]` 返回阈值、操作前后总边数和短边数，以及实际冻结的边数。 [交换样件](../../tests/test_short_sheet_edges.py)
+
 ### 曲面内部曲率
 
 `POST /api/projects/{id}/revisions/{revision}/surface-curvature` 接收 `feature` 与每轴 `samples`，范围 7 至 33。以保存的真实裁剪面进行 UV 域分类和二阶导数计算，对若干网格峰值做局部最优化，并在真实裁剪边的二维参数曲线上单独搜索边界峰值。返回主曲率、高斯曲率、平均曲率、面内或边界类别、UV 和三维见证点。每次支持 16 个面、128 条边。报告的方法标志为 `sampled_and_locally_refined`。配套 `/surface-curvature/mesh` 提供固定修订的特征网格与前端叠加。
