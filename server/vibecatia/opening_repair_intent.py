@@ -48,9 +48,18 @@ def selected_repair(service, draft, prompt, edge, feedback):
     used = {feature.id for feature in draft.features}
 
     def identifier(requested, stem):
-        if requested and requested in used:
+        named = requested and re.search(
+            r"(?:命名为?|取名(?:为)?|名为|名称(?:为)?|特征名(?:为)?|命名成|叫做?|\b(?:named?|call(?:ed)?|identifier|feature id)\s+)"
+            r"\s*[“\"']?\s*" + re.escape(requested) + r"(?![A-Za-z0-9_.-])",
+            prompt,
+            re.I,
+        )
+        if named and requested in used:
             raise InvalidPlan(f"本轮请求的特征名 {requested} 已存在。请保留原特征。")
-        value = requested or stem
+        mentioned = requested and re.search(
+            r"(?<![A-Za-z0-9_.-])" + re.escape(requested) + r"(?![A-Za-z0-9_.-])", prompt
+        )
+        value = requested if named or (mentioned and requested not in used) else stem
         index = 1
         while value in used:
             index += 1

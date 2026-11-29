@@ -304,10 +304,17 @@ def test_checked_opening_compiles_to_exact_cap_and_preserves_other_requested_geo
 
     interpret(action="cap", construction="support", cap_id="skin")
     details = {"focused_part": {"id": "duct"}, "selected_opening": True}
-    plan = service.generate(base, "沿原来的支撑面补回并缝合，保留其余窗口。", None, selected_edge=selected, conversation=details)
+    plan = service.generate(
+        base, "沿原来的支撑面补回并缝合，命名为 skin，保留其余窗口。", None, selected_edge=selected, conversation=details
+    )
     assert plan.commands[0].feature.edge == selected
     assert plan.commands[0].feature.construction == "support"
     assert plan.commands[-1].outputs == ["skin", "rim"]
+    interpret(action="cap", cap_id=selected.source)
+    generated = selected_repair(service, base, "修补 walls 上选中的窗口。", selected, None)
+    assert generated.commands[0].feature.id == "cap"
+    with pytest.raises(agent.InvalidPlan, match="已存在"):
+        selected_repair(service, base, "把补片命名为 walls。", selected, None)
     interpret(action="cap_and_close", visibility="only_result", delivery_formats=["step"])
     selected = model.EdgeReference.model_validate(one["openings"][0]["edge"])
     base = agent.Draft.model_validate(docs[2].model_dump())
