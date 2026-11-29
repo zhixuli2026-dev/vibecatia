@@ -115,7 +115,7 @@ test("E42B uses one diagnosed rim in a real conversation, preserves the second o
   const found=await check.json();expect(found.openings).toHaveLength(1);
   const z=found.open_boundaries[found.openings[0].seed_index].points[4][2];
   expect(Math.abs(z-selected.point_on_edge[2])).toBeCloseTo(10,5);
-  await send(page,"现在检查刚补好的壳，定位剩下的开口，把开边测量结果放在对话里。");
+  await send(page,"刚补好的壳现在还剩几个开口？把位置也告诉我。");
   const remaining=designTurns(page).last().getByRole("button",{name:"引用开口 1",exact:true});
   await expect(remaining).toBeVisible({timeout:90_000});await remaining.click();
   await expect(page.getByLabel("本轮文档引用")).toContainText(cap.id);

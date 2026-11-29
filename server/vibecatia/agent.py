@@ -174,6 +174,10 @@ class CagePlan(model.Record):
                              Field(discriminator="kind")]] = Field(default_factory=list)
 
 
+class OpeningIntent(model.Record):
+    action: Literal["inspect_openings", "other"]
+
+
 class PickedPairIntent(model.Record):
     action: Literal["angle", "distance", "other"]
     message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -414,6 +418,23 @@ class ModelService:
         group_request = request.casefold()
         context = conversation or {}
         picks = context.get("selected", [])
+        if ((part_only or context.get("focused_part")) and len(context.get("references", [])) <= 1
+                and not context.get("group_part_request") and asks_for_openings(request)):
+            try:
+                intent = self.complete(
+                    "Classify the user's latest request. Use inspect_openings only for a read-only check of the current "
+                    "part's shell openings, free edges or internal seams, including a count or location of the remaining "
+                    "openings after an earlier repair. Use other for any requested edit, patch, export, other document, "
+                    "other measurement, comparison, tolerance setting or additional operation. The request can refer to "
+                    "a previous repair without requesting another edit. Return JSON matching: " +
+                    json.dumps(OpeningIntent.model_json_schema()), OpeningIntent,
+                    {"request": request, "selected": selection, "outputs": draft.outputs})
+            except InvalidPlan:
+                intent = None
+            if intent and intent.action == "inspect_openings":
+                probe = bind_opening_inspection(draft, Plan(action="inspect", message="检查曲面开口。"), request, selection)
+                if probe.surface_checks or probe.action == "clarify":
+                    return probe
         if (context.get("focused_part") and len(context.get("references", [])) <= 1 and len(picks) == 2
                 and all(p.get("kind") in ("face", "edge") and p.get("reference") for p in picks)
                 and any(word in group_request for word in ("夹角", "角度", "距离", "间距", "angle", "distance", "gap"))):
@@ -644,7 +665,7 @@ def asks_for_openings(prompt):
                  r"\b(?:do not|don't|skip)\s+(?:inspect\w*|measur\w*|locat\w*|list\w*|check\w*)[^,.;!?]*",
                  "", prompt, flags=IGNORECASE)
     return bool(search(r"开口|开边|自由边|裁剪环|\b(?:openings?|open (?:edges?|rims?)|free (?:edges?|boundaries))\b", prompt, IGNORECASE)
-                and search(r"检查|测量|定位|列出|显示|查看|检查结果|\b(?:inspect|measure|locate|list|show|check)\b", prompt, IGNORECASE))
+                and search(r"检查|测量|定位|列出|显示|查看|检查结果|几个|多少|有没有|是否.*(?:剩|留)|\b(?:inspect|measure|locate|list|show|check|how many|any .*left)\b", prompt, IGNORECASE))
 
 
 def bind_opening_inspection(draft, plan, prompt, selected=None):

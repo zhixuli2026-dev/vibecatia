@@ -91,6 +91,27 @@ def test_explicit_deliveries_survive_confirmation_wording():
     assert part_formats_after_save("保存之前导出 STEP。") == []
 
 
+@pytest.mark.parametrize("action", ["inspect_openings", "other"])
+def test_opening_count_is_resolved_from_native_shells_before_generating_face_selectors(monkeypatch, action):
+    from vibecatia.agent import OpeningIntent
+    draft = Draft.model_validate({"features":[
+        {"kind":"curve", "id":"rim", "points":[[0,0,0],[15,0,0]]},
+        {"kind":"surface_extrude", "id":"shell", "curve":"rim","axis":"Z","distance":10}], "outputs":["shell"]})
+    request = "刚补好的壳现在还剩几个开口？" if action == "inspect_openings" else "检查开口，再补上其中一个。"
+    def complete(self, instructions, schema, data):
+        if schema is OpeningIntent:
+            assert data["request"] == request
+            return schema(action=action)
+        assert action == "other" and schema is Plan
+        return Plan(action="clarify", message="要修补哪一个？")
+    monkeypatch.setattr(ModelService, "complete", complete)
+    plan = ModelService("http://model.test", "model").generate(draft, request, None, conversation={"focused_part":{"revision":2}})
+    if action == "inspect_openings":
+        assert [c.first for c in plan.surface_checks] == ["shell"] and not plan.inspections
+    else:
+        assert plan.action == "clarify"
+
+
 def test_bridge_probe_error_explains_how_to_correct_the_plans_inspection(monkeypatch):
     face = {"kind":"face","reference":{"source":"leftsheet"}}
     invalid = {"action":"inspect", "message":"检查两个支撑", "inspections":[{"kind":"angle","first":face,"second":face}]}
