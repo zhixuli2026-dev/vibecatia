@@ -557,31 +557,46 @@ class ModelService:
         if urlsplit(self.base_url).hostname == "api.deepseek.com":
             payload["thinking"] = {"type": "disabled"}
         headers = {"Authorization": "Bearer " + self.api_key} if self.api_key else {}
+        url = self.base_url + "/chat/completions"
         try:
             with httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
-                url = self.base_url + "/chat/completions"
                 try:
                     response = client.post(url, headers=headers, json=payload)
                 except (httpx.ConnectTimeout, httpx.NetworkError, httpx.RemoteProtocolError):
                     # Only the plan is requested here. Document writes happen after validation.
                     response = client.post(url, headers=headers, json=payload)
+                try:
+                    return self._read_response(response, schema)
+                except ValidationError as error:
+                    if not any(item["type"] == "json_invalid" for item in error.errors(include_input=False)):
+                        raise
+                # Request one complete replacement without applying a partial object or replaying a command.
+                payload["messages"][0]["content"] += (
+                    "\nThe previous reply was invalid JSON. Regenerate one complete JSON object for the original "
+                    "request. End the response immediately after its closing brace, with no markdown or extra objects."
+                )
+                return self._read_response(client.post(url, headers=headers, json=payload), schema)
         except httpx.TimeoutException as error:
             raise ModelUnavailable("模型服务响应超时。可以重新发送要求或打开工作台继续手工修改。") from error
         except httpx.RequestError as error:
             raise ModelUnavailable("无法连接模型服务。") from error
+        except ValidationError as error:
+            if any(item["type"] == "json_invalid" for item in error.errors(include_input=False)):
+                raise InvalidPlan("模型返回的计划格式无效，请重试这条设计要求。") from error
+            raise InvalidPlan(_validation_message(error)) from error
+
+    @staticmethod
+    def _read_response(response, schema):
         if response.is_error:
             raise ModelUnavailable(f"模型服务未能处理请求（HTTP {response.status_code}）。")
         try:
             choice = response.json()["choices"][0]
-            if choice.get("finish_reason") == "length":
-                raise InvalidPlan("Model output exceeded the available JSON response.")
-            return schema.model_validate_json(choice["message"]["content"])
-        except ValidationError as error:
-            raise InvalidPlan(_validation_message(error)) from error
+            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError) as error:
-            if isinstance(error, InvalidPlan):
-                raise
             raise InvalidPlan("Model did not return a readable plan.") from error
+        if choice.get("finish_reason") == "length":
+            raise InvalidPlan("Model output exceeded the available JSON response.")
+        return schema.model_validate_json(content)
 
 
 def _validation_message(error: ValidationError) -> str:

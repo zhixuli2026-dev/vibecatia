@@ -59,6 +59,28 @@ def test_planner_retries_a_broken_connection_once_with_the_same_input(monkeypatc
     assert "json" in payload["messages"][0]["content"].casefold()
 
 
+@pytest.mark.parametrize("replacement_valid", [True, False])
+def test_malformed_plan_is_replaced_once_before_use(monkeypatch, replacement_valid):
+    valid = '{"action":"clarify","message":"选择哪个面？"}'
+    ambiguous = valid + ' {"action":"inspect","message":"检查另一份图纸"}'
+    sent = []
+    def respond(request):
+        sent.append(json.loads(request.content))
+        body = valid if len(sent) == 2 and replacement_valid else ambiguous
+        return httpx.Response(200, json={"choices": [{"message": {"content": body}}]})
+    factory = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **opts: factory(transport=httpx.MockTransport(respond), **opts))
+    service = ModelService("https://model.test", "fixture")
+    if replacement_valid:
+        assert service.complete("drawing plan", Plan, {"revision": 4}).action == "clarify"
+    else:
+        with pytest.raises(InvalidPlan, match="计划格式无效"):
+            service.complete("drawing plan", Plan, {"revision": 4})
+    assert len(sent) == 2
+    assert sent[0]["messages"][1] == sent[1]["messages"][1]
+    assert "previous reply was invalid JSON" in sent[1]["messages"][0]["content"]
+
+
 def test_bridge_probe_error_explains_how_to_correct_the_plans_inspection(monkeypatch):
     face = {"kind":"face","reference":{"source":"leftsheet"}}
     invalid = {"action":"inspect", "message":"检查两个支撑", "inspections":[{"kind":"angle","first":face,"second":face}]}
