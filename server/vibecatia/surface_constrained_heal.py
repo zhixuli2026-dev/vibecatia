@@ -6,6 +6,8 @@ import numpy as np
 from OCP.BRepBuilderAPI import BRepBuilderAPI_GTransform
 from OCP.gp import gp_GTrsf, gp_Mat, gp_XYZ
 
+from .surface_openings import free_boundaries
+
 
 def straight_ends(edge):
     points = np.array([tuple(edge.position_at(f)) for f in (0, 1)])
@@ -37,6 +39,9 @@ def repair(sheet, target, moving, frozen, limit):
         raise ValueError("请选择单张面或一个连通的多面片体进行冻结边修复。")
     if moving.is_same(frozen):
         raise ValueError("移动边与冻结边必须不同。")
+    open_edges = free_boundaries((face, edge) for face in faces for edge in face.edges())
+    if not any(edge.is_same(moving) for _, edge in open_edges):
+        raise ValueError("移动边需要位于待修片体的外侧。内部共边可用作冻结定位边。")
     source, goal, rail = (straight_ends(edge) for edge in (moving, target, frozen))
     origin = rail[0]
     direction = (rail[1] - origin) / np.linalg.norm(rail[1] - origin)

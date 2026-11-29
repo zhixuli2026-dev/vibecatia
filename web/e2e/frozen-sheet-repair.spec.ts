@@ -29,7 +29,7 @@ async function panel(page: Page) {
   return id;
 }
 
-async function repair(page: Page, limit: number) {
+async function repair(page: Page, limit: number, registrationX = 20) {
   await button(page,"线框与曲面").click();
   await label(page,"线框或曲面命令").selectOption("surface_heal");
   for (const [field,value] of [["固定边来源","support"],["固定边定位","x_max"],
@@ -44,7 +44,7 @@ async function repair(page: Page, limit: number) {
   const tangent=Math.tan(19*Math.PI/180);
   const distance=Math.hypot(25,10)/2/Math.sin(Math.atan(tangent*Math.min(1,width/height)))*1.15;
   const pixels=height/(2*tangent*distance);
-  await canvas.click({position:{x:width/2+(19.99-7.5)*pixels,y:height/2}});
+  await canvas.click({position:{x:width/2+(registrationX-.01-7.5)*pixels,y:height/2}});
   await expect(label(page,"冻结边定位")).toHaveValue("picked");
   await label(page,"最大修复位移 mm").fill(String(limit));
   await button(page,"应用曲面命令").click();
@@ -87,7 +87,7 @@ test("E42I edits a frozen multi-face repair in conversation and delivers its fix
   test.skip(process.env.VIBE_E2E_REAL_MODEL!=="1","Requires an isolated real model");
   test.setTimeout(220_000);
   const id=await panel(page);
-  const healed=await repair(page,.2);
+  const healed=await repair(page,.2,10);
   const previous=await save(page,id,2);
   const original=previous.document.features.at(-1);
   await button(page,"设计对话").click();
@@ -101,7 +101,8 @@ test("E42I edits a frozen multi-face repair in conversation and delivers its fix
   const changed=await revision(request,id,3);
   const feature=changed.document.features.find((f:{id:string})=>f.id===healed);
   expect(feature).toMatchObject({maximum_displacement:.11,fixed:original.fixed,moving:original.moving,frozen_boundary:original.frozen_boundary});
-  expect(changed.measurements.surface_area).toBeCloseTo(area,5);
+  expect(changed.measurements.frozen_boundary_repairs[healed].displacement_bound_mm).toBeCloseTo(10*(10/9.9-1),5);
+  expect(changed.measurements.surface_area).toBeCloseTo(50+(199-4)*10/9.9,5);
   await page.reload();
   const pending=page.waitForEvent("download");
   await designTurns(page).last().getByRole("button",{name:"下载 STEP",exact:true}).click();

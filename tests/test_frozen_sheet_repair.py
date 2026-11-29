@@ -9,6 +9,7 @@ from vibecatia import model
 from vibecatia.geometry import GeometryError, rebuild
 from vibecatia.surface_constrained_heal import repair
 from vibecatia.surface_quality import sewn_shell
+from vibecatia.topology import edge_reference
 
 
 def plate(x0, x1, hole=False):
@@ -112,6 +113,37 @@ def test_saved_feature_rebuild_suppression_and_legacy_repair():
     assert build({**without, "moving": {"source": "near", "side": "x_min"}}).measurements()[
         "surface_area"
     ] == pytest.approx(99)
+
+
+def test_exact_shared_registration_edge_can_be_frozen_without_selecting_either_face():
+    from vibecatia.surface_editing import heal
+
+    shape = sewn_shell([plate(0.1, 10), plate(10, 20)], 1e-5)
+    datums = {"fixed": plate(-5, 0), "panel": shape}
+    shared = rail(shape, 10)
+    frozen = {"source": "panel", "edge": edge_reference("panel", shape, shared)}
+    task = model.SurfaceHeal(
+        kind="surface_heal",
+        id="patch",
+        fixed={"source": "fixed", "side": "x_max"},
+        moving={"source": "panel", "side": "x_min"},
+        frozen_boundary=frozen,
+        maximum_displacement=0.11,
+    )
+    repaired = heal(datums, task)
+    seam = rail(repaired, 10)
+    assert sum(any(e.is_same(seam) for e in f.edges()) for f in repaired.faces()) == 2
+    assert repaired.bounding_box().max.X == pytest.approx(10 + 10 * 10 / 9.9, abs=1e-6)
+    with pytest.raises(ValueError, match="外侧"):
+        heal(datums, task.model_copy(update={"moving": task.frozen_boundary, "frozen_boundary": task.moving}))
+
+
+def test_periodic_parameter_seam_is_not_a_free_edge_to_fit():
+    barrel = next(f for f in bd.Cylinder(5, 10).faces() if f.geom_type == bd.GeomType.CYLINDER)
+    seam = next(e for e in barrel.edges() if e.geom_type == bd.GeomType.LINE)
+    rim = next(e for e in barrel.edges() if e.geom_type == bd.GeomType.CIRCLE)
+    with pytest.raises(ValueError, match="外侧"):
+        repair(barrel, seam, seam, rim, 0.2)
 
 
 def test_affine_repair_of_folded_panels_bounds_motion_beyond_the_fitted_edge():

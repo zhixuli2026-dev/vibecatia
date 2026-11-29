@@ -246,15 +246,19 @@ def _rigid_heal(face, fixed, moving, maximum_displacement):
 
 
 def heal(shapes, feature, reports=None):
-    fixed, _ = one_edge(shapes, feature.fixed)
-    movable, face = one_edge(shapes, feature.moving)
     if feature.frozen_boundary:
         from .surface_constrained_heal import repair
-        frozen, _ = one_edge(shapes, feature.frozen_boundary)
-        shape, report = repair(shapes[feature.moving.source], fixed, movable, frozen, feature.maximum_displacement)
+        def rail(boundary):
+            if boundary.edge:
+                return topology.resolve_edge(shapes[boundary.source], boundary.edge)
+            return one_edge(shapes, boundary)[0]
+        shape, report = repair(shapes[feature.moving.source], rail(feature.fixed), rail(feature.moving),
+                               rail(feature.frozen_boundary), feature.maximum_displacement)
         if reports is not None:
             reports[feature.id] = report
         return shape
+    fixed, _ = one_edge(shapes, feature.fixed)
+    movable, face = one_edge(shapes, feature.moving)
     if face is None or len(shapes[feature.moving.source].faces()) != 1:
         raise ValueError("几何修复需要单张可移动面，请先提取目标面。")
     if reference := feature.rigid_reference:
